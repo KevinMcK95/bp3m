@@ -1164,7 +1164,7 @@ def catalog_to_table(records, zero_point=0.0,
              'n_iter', 'converged', 'delta_max', 'chi2_scale', 'eps_psf',
              'concentration', 'concentration_2x2', 'concentration_3x3',
              'n_conc_1x1', 'n_conc_2x2', 'n_conc_3x3',
-             'is_star_candidate',
+             'is_star_candidate', 'sky_prior', 'sky_prior_sig',
              'sigma_x_model', 'sigma_y_model', 'sigma_f_model', 'chip_ext',
              'x_gdc', 'y_gdc', 'mag_gdc', 'mag_err_gdc',
              'cov_xx_gdc', 'cov_yy_gdc', 'cov_xy_gdc',
@@ -1182,6 +1182,7 @@ def catalog_to_table(records, zero_point=0.0,
                   [int, bool, float, float, float] +  # n_iter converged delta_max chi2_scale eps_psf
                   [float, float, float] +           # concentration concentration_2x2 concentration_3x3
                   [int, int, int, bool] +           # n_conc_1x1 n_conc_2x2 n_conc_3x3 is_star_candidate
+                  [float, float] +                  # sky_prior sky_prior_sig
                   [float, float, float, int] +  # sigma_x/y/f_model chip_ext
                   [float] * 14 +          # x_gdc y_gdc mag_gdc mag_err_gdc cov_gdc ra dec ra_err dec_err cov_radec
                   [float] * 3)            # mag_st mag_ab mag_st_gdc
@@ -1314,6 +1315,8 @@ def catalog_to_table(records, zero_point=0.0,
         'n_conc_1x1': np.array([getattr(r, 'n_conc_1x1', 0) for r in records], dtype=int),
         'n_conc_2x2': np.array([getattr(r, 'n_conc_2x2', 0) for r in records], dtype=int),
         'n_conc_3x3': np.array([getattr(r, 'n_conc_3x3', 0) for r in records], dtype=int),
+        'sky_prior':     _gattr('sky_prior'),
+        'sky_prior_sig': _gattr('sky_prior_sig'),
         'is_star_candidate': np.array([getattr(r, 'is_star_candidate', True) for r in records],
                                       dtype=bool),
         'dq_1x1': np.array([getattr(r, 'dq_1x1', 0) for r in records], dtype=np.int32),
@@ -1406,6 +1409,8 @@ def catalog_to_table(records, zero_point=0.0,
         'flux_err':             '1-sigma flux uncertainty from covariance',
         'sky':                  'Local sky background per pixel (fitted simultaneously)',
         'sky_err':              '1-sigma sky uncertainty from covariance',
+        'sky_prior':            'Mean of the Gaussian prior on sky used in the fit (NaN = unconstrained fit)',
+        'sky_prior_sig':        '1-sigma width of the sky prior (e-)',
         'mag':                  'Instrumental magnitude = ZP - 2.5*log10(flux)',
         'mag_err':              '1-sigma magnitude uncertainty',
         'qfit':                 'Quality of fit: sum|res|/sum|data-sky|; <0.1 excellent, >0.5 poor',

@@ -275,8 +275,12 @@ def refit_stars(residual, records, psf_cube, xs, ys, psf_scale, hw,
                 zero_point, max_iter, tol, psf_coeffs_cube=None,
                 sat_threshold=float('inf'), verbose=False, desc="Re-fitting",
                 sigma_clip=True, sigma_clip_sigma=4.0, sigma_clip_iter=2,
-                psf_cache=None):
+                psf_cache=None, sky_prior_cfg=None):
     """Re-fit all stars in *records* via leave-one-out on *residual*.
+
+    sky_prior_cfg : None or dict(inner, outer, floor) — measure each star's sky in an
+        annulus on *residual* BEFORE its model is restored (every fitted star removed) and
+        pass it to fit_star as a Gaussian prior (see run_photometry(sky_prior=...)).
 
     *residual* must equal the original image with ALL currently known star
     models already subtracted (the standard state between passes).
@@ -312,9 +316,17 @@ def refit_stars(residual, records, psf_cube, xs, ys, psf_scale, hw,
     )
 
     shw = _sub_hw(_cube, psf_scale)
+    if sky_prior_cfg is not None:
+        from .core import estimate_sky, _build_annulus_offsets
+        _n_ann = len(_build_annulus_offsets(sky_prior_cfg['inner'], sky_prior_cfg['outer'])[0])
 
     for i in iterator:
         rec = records[i]
+        _prior = None
+        if sky_prior_cfg is not None:
+            _sk, _sg = estimate_sky(residual, int(round(rec.x)), int(round(rec.y)),
+                                    sky_prior_cfg['inner'], sky_prior_cfg['outer'], mask)
+            _prior = (float(_sk), 1.0 / (_sg ** 2 / max(_n_ann, 1) + sky_prior_cfg.get('floor', 0.3) ** 2))
 
         # Step 1 — restore this star's contribution, but only if it was
         # actually subtracted from the residual (i.e. it passed _should_subtract
@@ -345,6 +357,7 @@ def refit_stars(residual, records, psf_cube, xs, ys, psf_scale, hw,
             sigma_clip_iter=sigma_clip_iter,
             psf_cache=psf_cache,
             eps_psf_star=getattr(rec, 'eps_psf', 0.0),
+            sky_prior=_prior,
         )
 
         # Preserve n_sat from the original record: the residual image has had
@@ -373,8 +386,11 @@ def refit_stars_jax(residual, records, psf_cube, xs, ys, psf_scale, hw,
                     zero_point, max_iter, tol, psf_coeffs_cube=None,
                     sat_threshold=float('inf'), verbose=False,
                     sigma_clip=True, sigma_clip_sigma=4.0, sigma_clip_iter=2,
-                    psf_cache=None, n_jobs=1, tile_provider=None):
+                    psf_cache=None, n_jobs=1, tile_provider=None, sky_prior_cfg=None):
     """Re-fit all stars via leave-one-out batch fitting using JAX.
+
+    sky_prior_cfg : None or dict(inner, outer, floor) — sky prior from an annulus on the
+        all-stars-subtracted *residual* (its state on entry), see refit_stars.
 
     Jacobi (parallel) equivalent of ``refit_stars``: each star's pixel window
     is extracted from ``residual + restored_star_k`` simultaneously, then all
@@ -403,6 +419,20 @@ def refit_stars_jax(residual, records, psf_cube, xs, ys, psf_scale, hw,
     ys_rec  = np.array([r.y   for r in records])
     sky_rec = np.array([r.sky for r in records])
 
+    _prior_cfg = None
+    if sky_prior_cfg is not None:
+        # annulus on the residual as it stands here: every fitted star subtracted, this
+        # one included -> free of its own wings and of its neighbours
+        from .core import estimate_sky_batch, _build_annulus_offsets
+        ny_, nx_ = residual.shape
+        _ix = np.clip(np.round(xs_rec).astype(int), 0, nx_ - 1)
+        _iy = np.clip(np.round(ys_rec).astype(int), 0, ny_ - 1)
+        _sk, _sg = estimate_sky_batch(residual, _ix, _iy, sky_prior_cfg['inner'],
+                                      sky_prior_cfg['outer'], mask)
+        _n_ann = len(_build_annulus_offsets(sky_prior_cfg['inner'], sky_prior_cfg['outer'])[0])
+        _prior_cfg = dict(sky=_sk, sig=_sg, n_ann=_n_ann, p_ann=0.0, rel=0.0,
+                          floor=sky_prior_cfg.get('floor', 0.3))
+
     inputs = prepare_jax_inputs(
         residual, xs_rec, ys_rec, sky_rec,
         psf_cube, xs, ys,
@@ -414,6 +444,7 @@ def refit_stars_jax(residual, records, psf_cube, xs, ys, psf_scale, hw,
         restore_fluxes=restore_fluxes,
         n_jobs=n_jobs,
         tile_provider=tile_provider,
+        sky_prior=_prior_cfg,
     )
     jax_res = fit_batch_jax(inputs, gain=gain, tol=tol, max_iter=max_iter)
 

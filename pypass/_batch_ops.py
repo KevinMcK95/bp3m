@@ -270,6 +270,7 @@ def sigma_clip_results_batch(jax_res, inputs_dict, gain,
     pixel_vals  = inputs_dict['pixel_vals']
     pixel_var   = inputs_dict['pixel_var_rn']
     valid_masks = inputs_dict['valid_masks']
+    _spm_all = inputs_dict.get('sky_pm', np.zeros(n_stars)); _spw_all = inputs_dict.get('sky_pw', np.zeros(n_stars))
 
     def _var_batch(flux, P, sky, pvar):
         if has_noise_map:
@@ -318,6 +319,7 @@ def sigma_clip_results_batch(jax_res, inputs_dict, gain,
                                      flux[i] * dPdy[j][g], np.ones(n_g)])
                 AtWA = A.T @ (w_g[:, None] * A) + 1e-10 * np.eye(4)
                 AtWr = A.T @ (w_g * r[j][g])
+                AtWA[3, 3] += _spw_all[a + i]; AtWr[3] += _spw_all[a + i] * (_spm_all[a + i] - sky[i])   # sky prior
                 try:
                     delta = np.linalg.solve(AtWA, AtWr)
                 except np.linalg.LinAlgError:
@@ -348,6 +350,7 @@ def sigma_clip_results_batch(jax_res, inputs_dict, gain,
         A[:, :, 2] = flux[:, None] * dPdy
         A[:, :, 3] = 1.0
         AtWA = np.einsum('npk,np,npl->nkl', A, w, A) + 1e-6 * np.eye(4)
+        AtWA[:, 3, 3] += _spw_all[a:b]                                       # sky prior
         few = n_g < 4
         if few.any():
             AtWA[few] = np.eye(4)          # placeholder; cov overwritten below
@@ -530,6 +533,11 @@ def records_from_jax_batch(jax_res, inputs_dict, pass_number, gain,
                     peaks, cov_a, pass_number, niter_a, conv_a, dmax_a, cm,
                     eps_psf_a, conc1, conc2, conc3, n_conc1, n_conc2,
                     n_conc3)
+    if 'sky_pm' in inputs_dict:
+        _pm = inputs_dict['sky_pm']; _pw = inputs_dict['sky_pw']
+        for i, rec in enumerate(records):
+            if _pw[i] > 0:
+                rec.sky_prior = float(_pm[i]); rec.sky_prior_sig = float(1.0 / np.sqrt(_pw[i]))
 
     return records
 

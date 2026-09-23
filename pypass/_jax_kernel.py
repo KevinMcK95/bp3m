@@ -344,7 +344,44 @@ def flux_sky_init(
 # Batch preparation (all stars → arrays for jit/vmap)
 # ---------------------------------------------------------------------------
 
-def prepare_jax_inputs(
+def sky_prior_arrays(flux0, cfg):
+    """Per-star Gaussian prior (mean, 1/sigma^2) on the sky parameter.
+
+    cfg keys: sky, sig (annulus median and pixel scatter per star), n_ann (annulus pixel
+    count), p_ann (mean PSF value per annulus pixel; 0 when the annulus was measured on the
+    all-stars-subtracted residual), rel (fractional width floor, for pass-1 neighbour
+    contamination), floor (absolute width floor, e-).
+
+        mean  = sky_ann - p_ann * flux0                      (the star's own wings removed)
+        var   = sig^2/n_ann + (rel*|mean|)^2 + (0.5*p_ann*flux0)^2 + floor^2
+    """
+    sky = np.asarray(cfg['sky'], np.float64); sig = np.asarray(cfg['sig'], np.float64)
+    flux0 = np.asarray(flux0, np.float64)
+    p_ann = float(cfg.get('p_ann', 0.0)); n_ann = max(int(cfg.get('n_ann', 1)), 1)
+    pm = sky - p_ann * flux0
+    var = (np.where(np.isfinite(sig), sig, 0.0) ** 2 / n_ann + (cfg.get('rel', 0.0) * np.abs(pm)) ** 2
+           + (0.5 * p_ann * flux0) ** 2 + float(cfg.get('floor', 0.3)) ** 2)
+    pw = 1.0 / np.maximum(var, 1e-12)
+    bad = ~np.isfinite(pm)
+    pm = np.where(bad, 0.0, pm); pw = np.where(bad, 0.0, pw)
+    return pm, pw
+
+
+def prepare_jax_inputs(*args, sky_prior=None, **kwargs):
+    """``_prepare_jax_inputs_core`` plus the optional sky prior (see sky_prior_arrays).
+    With a prior, the Newton start value of sky is the prior mean."""
+    d = _prepare_jax_inputs_core(*args, **kwargs)
+    n = len(d['dx0'])
+    if sky_prior is None:
+        d['sky_pm'] = np.zeros(n, np.float64); d['sky_pw'] = np.zeros(n, np.float64)
+    else:
+        pm, pw = sky_prior_arrays(d['flux0'], sky_prior)
+        d['sky_pm'] = pm; d['sky_pw'] = pw
+        d['sky0'] = np.where(pw > 0, pm, d['sky0'])
+    return d
+
+
+def _prepare_jax_inputs_core(
     data: np.ndarray,
     xs_stars: np.ndarray,
     ys_stars: np.ndarray,
@@ -728,6 +765,7 @@ def _sigma_clip_jax_results_ref(
     psf_frac_arr    = jax_res['psf_frac'].copy()
     central_res_arr = jax_res['central_res'].copy()
     clipped_masks   = np.zeros((n_stars, n_pix), dtype=bool)
+    _spm = inputs_dict.get('sky_pm', np.zeros(n_stars)); _spw = inputs_dict.get('sky_pw', np.zeros(n_stars))
 
     for i in range(n_stars):
         tile    = inputs_dict['psf_coeff_tiles'][i]   # float64, already filtered
@@ -767,6 +805,7 @@ def _sigma_clip_jax_results_ref(
                                    np.ones(n_g)])
             AtWA = A.T @ (w_g[:, None] * A) + 1e-10 * np.eye(4)
             AtWr = A.T @ (w_g * r[g])
+            AtWA[3, 3] += _spw[i]; AtWr[3] += _spw[i] * (_spm[i] - sky)     # sky prior
 
             try:
                 delta = np.linalg.solve(AtWA, AtWr)
@@ -808,6 +847,7 @@ def _sigma_clip_jax_results_ref(
             A    = np.column_stack([P[g], flux * dPdx[g], flux * dPdy[g],
                                     np.ones(n_g)])
             AtWA = A.T @ (w_g[:, None] * A) + 1e-6 * np.eye(4)
+            AtWA[3, 3] += _spw[i]                                            # sky prior
             cov  = np.linalg.inv(AtWA)
         else:
             cov = np.eye(4) * 1e6
@@ -1031,8 +1071,16 @@ def _build_jax_kernel(hw: int, psf_scale: int, has_noise_map: bool,
         return AtWA, AtWr
 
     def _fit_one(coeff_tile, pixel_vals, pixel_var_rn, valid_f,
-                 dx0, dy0, flux0, sky0, gain, tol_val, max_iter_int):
-        """Single-star Newton solver. Used inside vmap — no Python control flow."""
+                 dx0, dy0, flux0, sky0, sky_pm, sky_pw, gain, tol_val, max_iter_int):
+        """Single-star Newton solver. Used inside vmap — no Python control flow.
+
+        sky_pm, sky_pw : Gaussian prior on the sky parameter, mean and 1/sigma^2.
+        sky_pw = 0 reproduces the unconstrained 4-parameter fit exactly.  A finite
+        prior breaks the flux-sky degeneracy of the small fit window (2026-09-23:
+        with hw=3 the PSF holds 89% of its flux inside the window and is nearly
+        flat on its outer ring, so an unconstrained sky absorbs flux-scaled PSF-wing
+        misfit and scatters by hundreds of e- for bright stars).
+        """
 
         def _pixel_var(flux, P, sky):
             if has_noise_map:
@@ -1064,6 +1112,10 @@ def _build_jax_kernel(hw: int, psf_scale: int, has_noise_map: bool,
             # masked (w=0) or the fit window is degenerate.
             AtWA, AtWr = _atwa_and_atwr(A0, A1, A2, A3, w, r)
             AtWA = AtWA + 1e-6 * jnp.eye(4)
+            # Gaussian prior on sky: adds 1/sigma^2 to the normal matrix and pulls the
+            # step toward the prior mean (Newton on the penalised objective).
+            AtWA = AtWA.at[3, 3].add(sky_pw)
+            AtWr = AtWr.at[3].add(sky_pw * (sky_pm - sky))
             delta = jnp.linalg.solve(AtWA, AtWr)
 
             # Flux-step clamp: prevent flux from dropping > 75 % in one step.
@@ -1106,6 +1158,7 @@ def _build_jax_kernel(hw: int, psf_scale: int, has_noise_map: bool,
         A3 = jnp.ones(n_pix, dtype=jnp.float64)
         AtWA, _ = _atwa_and_atwr(A0, A1, A2, A3, w, r)
         AtWA    = AtWA + 1e-6 * jnp.eye(4)
+        AtWA    = AtWA.at[3, 3].add(sky_pw)          # prior information in the covariance
         cov     = jnp.linalg.inv(AtWA)
 
         n_good       = jnp.sum(valid_f)
@@ -1128,12 +1181,12 @@ def _build_jax_kernel(hw: int, psf_scale: int, has_noise_map: bool,
                 qfit, chi2, psf_frac, central_res)
 
     n_devices = len(jax.devices())
-    _vmapped = jax.vmap(_fit_one, in_axes=(0, 0, 0, 0, 0, 0, 0, 0, None, None, None))
+    _vmapped = jax.vmap(_fit_one, in_axes=(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, None, None, None))
     if n_devices > 1:
         # pmap distributes shards across virtual CPU devices (each device gets its
         # own OS thread and a portion of the XLA thread pool), then vmap maps over
         # stars within each shard. Inputs must be pre-shaped (n_devices, n_per_device, ...).
-        _batched = jax.pmap(_vmapped, in_axes=(0, 0, 0, 0, 0, 0, 0, 0, None, None, None))
+        _batched = jax.pmap(_vmapped, in_axes=(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, None, None, None))
     else:
         _batched = jax.jit(_vmapped)
     return _batched
@@ -1184,6 +1237,10 @@ def fit_batch_jax(
     from .hst1pass_scheme import psf_scheme as _ps
     _scheme   = _ps()
     _tr_kernel = inputs_dict.get('tile_radius', None)
+    # sky prior arrays (absent -> zero weight = the unconstrained fit)
+    if 'sky_pm' not in inputs_dict:
+        inputs_dict['sky_pm'] = np.zeros(n_stars, dtype=np.float64)
+        inputs_dict['sky_pw'] = np.zeros(n_stars, dtype=np.float64)
 
     # Process stars in fixed-size chunks so the JAX compiled kernel shape is
     # always CHUNK_SIZE regardless of image star count.  Benefits:
@@ -1247,8 +1304,10 @@ def fit_batch_jax(
             dy0   = _prep_pmap('dy0',              False)
             flux0 = _prep_pmap('flux0',            False, fill=1.0)
             sky0  = _prep_pmap('sky0',             False)
+            spm   = _prep_pmap('sky_pm',           False)
+            spw   = _prep_pmap('sky_pw',           False)
 
-            result = _fn(tiles, pvals, pvar, vmask, dx0, dy0, flux0, sky0,
+            result = _fn(tiles, pvals, pvar, vmask, dx0, dy0, flux0, sky0, spm, spw,
                          float(gain), float(tol), int(max_iter))
 
             def _trim(a):
@@ -1262,8 +1321,10 @@ def fit_batch_jax(
             dy0   = _c1d('dy0')
             flux0 = _c1d('flux0', fill=1.0)
             sky0  = _c1d('sky0')
+            spm   = _c1d('sky_pm')
+            spw   = _c1d('sky_pw')
 
-            result = _fn(tiles, pvals, pvar, vmask, dx0, dy0, flux0, sky0,
+            result = _fn(tiles, pvals, pvar, vmask, dx0, dy0, flux0, sky0, spm, spw,
                          float(gain), float(tol), int(max_iter))
 
             def _trim(a):

@@ -166,6 +166,11 @@ class StarRecord:
     dq_1x1: int = field(default=0)
     dq_2x2: int = field(default=0)
     dq_3x3: int = field(default=0)
+    # Gaussian prior applied to the sky parameter during the fit (NaN = none).
+    # Pass 1: annulus on the image, wing-corrected; pass 2+: annulus on the
+    # all-stars-subtracted residual image.  See run_photometry(sky_prior=...).
+    sky_prior: float = field(default=np.nan)
+    sky_prior_sig: float = field(default=np.nan)
 
 
 # ---------------------------------------------------------------------------
@@ -468,6 +473,16 @@ def _jax_results_to_records_ref(
     inflate_chi2, neighbour stats via compute_neighbor_stats) are set to
     their default values here.
     """
+    records = _jax_results_to_records_ref_body(jax_res, inputs_dict, pass_number, gain, zero_point, sat_threshold)
+    if 'sky_pm' in inputs_dict:
+        _pm = inputs_dict['sky_pm']; _pw = inputs_dict['sky_pw']
+        for i, rec in enumerate(records):
+            if _pw[i] > 0:
+                rec.sky_prior = float(_pm[i]); rec.sky_prior_sig = float(1.0 / np.sqrt(_pw[i]))
+    return records
+
+
+def _jax_results_to_records_ref_body(jax_res, inputs_dict, pass_number, gain, zero_point, sat_threshold):
     from .utils import mag_from_flux
 
     hw        = inputs_dict['hw']
@@ -640,8 +655,12 @@ def fit_star(data, x0, y0, psf_cube, xs, ys, psf_scale, hw,
              psf_coeffs_cube=None, sat_threshold=np.inf,
              sigma_clip=True, sigma_clip_sigma=4.0, sigma_clip_iter=2,
              psf_cache=None, _fail_counter=None,
-             eps_psf_star: float = 0.0):
+             eps_psf_star: float = 0.0, sky_prior=None):
     """Fit a single point source by joint linear Newton iteration.
+
+    sky_prior : None or (mean, 1/sigma^2) — Gaussian prior on the sky parameter
+        (see run_photometry(sky_prior=...)).  The Newton start value of sky is the
+        prior mean and the prior enters the normal equations and the covariance.
 
     sky is fitted simultaneously as a 4th free parameter, initialized from
     the *sky* argument (annulus estimate) and updated each Newton step.
@@ -707,6 +726,9 @@ def fit_star(data, x0, y0, psf_cube, xs, ys, psf_scale, hw,
         sky  = float(_fs[1])
     else:
         flux = max(peak0, 1.0)  # degenerate window; caught by good.sum()<5 below
+    _spm, _spw = (float(sky_prior[0]), float(sky_prior[1])) if sky_prior is not None else (0.0, 0.0)
+    if _spw > 0:
+        sky = _spm
 
     n_iter = max_iter
     converged = False
@@ -760,6 +782,7 @@ def fit_star(data, x0, y0, psf_cube, xs, ys, psf_scale, hw,
                              np.ones(n_g)])
         AtWA = A.T @ (w_g[:, None] * A)
         AtWr = A.T @ (w_g * r.ravel()[g])
+        AtWA[3, 3] += _spw; AtWr[3] += _spw * (_spm - sky)      # sky prior
 
         try:
             delta = np.linalg.solve(AtWA, AtWr)
@@ -855,10 +878,9 @@ def fit_star(data, x0, y0, psf_cube, xs, ys, psf_scale, hw,
                                     (flux * dPdy).ravel()[g_sc],
                                     np.ones(n_sc)])
             try:
-                delta_sc = np.linalg.solve(
-                    A_sc.T @ (w_sc[:, None] * A_sc),
-                    A_sc.T @ (w_sc * r_sc.ravel()[g_sc])
-                )
+                _M_sc = A_sc.T @ (w_sc[:, None] * A_sc); _b_sc = A_sc.T @ (w_sc * r_sc.ravel()[g_sc])
+                _M_sc[3, 3] += _spw; _b_sc[3] += _spw * (_spm - sky)     # sky prior
+                delta_sc = np.linalg.solve(_M_sc, _b_sc)
             except np.linalg.LinAlgError:
                 good = new_good
                 break
@@ -911,6 +933,7 @@ def fit_star(data, x0, y0, psf_cube, xs, ys, psf_scale, hw,
                          (flux * dPdy).ravel()[g],
                          np.ones(n_g)])
     AtWA = A.T @ (w_g[:, None] * A)
+    AtWA[3, 3] += _spw                                           # sky prior
     try:
         cov = np.linalg.inv(AtWA)   # 4×4 in (flux, x, y, sky) order
     except np.linalg.LinAlgError:
@@ -1022,6 +1045,8 @@ def fit_star(data, x0, y0, psf_cube, xs, ys, psf_scale, hw,
         n_sat=n_sat, psf_frac=psf_frac, psf_peak=psf_peak,
         peak=peak, cov=cov, pass_number=pass_number,
         n_neighbors=0, dist_nearest=np.inf, dist_nearest_brighter=np.inf,
+        sky_prior=(_spm if _spw > 0 else np.nan),
+        sky_prior_sig=(1.0 / np.sqrt(_spw) if _spw > 0 else np.nan),
         n_iter=n_iter, converged=converged,
         delta_max=delta_max, clipped_mask=clipped_mask,
         eps_psf=eps_psf,
@@ -1837,8 +1862,25 @@ def run_photometry(
     _classify=True,
     backend='auto',
     conc_limit=0.9,
+    sky_prior=False,
+    sky_prior_rel=0.10,
+    sky_prior_floor=0.3,
 ):
     """Find and measure point sources in *data* by PSF fitting.
+
+    sky_prior : bool
+        Constrain the per-star sky parameter with a Gaussian prior instead of
+        leaving it free inside the (2hw+1)^2 window, where it is degenerate with
+        flux (the PSF holds ~89% of its flux inside a 7x7 window and is nearly
+        flat on its outer ring, so an unconstrained sky absorbs flux-scaled
+        PSF-wing misfit; 2026-09-23).  Pass 1: prior mean = annulus median on
+        the image minus the star's own wings (mean PSF per annulus pixel x
+        initial flux), width = statistical + sky_prior_rel*|mean| (neighbour
+        contamination) + half the wing correction + sky_prior_floor.  Pass 2+:
+        prior mean = annulus median on the ALL-stars-subtracted residual image,
+        width = statistical + sky_prior_floor only.  hst1pass fixes a
+        PSF-corrected annulus sky and fits 3 parameters; the prior is that
+        limit with the sky uncertainty propagated into the covariance.
 
     Parameters
     ----------
@@ -1944,6 +1986,20 @@ def run_photometry(
     _off3     = np.array([-1, 0, 1], dtype=int)
     _DIJ, _DII = np.meshgrid(_off3 * _sc, _off3 * _sc, indexing='ij')
     _psf_core_3x3 = _cen_psf[_half_psf + _DIJ, _half_psf + _DII].astype(np.float64)
+
+    # Mean PSF value per detector pixel in the sky annulus (for the pass-1 wing
+    # correction of the sky prior).  STDPSF values ARE per-detector-pixel flux
+    # fractions sampled every 1/psf_scale px, so sample at integer offsets.
+    _ann_iy, _ann_ix = _build_annulus_offsets(sky_inner, sky_outer)
+    _ok_ann = ((np.abs(_ann_iy) * _sc <= _half_psf) & (np.abs(_ann_ix) * _sc <= _half_psf))
+    _p_ann = float(np.mean(_cen_psf[_half_psf + _ann_iy[_ok_ann] * _sc,
+                                    _half_psf + _ann_ix[_ok_ann] * _sc])) if _ok_ann.any() else 0.0
+    _n_ann = int(len(_ann_iy))
+    _sky_prior_refit = (dict(inner=sky_inner, outer=sky_outer, floor=sky_prior_floor)
+                        if sky_prior else None)
+    if verbose and sky_prior:
+        print(f"  Sky prior     : ON  (annulus {sky_inner}-{sky_outer} px, {_n_ann} px, "
+              f"mean PSF/px {_p_ann:.2e}; pass-1 rel width {sky_prior_rel:g}, floor {sky_prior_floor:g} e-)")
 
     # Trigger Numba JIT in the main thread before parallel workers start so
     # all threads share the cached compiled code rather than racing to compile.
@@ -2066,6 +2122,7 @@ def run_photometry(
                     psf_cache=_psf_cache,
                     n_jobs=n_jobs,
                     tile_provider=_tile_provider,
+                    sky_prior_cfg=_sky_prior_refit,
                 )
             else:
                 refit_stars(
@@ -2079,6 +2136,7 @@ def run_photometry(
                     sigma_clip_sigma=sigma_clip_sigma,
                     sigma_clip_iter=sigma_clip_iter,
                     psf_cache=_psf_cache,
+                    sky_prior_cfg=_sky_prior_refit,
                 )
             # Dedup after refit: positions may drift during leave-one-out
             # fitting, bringing two records that were originally distinct into
@@ -2119,7 +2177,7 @@ def run_photometry(
                 print(f"Pass {pass_num}: finding sources "
                       f"(suppress_radius={sr})...")
 
-            xs_c, ys_c, peaks_c, skys_c, _ = find_sources(
+            xs_c, ys_c, peaks_c, skys_c, sigs_c = find_sources(
                 residual, sky_inner, sky_outer, hmin, fmin, mask,
                 suppress_radius=sr, peak_mask=peak_mask, verbose=verbose,
                 psf_peak_val=_psf_peak_val, psf_core_3x3=_psf_core_3x3)
@@ -2156,6 +2214,9 @@ def run_photometry(
                     psf_coeffs_cube=psf_coeffs_cube,
                     n_jobs=n_jobs,
                     tile_provider=_tile_provider,
+                    sky_prior=(dict(sky=skys_c, sig=sigs_c, n_ann=_n_ann, p_ann=_p_ann,
+                                    rel=sky_prior_rel, floor=sky_prior_floor)
+                               if sky_prior else None),
                 )
                 _jax_res = fit_batch_jax(
                     _jax_inputs, gain=gain, tol=tol, max_iter=max_iter_fit,
@@ -2182,6 +2243,14 @@ def run_photometry(
                     print(f"Pass {pass_num}: {n_cand} candidates, fitting...")
 
                 use_parallel = _have_joblib and n_jobs != 1 and n_cand > 0
+                if sky_prior and n_cand > 0:
+                    from ._jax_kernel import sky_prior_arrays as _spa
+                    _f0 = np.maximum(peaks_c / max(_psf_peak_val, 1e-30), 1.0)
+                    _pm1, _pw1 = _spa(_f0, dict(sky=skys_c, sig=sigs_c, n_ann=_n_ann, p_ann=_p_ann,
+                                                rel=sky_prior_rel, floor=sky_prior_floor))
+                    _prior_of = lambda i: (float(_pm1[i]), float(_pw1[i]))
+                else:
+                    _prior_of = lambda i: None
 
                 if use_parallel:
                     # Threads share the read-only residual, PSF cube, and mask
@@ -2217,7 +2286,7 @@ def run_photometry(
                                 _fit(data=residual,
                                      x0=float(xs_c[i]), y0=float(ys_c[i]),
                                      sky=float(skys_c[i]), pass_number=pass_num,
-                                     **_fit_kw)
+                                     sky_prior=_prior_of(i), **_fit_kw)
                                 for i in range(n_cand)
                             )
                     else:
@@ -2227,7 +2296,7 @@ def run_photometry(
                             _fit(data=residual,
                                  x0=float(xs_c[i]), y0=float(ys_c[i]),
                                  sky=float(skys_c[i]), pass_number=pass_num,
-                                 **_fit_kw)
+                                 sky_prior=_prior_of(i), **_fit_kw)
                             for i in range(n_cand)
                         )
                 else:
@@ -2242,7 +2311,7 @@ def run_photometry(
                             data=residual,
                             x0=float(xs_c[i]), y0=float(ys_c[i]),
                             sky=float(skys_c[i]), pass_number=pass_num,
-                            **_fit_kw,
+                            sky_prior=_prior_of(i), **_fit_kw,
                         )
                         pass_records.append(rec)
 
