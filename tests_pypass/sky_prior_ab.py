@@ -20,7 +20,11 @@ def main():
     ap.add_argument('--out', default='/home/jupyter-kmckinnon/data_bootes/hst_dist_corr/psf_field/skyprior_test')
     ap.add_argument('--n-jobs', type=int, default=4)
     ap.add_argument('--rel', type=float, default=0.10); ap.add_argument('--floor', type=float, default=0.3)
+    ap.add_argument('--set', nargs='*', default=[], help='extra run_photometry_fits overrides, key=value (e.g. half_width=2)')
+    ap.add_argument('--arm-suffix', default='', help='suffix for the arm directory names (e.g. _hw2)')
     a = ap.parse_args()
+    import ast as _ast
+    overrides = {k: _ast.literal_eval(v) for k, v in (kv.split('=', 1) for kv in a.set)}
     import pypass, bp3m
     print(f'pypass from {pypass.__file__}\nbp3m from {bp3m.__file__}', flush=True)
     from bp3m.pipeline.psf_fitting import _fit_one_image
@@ -31,12 +35,12 @@ def main():
         params.pop('image_fingerprint', None)
         params['n_jobs'] = a.n_jobs
         for arm in a.arms:
-            d = Path(a.out) / arm / nm
+            d = Path(a.out) / (arm + a.arm_suffix) / nm
             d.mkdir(parents=True, exist_ok=True)
             link = d / f'{nm}_flc.fits'
             if not link.exists():
                 os.symlink(src / f'{nm}_flc.fits', link)
-            p = dict(params)
+            p = dict(params); p.update(overrides)
             if arm == 'prior':
                 p.update(sky_prior=True, sky_prior_rel=a.rel, sky_prior_floor=a.floor)
             meta = dict(p); meta['lib_dir'] = str(lib_dir); meta['arm'] = arm
