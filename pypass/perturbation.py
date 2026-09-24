@@ -71,7 +71,14 @@ def coeffs_to_samples(dc_full):
 
 
 def fit_perturbation(stars, psf_local, psf_scale, hw_pert=5, eps=0.02, huber=2.5, n_irls=3,
-                     lam_smooth=1.0, lam_ridge=0.02, sigma_ped=2.0, pin_moments=True, taper=True, verbose=True):
+                     lam_smooth=1.0, lam_ridge=0.02, sigma_ped=2.0, pin_moments=True, taper=True,
+                     phase_gauge=False, phase_bins=6, verbose=True):
+    """phase_gauge : constrain the per-star position nuisances to average to zero within each
+    pixel-phase bin (stars must carry 'phx', 'phy' = x mod 1, y mod 1).  Without it the
+    nuisances absorb the phase-dependent centroid bias b(phi) and the correction is never asked
+    to remove it (the corrected PSF then centroids WORSE: Leo_I pair tests 2026-09-24); with it
+    the phase-dependent dipole must be explained by the PSF's sub-pixel structure, which is
+    Anderson's ePSF self-consistency condition."""
     """Solve for the sample-domain PSF correction dP (same shape as the PSF array).
 
     stars : list of dicts with keys u, v (pixel offsets from the star, arrays), r (LEAVE-ONE-OUT
@@ -137,7 +144,20 @@ def fit_perturbation(stars, psf_local, psf_scale, hw_pert=5, eps=0.02, huber=2.5
     g_rows = [np.zeros(S, int), np.ones(S, int), np.full(S, 2)]
     g_cols = [K + 4 * np.arange(S) + 0, K + 4 * np.arange(S) + 1, K + 4 * np.arange(S) + 2]
     g_vals = [1.0 / (S * fl), np.full(S, 1.0 / S), np.full(S, 1.0 / S)]
-    Gauge = sparse.csr_matrix((np.concatenate(g_vals), (np.concatenate(g_rows), np.concatenate(g_cols))), shape=(3, K + 4 * S))
+    if phase_gauge and all('phx' in st for st in stars):
+        phx = np.array([st['phx'] for st in stars]) % 1.0; phy = np.array([st['phy'] for st in stars]) % 1.0
+        bidx = np.minimum((phx * phase_bins).astype(int), phase_bins - 1) * phase_bins + np.minimum((phy * phase_bins).astype(int), phase_bins - 1)
+        row = 3
+        for bi in np.unique(bidx):
+            m = np.flatnonzero(bidx == bi)
+            if len(m) < 20:
+                continue
+            for comp in (1, 2):
+                g_rows.append(np.full(len(m), row)); g_cols.append(K + 4 * m + comp); g_vals.append(np.full(len(m), 1.0 / len(m))); row += 1
+        n_gauge = row
+    else:
+        n_gauge = 3
+    Gauge = sparse.csr_matrix((np.concatenate(g_vals), (np.concatenate(g_rows), np.concatenate(g_cols))), shape=(n_gauge, K + 4 * S))
     Ped = sparse.csr_matrix((np.full(S, 1.0 / sigma_ped), (np.arange(S), K + 4 * np.arange(S) + 3)), shape=(S, K + 4 * S))
     prior = sparse.vstack([np.sqrt(lam_smooth) * sp * Lap, np.sqrt(lam_ridge) * sp * Rid, 1e3 * sp * Gauge, Ped]).tocsr()
     zeros_p = np.zeros(prior.shape[0])
@@ -250,13 +270,14 @@ def stars_from_products(cat, residual_hdul, psf_cube, xs, ys, psf_scale, hw_pert
         dPdx = np.einsum('pi,pij,pj->p', wy, C, dwx) * (-scale); dPdy = np.einsum('pi,pij,pj->p', dwy, C, wx) * (-scale)
         f = float(r['flux'])
         stars.append(dict(u=u, v=v, r=sci[sl].ravel()[m.ravel()] + f * P - float(r['sky']), var=var[sl].ravel()[m.ravel()],
-                          flux=f, P=P, dPdx=dPdx, dPdy=dPdy, x=float(r['x']), y=float(r['y']), ext=ext))
+                          flux=f, P=P, dPdx=dPdx, dPdy=dPdy, x=float(r['x']), y=float(r['y']), ext=ext,
+                          phx=float(r['x']) % 1.0, phy=float(r['y']) % 1.0))
     return stars
 
 
 def measure_perturbation_fm(records, residuals_by_chip, var_by_chip, masks_by_chip, psf_cube, xs, ys, psf_scale,
                             hw_pert=5, eps=0.02, flux_min=300.0, max_stars=8000, isolation=6.0, lam_smooth=1.0,
-                            lam_ridge=0.02, rng_seed=0, verbose=False):
+                            lam_ridge=0.02, rng_seed=0, phase_gauge=False, verbose=False):
     """Drop-in replacement for diagnostics.measure_psf_perturbation built on fit_perturbation.
 
     records : StarRecords in CHIP-LOCAL coordinates with attribute _chip_ext (as the per-image
@@ -307,11 +328,13 @@ def measure_perturbation_fm(records, residuals_by_chip, var_by_chip, masks_by_ch
         f = float(r.flux)
         varpix = (var[sl].ravel()[good.ravel()] if var is not None
                   else np.maximum(f * P, 0) + max(float(r.sky), 0.0) + 25.0)
-        stars.append(dict(u=u, v=vv, r=d.ravel()[good.ravel()] + f * P - float(r.sky), var=varpix, flux=f, P=P, dPdx=dPdx, dPdy=dPdy))
+        stars.append(dict(u=u, v=vv, r=d.ravel()[good.ravel()] + f * P - float(r.sky), var=varpix, flux=f, P=P, dPdx=dPdx, dPdy=dPdy,
+                          phx=x % 1.0, phy=y % 1.0))
     if len(stars) < 20:
         raise RuntimeError(f'measure_perturbation_fm: only {len(stars)} usable stars')
     P0 = psf_cube[len(psf_cube) // 2]
-    dP, info = fit_perturbation(stars, P0, psf_scale, hw_pert=hp, eps=eps, lam_smooth=lam_smooth, lam_ridge=lam_ridge, verbose=verbose)
+    dP, info = fit_perturbation(stars, P0, psf_scale, hw_pert=hp, eps=eps, lam_smooth=lam_smooth, lam_ridge=lam_ridge,
+                                phase_gauge=phase_gauge, verbose=verbose)
     # radial profiles and uv maps
     yy, xx = np.mgrid[-8:9, -8:9]; rr = np.hypot(xx, yy); Pd = lambda A: A[half + yy * scale, half + xx * scale]
     bins = [(0, .5), (.5, 1.5), (1.5, 2.5), (2.5, 3.5), (3.5, 4.5), (4.5, 5.5), (5.5, 6.5), (6.5, 8.5)]
