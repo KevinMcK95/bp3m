@@ -277,7 +277,8 @@ def stars_from_products(cat, residual_hdul, psf_cube, xs, ys, psf_scale, hw_pert
 
 def measure_perturbation_fm(records, residuals_by_chip, var_by_chip, masks_by_chip, psf_cube, xs, ys, psf_scale,
                             hw_pert=5, eps=0.02, flux_min=300.0, max_stars=8000, isolation=6.0, lam_smooth=1.0,
-                            lam_ridge=0.02, rng_seed=0, phase_gauge=False, verbose=False):
+                            lam_ridge=0.02, rng_seed=0, phase_gauge=False, annulus_sky=True,
+                            sky_inner=4, sky_outer=8, verbose=False):
     """Drop-in replacement for diagnostics.measure_psf_perturbation built on fit_perturbation.
 
     records : StarRecords in CHIP-LOCAL coordinates with attribute _chip_ext (as the per-image
@@ -297,7 +298,7 @@ def measure_perturbation_fm(records, residuals_by_chip, var_by_chip, masks_by_ch
             and (isolation is None or getattr(r, 'dist_nearest', np.inf) > isolation)]
     if max_stars is not None and len(cand) > max_stars:
         cand = [cand[i] for i in rng.choice(len(cand), max_stars, replace=False)]
-    stars = []
+    stars = []; cand_used = []
     for r in cand:
         ext = getattr(r, '_chip_ext', None)
         if ext not in residuals_by_chip:
@@ -330,8 +331,25 @@ def measure_perturbation_fm(records, residuals_by_chip, var_by_chip, masks_by_ch
                   else np.maximum(f * P, 0) + max(float(r.sky), 0.0) + 25.0)
         stars.append(dict(u=u, v=vv, r=d.ravel()[good.ravel()] + f * P - float(r.sky), var=varpix, flux=f, P=P, dPdx=dPdx, dPdy=dPdy,
                           phx=x % 1.0, phy=y % 1.0))
+        cand_used.append(r)
     if len(stars) < 20:
         raise RuntimeError(f'measure_perturbation_fm: only {len(stars)} usable stars')
+    if annulus_sky:
+        # Re-measure each star's sky on the all-stars-subtracted residual annulus (median).  The
+        # catalog sky of a free-sky fit can be off by +-100 e- for bright stars (flux-sky
+        # degeneracy), far beyond the pedestal prior; the residual annulus is neighbour- and
+        # wing-free, so this makes products from the current pipeline usable without a refit.
+        from .core import estimate_sky_batch
+        by_ext = {}
+        for k, (r, st) in enumerate(zip(cand_used, stars)):
+            by_ext.setdefault(r._chip_ext, []).append(k)
+        for ext, ks in by_ext.items():
+            xs_ = np.array([cand_used[k].x for k in ks]); ys_ = np.array([cand_used[k].y for k in ks])
+            msk = masks_by_chip.get(ext) if masks_by_chip else None
+            skv, _ = estimate_sky_batch(residuals_by_chip[ext], np.round(xs_).astype(int), np.round(ys_).astype(int), sky_inner, sky_outer, msk)
+            for k, sv in zip(ks, skv):
+                stars[k]['r'] = stars[k]['r'] + float(cand_used[k].sky) - float(sv)     # replace catalog sky by annulus sky
+                stars[k]['sky_annulus'] = float(sv)
     P0 = psf_cube[len(psf_cube) // 2]
     dP, info = fit_perturbation(stars, P0, psf_scale, hw_pert=hp, eps=eps, lam_smooth=lam_smooth, lam_ridge=lam_ridge,
                                 phase_gauge=phase_gauge, verbose=verbose)

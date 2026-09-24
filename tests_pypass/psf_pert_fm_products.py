@@ -13,6 +13,7 @@ def main():
     ap.add_argument('--lib', default='/home/jupyter-kmckinnon/data_bootes/bp3m_lib'); ap.add_argument('--suffix', default='_check')
     ap.add_argument('--max-stars', type=int, default=8000); ap.add_argument('--eps', type=float, default=0.02)
     ap.add_argument('--phase-gauge', action='store_true'); ap.add_argument('--save-delta', default=None, help='write delta_psf to this .npy')
+    ap.add_argument('--catalog-sky', action='store_true', help='use the catalog sky instead of the residual-annulus sky')
     a = ap.parse_args()
     from pypass.io import load_stdpsf, find_psf, _DETECTOR_PREFIX, load_image, get_chip_config_from_fits
     from pypass.perturbation import measure_perturbation_fm, plot_perturbation_fm
@@ -36,7 +37,7 @@ def main():
         variances[sci_ext] = res[f'VAR{sci_ext}'].data.astype(np.float64)
         masks[sci_ext] = (res[f'MASK{sci_ext}'].data != 3) | (dq_mask if dq_mask is not None else False)
     pert = measure_perturbation_fm(recs, residuals, variances, masks, psf_cube, xs, ys, psf_scale, hw_pert=5, eps=a.eps,
-                                   max_stars=a.max_stars, phase_gauge=a.phase_gauge, verbose=True)
+                                   max_stars=a.max_stars, phase_gauge=a.phase_gauge, annulus_sky=not a.catalog_sky, verbose=True)
     if a.save_delta:
         np.save(a.save_delta, pert['delta_psf'])
     out = f'{d}/psf_perturbation{a.suffix}.png'
