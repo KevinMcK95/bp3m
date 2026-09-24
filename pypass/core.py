@@ -1865,6 +1865,8 @@ def run_photometry(
     sky_prior=False,
     sky_prior_rel=0.10,
     sky_prior_floor=0.3,
+    psf_model_err=None,
+    psf_model_err_max=0.2,
 ):
     """Find and measure point sources in *data* by PSF fitting.
 
@@ -1881,6 +1883,15 @@ def run_photometry(
         width = statistical + sky_prior_floor only.  hst1pass fixes a
         PSF-corrected annulus sky and fits 3 parameters; the prior is that
         limit with the sky uncertainty propagated into the covariance.
+    psf_model_err : float or None
+        Fractional PSF model error added to the per-pixel variance as
+        (eps * flux * P)^2 in the JAX fits (the numpy fit_star already had it via
+        eps_psf_star, but only in pass 2).  Pass 1 uses this value for every star;
+        pass 2+ uses max(psf_model_err, star's eps_psf from the previous pass),
+        capped at psf_model_err_max.  None disables the term (photon noise only,
+        the historical behaviour).  Without it the low-noise ring pixels of a
+        bright star out-vote its core, so any PSF-wing misfit is paid for in flux
+        and position (Leo_I A/B, 2026-09-23).
 
     Parameters
     ----------
@@ -1997,6 +2008,11 @@ def run_photometry(
     _n_ann = int(len(_ann_iy))
     _sky_prior_refit = (dict(inner=sky_inner, outer=sky_outer, floor=sky_prior_floor)
                         if sky_prior else None)
+    _eps_cfg = (dict(floor=float(psf_model_err), cap=float(psf_model_err_max))
+                if psf_model_err is not None else None)
+    if verbose and _eps_cfg:
+        print(f"  PSF model err : (eps * flux * P)^2 in the fit variance, eps = max({_eps_cfg['floor']:g}, "
+              f"eps_psf) <= {_eps_cfg['cap']:g}  (pass 1: {_eps_cfg['floor']:g} for all stars)")
     if verbose and sky_prior:
         print(f"  Sky prior     : ON  (annulus {sky_inner}-{sky_outer} px, {_n_ann} px, "
               f"mean PSF/px {_p_ann:.2e}; pass-1 rel width {sky_prior_rel:g}, floor {sky_prior_floor:g} e-)")
@@ -2123,6 +2139,7 @@ def run_photometry(
                     n_jobs=n_jobs,
                     tile_provider=_tile_provider,
                     sky_prior_cfg=_sky_prior_refit,
+                    eps_cfg=_eps_cfg,
                 )
             else:
                 refit_stars(
@@ -2137,6 +2154,7 @@ def run_photometry(
                     sigma_clip_iter=sigma_clip_iter,
                     psf_cache=_psf_cache,
                     sky_prior_cfg=_sky_prior_refit,
+                    eps_cfg=_eps_cfg,
                 )
             # Dedup after refit: positions may drift during leave-one-out
             # fitting, bringing two records that were originally distinct into
@@ -2217,6 +2235,7 @@ def run_photometry(
                     sky_prior=(dict(sky=skys_c, sig=sigs_c, n_ann=_n_ann, p_ann=_p_ann,
                                     rel=sky_prior_rel, floor=sky_prior_floor)
                                if sky_prior else None),
+                    psf_eps=(_eps_cfg['floor'] if _eps_cfg else None),
                 )
                 _jax_res = fit_batch_jax(
                     _jax_inputs, gain=gain, tol=tol, max_iter=max_iter_fit,
@@ -2251,6 +2270,8 @@ def run_photometry(
                     _prior_of = lambda i: (float(_pm1[i]), float(_pw1[i]))
                 else:
                     _prior_of = lambda i: None
+                if _eps_cfg:
+                    _fit_kw = dict(_fit_kw, eps_psf_star=_eps_cfg['floor'])
 
                 if use_parallel:
                     # Threads share the read-only residual, PSF cube, and mask

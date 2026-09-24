@@ -275,8 +275,11 @@ def refit_stars(residual, records, psf_cube, xs, ys, psf_scale, hw,
                 zero_point, max_iter, tol, psf_coeffs_cube=None,
                 sat_threshold=float('inf'), verbose=False, desc="Re-fitting",
                 sigma_clip=True, sigma_clip_sigma=4.0, sigma_clip_iter=2,
-                psf_cache=None, sky_prior_cfg=None):
+                psf_cache=None, sky_prior_cfg=None, eps_cfg=None):
     """Re-fit all stars in *records* via leave-one-out on *residual*.
+
+    eps_cfg : None or dict(floor, cap) — per-star PSF model-error fraction
+        max(floor, rec.eps_psf) capped at cap, added to the fit variance (see run_photometry).
 
     sky_prior_cfg : None or dict(inner, outer, floor) — measure each star's sky in an
         annulus on *residual* BEFORE its model is restored (every fitted star removed) and
@@ -356,7 +359,8 @@ def refit_stars(residual, records, psf_cube, xs, ys, psf_scale, hw,
             sigma_clip_sigma=sigma_clip_sigma,
             sigma_clip_iter=sigma_clip_iter,
             psf_cache=psf_cache,
-            eps_psf_star=getattr(rec, 'eps_psf', 0.0),
+            eps_psf_star=(min(max(eps_cfg['floor'], getattr(rec, 'eps_psf', 0.0)), eps_cfg['cap'])
+                          if eps_cfg else getattr(rec, 'eps_psf', 0.0)),
             sky_prior=_prior,
         )
 
@@ -386,8 +390,12 @@ def refit_stars_jax(residual, records, psf_cube, xs, ys, psf_scale, hw,
                     zero_point, max_iter, tol, psf_coeffs_cube=None,
                     sat_threshold=float('inf'), verbose=False,
                     sigma_clip=True, sigma_clip_sigma=4.0, sigma_clip_iter=2,
-                    psf_cache=None, n_jobs=1, tile_provider=None, sky_prior_cfg=None):
+                    psf_cache=None, n_jobs=1, tile_provider=None, sky_prior_cfg=None,
+                    eps_cfg=None):
     """Re-fit all stars via leave-one-out batch fitting using JAX.
+
+    eps_cfg : None or dict(floor, cap) — per-star PSF model-error fraction
+        max(floor, rec.eps_psf) capped at cap, added to the fit variance.
 
     sky_prior_cfg : None or dict(inner, outer, floor) — sky prior from an annulus on the
         all-stars-subtracted *residual* (its state on entry), see refit_stars.
@@ -445,6 +453,8 @@ def refit_stars_jax(residual, records, psf_cube, xs, ys, psf_scale, hw,
         n_jobs=n_jobs,
         tile_provider=tile_provider,
         sky_prior=_prior_cfg,
+        psf_eps=(np.clip(np.maximum(eps_cfg['floor'], np.array([getattr(r, 'eps_psf', 0.0) for r in records])),
+                         0.0, eps_cfg['cap']) if eps_cfg else None),
     )
     jax_res = fit_batch_jax(inputs, gain=gain, tol=tol, max_iter=max_iter)
 

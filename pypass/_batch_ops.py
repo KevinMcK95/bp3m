@@ -271,13 +271,15 @@ def sigma_clip_results_batch(jax_res, inputs_dict, gain,
     pixel_var   = inputs_dict['pixel_var_rn']
     valid_masks = inputs_dict['valid_masks']
     _spm_all = inputs_dict.get('sky_pm', np.zeros(n_stars)); _spw_all = inputs_dict.get('sky_pw', np.zeros(n_stars))
+    _eps_all = inputs_dict.get('eps_psf', np.zeros(n_stars))
 
-    def _var_batch(flux, P, sky, pvar):
+    def _var_batch(flux, P, sky, pvar, eps):
+        _me = (eps[:, None] * np.maximum(flux[:, None] * P, 0.0)) ** 2
         if has_noise_map:
-            return np.maximum(pvar, 1e-10)
+            return np.maximum(pvar + _me, 1e-10)
         return np.maximum(
             (np.maximum(flux[:, None] * P, 0.0)
-             + np.maximum(sky, 0.0)[:, None]) / gain + pvar,
+             + np.maximum(sky, 0.0)[:, None]) / gain + pvar + _me,
             1e-10,
         )
 
@@ -292,6 +294,7 @@ def sigma_clip_results_batch(jax_res, inputs_dict, gain,
         dx    = dx_arr[a:b].copy()
         dy    = dy_arr[a:b].copy()
         sky   = sky_arr[a:b].copy()
+        epsc  = np.asarray(_eps_all[a:b], dtype=np.float64)
 
         active = np.ones(m, dtype=bool)
         for _round in range(sigma_clip_iter):
@@ -300,7 +303,7 @@ def sigma_clip_results_batch(jax_res, inputs_dict, gain,
                 break
             P, dPdx, dPdy = eval_psf_tiles_batch(
                 tiles[idx], dx[idx], dy[idx], hw, psf_scale, tr, scheme)
-            var = _var_batch(flux[idx], P, sky[idx], pvar[idx])
+            var = _var_batch(flux[idx], P, sky[idx], pvar[idx], epsc[idx])
             r = pv[idx] - sky[idx, None] - flux[idx, None] * P
             outlier = np.abs(r) / np.sqrt(var) > sigma_clip_sigma
             new_valid = valid[idx] & ~outlier
@@ -339,7 +342,7 @@ def sigma_clip_results_batch(jax_res, inputs_dict, gain,
         # --- Final evaluation at the post-clipping positions (all stars) ---
         P, dPdx, dPdy = eval_psf_tiles_batch(
             tiles, dx, dy, hw, psf_scale, tr, scheme)
-        var = _var_batch(flux, P, sky, pvar)
+        var = _var_batch(flux, P, sky, pvar, epsc)
         r = pv - sky[:, None] - flux[:, None] * P
         w = np.where(valid, 1.0 / var, 0.0)
         n_g = valid.sum(axis=1)

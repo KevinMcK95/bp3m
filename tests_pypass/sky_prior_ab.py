@@ -20,6 +20,7 @@ def main():
     ap.add_argument('--out', default='/home/jupyter-kmckinnon/data_bootes/hst_dist_corr/psf_field/skyprior_test')
     ap.add_argument('--n-jobs', type=int, default=4)
     ap.add_argument('--rel', type=float, default=0.10); ap.add_argument('--floor', type=float, default=0.3)
+    ap.add_argument('--eps', type=float, default=0.02, help='psf_model_err for the *eps arms')
     ap.add_argument('--set', nargs='*', default=[], help='extra run_photometry_fits overrides, key=value (e.g. half_width=2)')
     ap.add_argument('--arm-suffix', default='', help='suffix for the arm directory names (e.g. _hw2)')
     a = ap.parse_args()
@@ -41,8 +42,10 @@ def main():
             if not link.exists():
                 os.symlink(src / f'{nm}_flc.fits', link)
             p = dict(params); p.update(overrides)
-            if arm == 'prior':
+            if arm.startswith('prior'):
                 p.update(sky_prior=True, sky_prior_rel=a.rel, sky_prior_floor=a.floor)
+            if arm.endswith('eps'):
+                p.update(psf_model_err=a.eps)
             meta = dict(p); meta['lib_dir'] = str(lib_dir); meta['arm'] = arm
             t0 = time.time()
             print(f'[{time.strftime("%m-%d %H:%M")}] {nm} {arm}: fitting ...', flush=True)

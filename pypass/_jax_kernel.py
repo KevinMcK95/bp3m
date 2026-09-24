@@ -367,11 +367,14 @@ def sky_prior_arrays(flux0, cfg):
     return pm, pw
 
 
-def prepare_jax_inputs(*args, sky_prior=None, **kwargs):
-    """``_prepare_jax_inputs_core`` plus the optional sky prior (see sky_prior_arrays).
+def prepare_jax_inputs(*args, sky_prior=None, psf_eps=None, **kwargs):
+    """``_prepare_jax_inputs_core`` plus the optional sky prior (see sky_prior_arrays) and the
+    per-star PSF model-error fraction ``psf_eps`` (scalar or (n_stars,); 0 = photon noise only).
     With a prior, the Newton start value of sky is the prior mean."""
     d = _prepare_jax_inputs_core(*args, **kwargs)
     n = len(d['dx0'])
+    d['eps_psf'] = (np.zeros(n, np.float64) if psf_eps is None
+                    else np.broadcast_to(np.asarray(psf_eps, np.float64), (n,)).copy())
     if sky_prior is None:
         d['sky_pm'] = np.zeros(n, np.float64); d['sky_pw'] = np.zeros(n, np.float64)
     else:
@@ -766,6 +769,7 @@ def _sigma_clip_jax_results_ref(
     central_res_arr = jax_res['central_res'].copy()
     clipped_masks   = np.zeros((n_stars, n_pix), dtype=bool)
     _spm = inputs_dict.get('sky_pm', np.zeros(n_stars)); _spw = inputs_dict.get('sky_pw', np.zeros(n_stars))
+    _eps = inputs_dict.get('eps_psf', np.zeros(n_stars))
 
     for i in range(n_stars):
         tile    = inputs_dict['psf_coeff_tiles'][i]   # float64, already filtered
@@ -782,12 +786,13 @@ def _sigma_clip_jax_results_ref(
             P, dPdx, dPdy = eval_psf_tile_routed(tile, dx, dy, hw, psf_scale,
                                                  tr=_tr, scheme=_scheme)
 
+            _me = (_eps[i] * np.maximum(flux * P, 0.0)) ** 2
             if has_noise_map:
-                var = np.maximum(pvar_rn, 1e-10)
+                var = np.maximum(pvar_rn + _me, 1e-10)
             else:
                 var = np.maximum(
                     (np.maximum(flux * P, 0.0) + np.maximum(sky, 0.0)) / gain
-                    + pvar_rn,
+                    + pvar_rn + _me,
                     1e-10,
                 )
 
@@ -829,12 +834,13 @@ def _sigma_clip_jax_results_ref(
         # --- Final evaluation at the post-clipping position ---
         P, dPdx, dPdy = eval_psf_tile_routed(tile, dx, dy, hw, psf_scale,
                                              tr=_tr, scheme=_scheme)
+        _me = (_eps[i] * np.maximum(flux * P, 0.0)) ** 2
         if has_noise_map:
-            var = np.maximum(pvar_rn, 1e-10)
+            var = np.maximum(pvar_rn + _me, 1e-10)
         else:
             var = np.maximum(
                 (np.maximum(flux * P, 0.0) + np.maximum(sky, 0.0)) / gain
-                + pvar_rn,
+                + pvar_rn + _me,
                 1e-10,
             )
 
@@ -1071,7 +1077,7 @@ def _build_jax_kernel(hw: int, psf_scale: int, has_noise_map: bool,
         return AtWA, AtWr
 
     def _fit_one(coeff_tile, pixel_vals, pixel_var_rn, valid_f,
-                 dx0, dy0, flux0, sky0, sky_pm, sky_pw, gain, tol_val, max_iter_int):
+                 dx0, dy0, flux0, sky0, sky_pm, sky_pw, eps_psf, gain, tol_val, max_iter_int):
         """Single-star Newton solver. Used inside vmap — no Python control flow.
 
         sky_pm, sky_pw : Gaussian prior on the sky parameter, mean and 1/sigma^2.
@@ -1083,11 +1089,15 @@ def _build_jax_kernel(hw: int, psf_scale: int, has_noise_map: bool,
         """
 
         def _pixel_var(flux, P, sky):
+            # PSF model-error term (eps_psf * model)^2: without it the low-noise ring pixels
+            # of a bright star out-vote its core and any wing misfit is paid for in flux
+            # and position.  eps_psf = 0 reproduces the pure photon-noise weighting.
+            mod_err = (eps_psf * jnp.maximum(flux * P, 0.0)) ** 2
             if has_noise_map:
-                return jnp.maximum(pixel_var_rn, 1e-10)
+                return jnp.maximum(pixel_var_rn + mod_err, 1e-10)
             return jnp.maximum(
                 (jnp.maximum(flux * P, 0.0) + jnp.maximum(sky, 0.0)) / gain
-                + pixel_var_rn,
+                + pixel_var_rn + mod_err,
                 1e-10,
             )
 
@@ -1181,12 +1191,12 @@ def _build_jax_kernel(hw: int, psf_scale: int, has_noise_map: bool,
                 qfit, chi2, psf_frac, central_res)
 
     n_devices = len(jax.devices())
-    _vmapped = jax.vmap(_fit_one, in_axes=(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, None, None, None))
+    _vmapped = jax.vmap(_fit_one, in_axes=(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, None, None, None))
     if n_devices > 1:
         # pmap distributes shards across virtual CPU devices (each device gets its
         # own OS thread and a portion of the XLA thread pool), then vmap maps over
         # stars within each shard. Inputs must be pre-shaped (n_devices, n_per_device, ...).
-        _batched = jax.pmap(_vmapped, in_axes=(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, None, None, None))
+        _batched = jax.pmap(_vmapped, in_axes=(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, None, None, None))
     else:
         _batched = jax.jit(_vmapped)
     return _batched
@@ -1241,6 +1251,8 @@ def fit_batch_jax(
     if 'sky_pm' not in inputs_dict:
         inputs_dict['sky_pm'] = np.zeros(n_stars, dtype=np.float64)
         inputs_dict['sky_pw'] = np.zeros(n_stars, dtype=np.float64)
+    if 'eps_psf' not in inputs_dict:
+        inputs_dict['eps_psf'] = np.zeros(n_stars, dtype=np.float64)
 
     # Process stars in fixed-size chunks so the JAX compiled kernel shape is
     # always CHUNK_SIZE regardless of image star count.  Benefits:
@@ -1306,8 +1318,9 @@ def fit_batch_jax(
             sky0  = _prep_pmap('sky0',             False)
             spm   = _prep_pmap('sky_pm',           False)
             spw   = _prep_pmap('sky_pw',           False)
+            eps   = _prep_pmap('eps_psf',          False)
 
-            result = _fn(tiles, pvals, pvar, vmask, dx0, dy0, flux0, sky0, spm, spw,
+            result = _fn(tiles, pvals, pvar, vmask, dx0, dy0, flux0, sky0, spm, spw, eps,
                          float(gain), float(tol), int(max_iter))
 
             def _trim(a):
@@ -1323,8 +1336,9 @@ def fit_batch_jax(
             sky0  = _c1d('sky0')
             spm   = _c1d('sky_pm')
             spw   = _c1d('sky_pw')
+            eps   = _c1d('eps_psf')
 
-            result = _fn(tiles, pvals, pvar, vmask, dx0, dy0, flux0, sky0, spm, spw,
+            result = _fn(tiles, pvals, pvar, vmask, dx0, dy0, flux0, sky0, spm, spw, eps,
                          float(gain), float(tol), int(max_iter))
 
             def _trim(a):
