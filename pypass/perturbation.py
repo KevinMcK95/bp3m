@@ -173,8 +173,8 @@ def project_moments(dP, P, scale):
     return dP - (B @ coef).reshape(dP.shape), coef
 
 
-def stars_from_products(cat, residual_hdul, psf_cube, xs, ys, psf_scale, hw_pert=5, flux_min=1000.0,
-                        flux_max=None, qfit_max=0.3, chi2_max=5.0, isolation=None, max_stars=None,
+def stars_from_products(cat, residual_hdul, psf_cube, xs, ys, psf_scale, hw_pert=5, flux_min=300.0,
+                        flux_max=None, qfit_max=None, chi2_max=5.0, isolation=None, max_stars=None,
                         chip_yoff=None, rng=None):
     """Build the per-star inputs from an image's catalog + residual FITS.  The residual has every
     star's model subtracted; each star's OWN model is added back into its stamp (leave-one-out),
@@ -185,8 +185,16 @@ def stars_from_products(cat, residual_hdul, psf_cube, xs, ys, psf_scale, hw_pert
     rng = rng or np.random.default_rng(0)
     coeff_cube = np.array([spline_filter(p, order=3, output=np.float64) for p in psf_cube])
     n_side = psf_cube.shape[-1]; half = n_side // 2; scale = int(psf_scale)
-    good = ((cat['flux'] >= flux_min) & (cat['qfit'] < qfit_max) & (cat['chi2'] < chi2_max) & (cat['converged'] != 0)
-            & (cat['n_sat'] == 0))
+    # Select for being STELLAR, not for being bright: qfit is sum|res|/sum|signal| and is set by
+    # photon noise for faint stars, so a fixed qfit cut is a flux cut in disguise and would
+    # remove exactly the stars that carry the CTE / magnitude-dependent terms.  Use pypass's
+    # magnitude-locus classifier (is_star_candidate) instead; the fit's per-pixel weights and the
+    # Huber loss give faint stars their proper (small) weight.
+    star = (np.asarray(cat['is_star_candidate']).astype(bool) if 'is_star_candidate' in cat.dtype.names
+            else np.ones(len(cat), bool))
+    if qfit_max is not None:
+        star &= cat['qfit'] < qfit_max
+    good = (star & (cat['flux'] >= flux_min) & (cat['chi2'] < chi2_max) & (cat['converged'] != 0) & (cat['n_sat'] == 0))
     if flux_max is not None:
         good &= cat['flux'] < flux_max
     if isolation is not None:

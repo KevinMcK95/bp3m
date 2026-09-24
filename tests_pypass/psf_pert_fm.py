@@ -18,7 +18,7 @@ def main():
     ap.add_argument('--out', required=True)
     ap.add_argument('--hw-pert', type=int, default=5); ap.add_argument('--eps', type=float, default=0.02)
     ap.add_argument('--lam-smooth', type=float, default=1.0); ap.add_argument('--lam-ridge', type=float, default=0.02)
-    ap.add_argument('--flux-min', type=float, default=1000.0); ap.add_argument('--max-stars', type=int, default=8000)
+    ap.add_argument('--flux-min', type=float, default=300.0); ap.add_argument('--max-stars', type=int, default=12000)
     ap.add_argument('--isolation', type=float, default=8.0)
     a = ap.parse_args()
     from pypass.io import load_stdpsf, find_psf, _DETECTOR_PREFIX
