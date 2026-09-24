@@ -1374,9 +1374,9 @@ def _fit_one_image(args):
         # PYPASS_SKIP_PLOTS=1 skips the four figures (~50 s per image, profiled 2026-09-24).
         _skip_plots = os.environ.get('PYPASS_SKIP_PLOTS', '0') not in ('0', '', 'false')
         try:
-          if _skip_plots:
-            raise RuntimeError('plots skipped (PYPASS_SKIP_PLOTS)')
-          plot_catalog_stats(
+            if _skip_plots:
+                raise RuntimeError('plots skipped (PYPASS_SKIP_PLOTS)')
+            plot_catalog_stats(
                 records, floor_params=floor,
                 output=str(img_dir / "psf_catalog_stats.png"),
                 title=img_name,
@@ -1386,6 +1386,8 @@ def _fit_one_image(args):
 
         # concentration diagnostics: star/non-star classification vs magnitude
         try:
+            if _skip_plots:
+                raise RuntimeError('plots skipped (PYPASS_SKIP_PLOTS)')
             plot_concentration_diagnostics(
                 records,
                 conc_limit=params.get('conc_limit', _HST_DEFAULTS['conc_limit']),
@@ -1417,6 +1419,8 @@ def _fit_one_image(args):
                             if getattr(r, '_chip_ext', sci_ext) == sci_ext]
             if not chip_records:
                 chip_records = records
+            if _skip_plots:
+                raise RuntimeError('plots skipped (PYPASS_SKIP_PLOTS)')
 
             plot_diagnostics(
                 records=chip_records, data=data,
@@ -1456,7 +1460,10 @@ def _fit_one_image(args):
         # producing large spurious perturbations.  The on-disk catalog has
         # non-converged stars already removed, so every source in it passes
         # _should_subtract and the residuals are clean.
+        _skip_pert = os.environ.get('PYPASS_SKIP_PERTURBATION', '0') not in ('0', '', 'false')
         try:
+            if _skip_pert:
+                raise RuntimeError('perturbation skipped (PYPASS_SKIP_PERTURBATION)')
             from pypass.diagnostics import (measure_psf_perturbation,
                                              plot_psf_perturbation)
             from pypass.io import get_chip_config_from_fits, _DETECTOR_PREFIX
