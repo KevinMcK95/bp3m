@@ -23,6 +23,8 @@ def main():
     ap.add_argument('--eps', type=float, default=0.02, help='psf_model_err for the *eps arms')
     ap.add_argument('--set', nargs='*', default=[], help='extra run_photometry_fits overrides, key=value (e.g. half_width=2)')
     ap.add_argument('--arm-suffix', default='', help='suffix for the arm directory names (e.g. _hw2)')
+    ap.add_argument('--psf-delta', default=None, help='psf_delta .npy to add to the library PSF (forward-model perturbation loop); '
+                    'a path with {image} is formatted per image')
     a = ap.parse_args()
     import ast as _ast
     overrides = {k: _ast.literal_eval(v) for k, v in (kv.split('=', 1) for kv in a.set)}
@@ -53,7 +55,12 @@ def main():
             meta = dict(p); meta['lib_dir'] = str(lib_dir); meta['arm'] = arm
             t0 = time.time()
             print(f'[{time.strftime("%m-%d %H:%M")}] {nm} {arm}: fitting ...', flush=True)
-            _fit_one_image((str(link), str(d / f'{nm}_flc_catalog.fits'), lib_dir, p, meta, True, None))
+            pdelta = None
+            if a.psf_delta:
+                import numpy as _np
+                pdelta = _np.load(a.psf_delta.format(image=nm)); meta['psf_delta'] = a.psf_delta.format(image=nm)
+                _np.save(d / 'psf_delta_applied.npy', pdelta)     # psf_pert_fm.py reads this for the next pass
+            _fit_one_image((str(link), str(d / f'{nm}_flc_catalog.fits'), lib_dir, p, meta, True, pdelta))
             print(f'[{time.strftime("%m-%d %H:%M")}] {nm} {arm}: done in {time.time()-t0:.0f}s', flush=True)
 
 
