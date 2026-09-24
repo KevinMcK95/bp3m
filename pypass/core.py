@@ -307,7 +307,11 @@ def _catmull_rom_weights(t):
 
 
 import os as _os_cache
-_PSF_CACHE_CELL = int(_os_cache.environ.get('PYPASS_PSF_CACHE_CELL', '32'))
+# Cell quantisation of the spatially interpolated PSF biases centroids: measured 2026-09-24 on
+# STDPSF_ACSWFC_F814W (0.4% peak change per 512-px fiducial spacing), worst case over the chip
+# 0.08 mpx at 5 px, 0.5 mpx at 32 px, 1.5 mpx at 64 px.  The requirement is << 1 mpx, so 5 px
+# stays the default; fit_star uses exact interpolation (no cache) regardless.
+_PSF_CACHE_CELL = int(_os_cache.environ.get('PYPASS_PSF_CACHE_CELL', '5'))
 _PSF_CACHE_MAX = int(_os_cache.environ.get('PYPASS_PSF_CACHE_MAX', '32768'))
 
 
@@ -354,12 +358,6 @@ def interpolate_psf(psf_cube, xs, ys, x_det, y_det, _cache=None):
         return _res
 
     if _cache is not None:
-        # Cell size for the spatial-interpolation cache.  At 5 px almost every star had its own
-        # cell (a chip has 335k of them, cap 8192), so the image sweeps re-blended the 101x101
-        # PSF ~7 times per star (587k blends, ~250 s per image, profiled 2026-09-24).  The
-        # fiducials are ~500 px apart, so a 32-px cell quantises the smooth spatial variation by
-        # <(32/500)^2 of itself, ~1e-5 of the flux.  The per-star FIT still uses exact blending
-        # (tile provider); this cache serves the residual/variance image sweeps.
         key = (int(x_det) // _PSF_CACHE_CELL, int(y_det) // _PSF_CACHE_CELL)
         hit = _cache.get(key)
         if hit is not None:
@@ -707,8 +705,9 @@ def fit_star(data, x0, y0, psf_cube, xs, ys, psf_scale, hw,
     # The PSF grid is coarse (~500 px spacing) so changes across one star's
     # Newton steps are negligible.
     _cube = psf_coeffs_cube if psf_coeffs_cube is not None else psf_cube
-    local_psf = interpolate_psf(_cube, xs, ys, x0 + x_offset, y0 + y_offset,
-                                _cache=psf_cache)
+    # exact spatial interpolation for the star being FITTED (a cached cell PSF biases the
+    # centroid: 0.08 mpx worst case at 5-px cells, 0.5 mpx at 32 px; measured 2026-09-24)
+    local_psf = interpolate_psf(_cube, xs, ys, x0 + x_offset, y0 + y_offset, _cache=None)
     if psf_coeffs_cube is None:
         from .hst1pass_scheme import psf_scheme as _ps
         psf_coeffs = (np.asarray(local_psf, dtype=np.float64)
