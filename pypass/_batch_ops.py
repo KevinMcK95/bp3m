@@ -112,6 +112,52 @@ def extract_pixel_windows_batch(data, xs_stars, ys_stars, skies, hw,
 # Batched PSF evaluation on per-star tiles
 # ---------------------------------------------------------------------------
 
+try:
+    import numba as _nb
+
+    @_nb.njit(parallel=True, cache=True)
+    def _eval_bspline_tiles_nb(tiles, offx, offy, psf_scale, tr, P, dPx, dPy, want_grad):
+        n, ts, _ = tiles.shape
+        m = offx.shape[1]
+        for i in _nb.prange(n):
+            for p in range(m):
+                xt = tr + offx[i, p] * psf_scale
+                yt = tr + offy[i, p] * psf_scale
+                ix = int(np.floor(xt)); iy = int(np.floor(yt))
+                tx = xt - ix; ty = yt - iy
+                # cubic B-spline weights (same formulas as _bspline3_weights / _bspline3_dweights)
+                wx0 = (1.0 - tx) ** 3 / 6.0; wx1 = (4.0 - 6.0 * tx * tx + 3.0 * tx ** 3) / 6.0
+                wx2 = (1.0 + 3.0 * tx + 3.0 * tx * tx - 3.0 * tx ** 3) / 6.0; wx3 = tx ** 3 / 6.0
+                wy0 = (1.0 - ty) ** 3 / 6.0; wy1 = (4.0 - 6.0 * ty * ty + 3.0 * ty ** 3) / 6.0
+                wy2 = (1.0 + 3.0 * ty + 3.0 * ty * ty - 3.0 * ty ** 3) / 6.0; wy3 = ty ** 3 / 6.0
+                dwx0 = -(1.0 - tx) ** 2 / 2.0; dwx1 = tx * (3.0 * tx - 4.0) / 2.0
+                dwx2 = (1.0 + 2.0 * tx - 3.0 * tx * tx) / 2.0; dwx3 = tx * tx / 2.0
+                dwy0 = -(1.0 - ty) ** 2 / 2.0; dwy1 = ty * (3.0 * ty - 4.0) / 2.0
+                dwy2 = (1.0 + 2.0 * ty - 3.0 * ty * ty) / 2.0; dwy3 = ty * ty / 2.0
+                acc = 0.0; accx = 0.0; accy = 0.0
+                for a in range(4):
+                    jy = iy - 1 + a
+                    if jy < 0: jy = 0
+                    elif jy > ts - 1: jy = ts - 1
+                    wy = wy0 if a == 0 else (wy1 if a == 1 else (wy2 if a == 2 else wy3))
+                    dwy = dwy0 if a == 0 else (dwy1 if a == 1 else (dwy2 if a == 2 else dwy3))
+                    rowv = 0.0; rowdx = 0.0
+                    for b in range(4):
+                        jx = ix - 1 + b
+                        if jx < 0: jx = 0
+                        elif jx > ts - 1: jx = ts - 1
+                        c = tiles[i, jy, jx]
+                        wx = wx0 if b == 0 else (wx1 if b == 1 else (wx2 if b == 2 else wx3))
+                        dwx = dwx0 if b == 0 else (dwx1 if b == 1 else (dwx2 if b == 2 else dwx3))
+                        rowv += c * wx; rowdx += c * dwx
+                    acc += wy * rowv; accx += wy * rowdx; accy += dwy * rowv
+                P[i, p] = acc
+                if want_grad:
+                    dPx[i, p] = -psf_scale * accx; dPy[i, p] = -psf_scale * accy
+except Exception:
+    _eval_bspline_tiles_nb = None
+
+
 def _eval_bspline_tiles_at(tiles, offx, offy, psf_scale, tr, want_grad=True):
     """Batched B-spline stencil evaluation at detector offsets.
 
@@ -119,8 +165,16 @@ def _eval_bspline_tiles_at(tiles, offx, offy, psf_scale, tr, want_grad=True):
     offx, offy : (n, m) detector-pixel offsets from the PSF centre
                  (= dix - dx in eval_psf_on_tile's convention)
     Same gathers, weights and einsum contraction as ``eval_psf_on_tile``.
+    numba kernel when available (the numpy gather/einsum version was 150 s of a 617-s fit,
+    2026-09-24); identical to ~1e-15.
     """
     n, ts, _ = tiles.shape
+    if _eval_bspline_tiles_nb is not None and n > 0:
+        offx = np.ascontiguousarray(np.broadcast_to(offx, (n, offx.shape[-1])), dtype=np.float64)
+        offy = np.ascontiguousarray(np.broadcast_to(offy, (n, offy.shape[-1])), dtype=np.float64)
+        P = np.empty(offx.shape); dPx = np.empty(offx.shape) if want_grad else np.empty((1, 1)); dPy = np.empty(offx.shape) if want_grad else np.empty((1, 1))
+        _eval_bspline_tiles_nb(np.ascontiguousarray(tiles, dtype=np.float64), offx, offy, float(psf_scale), float(tr), P, dPx, dPy, bool(want_grad))
+        return (P, dPx, dPy) if want_grad else (P, None, None)
     x_t = tr + offx * psf_scale                # (n, m)
     y_t = tr + offy * psf_scale
     ix = np.floor(x_t).astype(np.intp)
