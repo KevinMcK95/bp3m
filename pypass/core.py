@@ -171,6 +171,11 @@ class StarRecord:
     # all-stars-subtracted residual image.  See run_photometry(sky_prior=...).
     sky_prior: float = field(default=np.nan)
     sky_prior_sig: float = field(default=np.nan)
+    # Second, flux-only estimate (multipass.estimate_flux_robust): position and sky fixed, wider
+    # window, PSF model-error weights, Huber clip.  NaN when not computed.
+    flux_robust: float = field(default=np.nan)
+    flux_robust_err: float = field(default=np.nan)
+    n_flux_pix: int = field(default=0)
 
 
 # ---------------------------------------------------------------------------
@@ -1872,6 +1877,9 @@ def run_photometry(
     sky_prior_floor=0.3,
     psf_model_err=None,
     psf_model_err_max=0.2,
+    robust_flux=False,
+    robust_flux_hw=5,
+    robust_flux_eps=0.02,
 ):
     """Find and measure point sources in *data* by PSF fitting.
 
@@ -1897,6 +1905,13 @@ def run_photometry(
         the historical behaviour).  Without it the low-noise ring pixels of a
         bright star out-vote its core, so any PSF-wing misfit is paid for in flux
         and position (Leo_I A/B, 2026-09-23).
+    robust_flux : bool
+        After the last pass, add a second flux estimate per star with position and sky held
+        fixed: weighted least squares over a (2*robust_flux_hw+1)^2 window with
+        (robust_flux_eps * flux * P)^2 added to the variance and a Huber clip
+        (multipass.estimate_flux_robust).  Columns flux_robust, flux_robust_err, mag_robust.
+        Keeps the photon-weighted joint fit for positions (best repeatability in the Leo_I pair
+        tests) while giving fluxes that do not follow the wing pixels.
 
     Parameters
     ----------
@@ -2383,6 +2398,16 @@ def run_photometry(
         else:
             # Refit-only pass: refit_stars already ran above and printed stats.
             pass
+
+    if robust_flux and all_records:
+        from .multipass import estimate_flux_robust
+        estimate_flux_robust(residual, all_records, psf_cube, xs, ys, psf_scale, robust_flux_hw,
+                             gain, read_noise, mask, _current_noise_map, x_offset, y_offset,
+                             eps=robust_flux_eps, psf_coeffs_cube=psf_coeffs_cube, psf_cache=_psf_cache)
+        if verbose:
+            _fr = np.array([r.flux_robust / r.flux for r in all_records if np.isfinite(getattr(r, 'flux_robust', np.nan)) and r.flux > 0])
+            print(f"  Robust flux   : {len(_fr)} stars, hw={robust_flux_hw}, eps={robust_flux_eps:g}; "
+                  f"median flux_robust/flux {np.median(_fr):.4f} (MAD {1.4826*np.median(np.abs(_fr-np.median(_fr))):.4f})")
 
     # Build the final star-aware variance image.  Used for chi2 reporting in
     # diagnostics and saved alongside the residual in residual.fits.

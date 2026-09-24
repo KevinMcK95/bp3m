@@ -48,6 +48,8 @@ def main():
                 p.update(sky_prior=True, sky_prior_rel=a.rel, sky_prior_floor=a.floor)
             if arm.endswith('eps') or arm.startswith('full'):
                 p.update(psf_model_err=a.eps)
+            if 'rf' in arm.split('_'):          # e.g. prior_rf: second, flux-only robust estimate
+                p.update(robust_flux=True, robust_flux_hw=5, robust_flux_eps=a.eps)
             # 'full' = prior + eps + the kernel/driver fixes of 2026-09-23 (failed flag, two-stage
             # iteration, wider tile, model-based numpy variance, sky-map variance base, continuous
             # chi2 rule); those are code-level and apply to every arm run from this branch state,

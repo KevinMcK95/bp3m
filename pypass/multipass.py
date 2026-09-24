@@ -118,6 +118,56 @@ def deduplicate_records(new_records, hmin, existing_records=None):
 # Public functions
 # ---------------------------------------------------------------------------
 
+def estimate_flux_robust(residual, records, psf_cube, xs, ys, psf_scale, hw_flux, gain, read_noise,
+                         mask, noise_map, x_offset, y_offset, eps=0.02, huber=3.0, n_iter=3,
+                         psf_coeffs_cube=None, psf_cache=None):
+    """Second flux estimate, hst1pass-style separation of position and flux.
+
+    The joint Newton fit gives the best POSITIONS with photon-noise weights (Leo_I pair tests,
+    2026-09-24), but its flux is set by whichever pixels the weights favour and inherits any
+    PSF-wing misfit.  Here, with position and sky held at their fitted values, the flux alone is
+    solved over a wider window (hw_flux) by weighted least squares with a PSF model-error term
+    (eps * flux * P)^2 in the variance and a Huber clip, on the leave-one-out stamp (residual with
+    the star's own model restored).  Sets rec.flux_robust, rec.flux_robust_err, rec.n_flux_pix.
+    """
+    ny, nx = residual.shape
+    _cube = psf_coeffs_cube if psf_coeffs_cube is not None else psf_cube
+    prefiltered = psf_coeffs_cube is not None
+    for rec in records:
+        if not (np.isfinite(rec.flux) and rec.flux > 0 and getattr(rec, 'converged', True)):
+            rec.flux_robust = np.nan; rec.flux_robust_err = np.nan; rec.n_flux_pix = 0
+            continue
+        P, y_lo, y_hi, x_lo, x_hi = _psf_window(
+            rec, _cube, xs, ys, psf_scale, hw_flux, ny, nx, x_offset, y_offset,
+            prefiltered=prefiltered, psf_cache=psf_cache, hw_override=hw_flux)
+        if y_lo >= y_hi or x_lo >= x_hi or P.size < 9:
+            rec.flux_robust = np.nan; rec.flux_robust_err = np.nan; rec.n_flux_pix = 0
+            continue
+        sub = residual[y_lo:y_hi, x_lo:x_hi]
+        was_sub = _should_subtract(rec)
+        d = (sub + (rec.flux * P if was_sub else 0.0)) - rec.sky        # leave-one-out, sky removed
+        good = np.isfinite(d)
+        if mask is not None:
+            good &= ~mask[y_lo:y_hi, x_lo:x_hi]
+        base_var = (noise_map[y_lo:y_hi, x_lo:x_hi] if noise_map is not None
+                    else np.maximum(rec.sky, 0.0) / gain + (read_noise / gain) ** 2 + np.maximum(rec.flux * P, 0) / gain)
+        f = rec.flux
+        for _ in range(n_iter):
+            var = np.maximum(base_var + (eps * f * np.maximum(P, 0)) ** 2, 1e-10)
+            w = np.where(good, 1.0 / var, 0.0)
+            r = d - f * P
+            clip = np.abs(r) > huber * np.sqrt(var)
+            w = np.where(clip, 0.0, w)
+            den = np.sum(w * P * P)
+            if den <= 0:
+                break
+            f = float(np.sum(w * P * d) / den)
+        rec.flux_robust = f
+        rec.flux_robust_err = float(np.sqrt(1.0 / den)) if den > 0 else np.nan
+        rec.n_flux_pix = int(np.sum(w > 0))
+    return records
+
+
 def _sky_cell_map(x, y, sky, ny, nx, cell=256):
     """Median sky per cell, empty cells filled with the global median, bilinear to full res."""
     nyc, nxc = int(np.ceil(ny / cell)), int(np.ceil(nx / cell))
