@@ -44,7 +44,10 @@ def use_batch_imgops() -> bool:
     the proper fix is cell-grouped blending (shared tile per spatial
     cell), not per-star blends.
     """
-    return os.environ.get('PYPASS_BATCH_IMGOPS', '0').strip() == '1'
+    # ON by default since 2026-09-24: with the numba tile contraction the batched sweep is
+    # 2.3x faster than the per-record path on a 46k-star chip (20 s vs 46 s) and identical to
+    # 1e-15.  PYPASS_BATCH_IMGOPS=0 restores the per-record path.
+    return os.environ.get('PYPASS_BATCH_IMGOPS', '1').strip() == '1'
 
 
 _WIN_GRIDS: dict = {}
@@ -692,9 +695,17 @@ def _accumulate_models(target, xs_stars, ys_stars, fluxes, full_cube, xs, ys,
     for a in range(0, n, _APPLY_CHUNK):
         b = min(a + _APPLY_CHUNK, n)
         m = b - a
-        tiles = np.zeros((m, S, S), dtype=np.float64)
-        for j in range(W.shape[1]):
-            tiles += W[a:b, j, None, None] * full_cube[K[a:b, j]]
+        tiles = np.empty((m, S, S), dtype=np.float64)
+        from .tile_provider import _blend_nb
+        if _blend_nb is not None and W.shape[1] == 16:
+            # one-pass numba contraction (the 16-gather numpy loop was the 770-s cost that
+            # kept this path off by default; profiled 2026-09-11 / fixed 2026-09-24)
+            _blend_nb(np.ascontiguousarray(W[a:b], dtype=np.float64), np.ascontiguousarray(K[a:b], dtype=np.int64),
+                      np.ascontiguousarray(full_cube), tiles)
+        else:
+            tiles[:] = 0.0
+            for j in range(W.shape[1]):
+                tiles += W[a:b, j, None, None] * full_cube[K[a:b, j]]
         P, _, _ = eval_psf_tiles_batch(tiles, dxs[a:b], dys[a:b], shw,
                                        psf_scale, tr_full, scheme,
                                        want_grad=False)
