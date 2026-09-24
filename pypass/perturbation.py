@@ -71,7 +71,7 @@ def coeffs_to_samples(dc_full):
 
 
 def fit_perturbation(stars, psf_local, psf_scale, hw_pert=5, eps=0.02, huber=2.5, n_irls=3,
-                     lam_smooth=1.0, lam_ridge=0.02, sigma_ped=2.0, pin_moments=True, verbose=True):
+                     lam_smooth=1.0, lam_ridge=0.02, sigma_ped=2.0, pin_moments=True, taper=True, verbose=True):
     """Solve for the sample-domain PSF correction dP (same shape as the PSF array).
 
     stars : list of dicts with keys u, v (pixel offsets from the star, arrays), r (LEAVE-ONE-OUT
@@ -85,7 +85,10 @@ def fit_perturbation(stars, psf_local, psf_scale, hw_pert=5, eps=0.02, huber=2.5
             after normalisation by the median pixel weight); lam_ridge likewise for |dc|^2.
     """
     n_side = psf_local.shape[0]; half = n_side // 2; scale = int(psf_scale)
-    R = (hw_pert + 1) * scale + 2                     # node radius covered by the pixels' stencils
+    # Node radius: pixels reach |u| <= hw_pert + 0.5, whose 4-node stencils touch nodes out to
+    # (hw_pert + 0.5) * scale + 2.  Nodes beyond that have no data and were held only by the
+    # weak prior -> a ring of large values at the window edge (seen 2026-09-24); exclude them.
+    R = int(np.ceil((hw_pert + 0.5) * scale)) + 2
     k0 = half - R; K_side = 2 * R + 1; K = K_side * K_side
     S = len(stars)
     # ---- assemble the sparse design matrix ----
@@ -157,6 +160,14 @@ def fit_perturbation(stars, psf_local, psf_scale, hw_pert=5, eps=0.02, huber=2.5
                   f'downweighted {np.mean(wr < 1)*100:.1f}% of pixels, |dc| rms {np.sqrt(np.mean(x[:K]**2)):.2e}', flush=True)
     dc = np.zeros((n_side, n_side)); dc[k0:k0 + K_side, k0:k0 + K_side] = x[:K].reshape(K_side, K_side)
     dP = coeffs_to_samples(dc)
+    if taper:
+        # smooth cosine taper of the SAMPLE-domain correction from r = hw_pert - 1 (full) to
+        # r = hw_pert + 0.5 px (zero): the outermost nodes are constrained by few pixels and the
+        # PSF there is < 1e-4/px, so a correction beyond the window is noise by construction
+        gy, gx = np.mgrid[:n_side, :n_side]; rpx = np.hypot(gx - half, gy - half) / scale
+        r0, r1 = hw_pert - 1.0, hw_pert + 0.5
+        tw = np.where(rpx <= r0, 1.0, np.where(rpx >= r1, 0.0, 0.5 * (1 + np.cos(np.pi * (rpx - r0) / (r1 - r0)))))
+        dP = dP * tw
     nuis = x[K:].reshape(S, 4)
     # per-pixel residuals before/after the correction, normalised by the star's flux, with the
     # star's (u, v): lets the caller show what the correction explains
