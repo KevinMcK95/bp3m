@@ -22,6 +22,7 @@ Passing telescope='JWST' currently raises NotImplementedError as a placeholder.
 from __future__ import annotations
 
 import json
+import time
 import sys
 import os
 import warnings
@@ -1520,6 +1521,34 @@ def _fit_one_image(args):
                     fresh_masks[_sci_ext] = _dq_mask
 
             _fmin_pert = params.get('fmin_thresh', _HST_DEFAULTS['fmin_thresh'])
+            if os.environ.get('PYPASS_LEGACY_PERTURBATION', '0') not in ('1', 'true'):
+                # Forward-model estimator (pypass.perturbation, 2026-09-24): the correction is
+                # solved through the fit's own B-spline operator with per-star flux/position/
+                # pedestal nuisances and a per-pixel Huber loss, instead of drizzling residual
+                # stamps (which amplified pixel-phase patterns when fed back).  Same outputs:
+                # psf_delta.npy (cumulative) and psf_perturbation.png; psf_pert_fm.npz replaces
+                # psf_residuals.npz.  psf_delta.npy is still NOT applied unless --apply_psf_delta.
+                from pypass.perturbation import measure_perturbation_fm, plot_perturbation_fm
+                _t_fm = time.perf_counter()
+                pert_fm = measure_perturbation_fm(
+                    _disk_records, fresh_residuals, {k: v for k, v in var_images.items()}, fresh_masks or {},
+                    psf_cube, xs, ys, psf_scale, hw_pert=5, eps=0.02, flux_min=max(300.0, float(_fmin_pert)),
+                    max_stars=int(os.environ.get('PYPASS_PERT_MAX_STARS', '8000')))
+                delta_new = pert_fm['delta_psf']
+                cumulative_delta = (psf_delta + delta_new) if psf_delta is not None else delta_new
+                np.save(str(img_dir / "psf_delta.npy"), cumulative_delta)
+                plot_perturbation_fm(pert_fm, cumulative_delta, psf_scale, str(img_dir / "psf_perturbation.png"), title=img_name)
+                np.savez(str(img_dir / "psf_pert_fm.npz"), delta_psf=delta_new, cumulative_delta=cumulative_delta,
+                         profile_P=pert_fm['profile_P'], profile_dP=pert_fm['profile_dP'], profile_bins=np.array(pert_fm['profile_bins']),
+                         map_before=pert_fm['map_before'], map_after=pert_fm['map_after'], n_stars=pert_fm['n_stars'], n_pix=pert_fm['n_pix'],
+                         std_resid_rms=pert_fm['std_resid_rms'], huber_frac=pert_fm['huber_frac'],
+                         nuisance=json.dumps(pert_fm['nuisance']), eps=pert_fm['eps'], hw_pert=pert_fm['hw_pert'],
+                         used_corrected_psf=psf_delta is not None)
+                _pr = pert_fm['profile_dP'][1:5] / pert_fm['profile_P'][1:5]
+                print(f"  [{img_name}] perturbation (forward model): {pert_fm['n_stars']} stars, {pert_fm['n_pix']:,} px, "
+                      f"{time.perf_counter()-_t_fm:.0f}s; dP/P at r=1-4 px " + ' '.join(f'{v:+.2f}' for v in _pr)
+                      + f"; residual map rms {np.sqrt(np.nanmean(pert_fm['map_before']**2))*1e4:.1f} -> {np.sqrt(np.nanmean(pert_fm['map_after']**2))*1e4:.1f} (1e-4)")
+                raise StopIteration   # skip the legacy block below
             pert = measure_psf_perturbation(
                 records=_disk_records,
                 residuals_by_chip=fresh_residuals,
@@ -1554,6 +1583,8 @@ def _fit_one_image(args):
                 print(f"    sum before/after: {cb['sum']:.2e} / {ca['sum']:.2e}  "
                       f"mx: {cb['mx']:.2e} / {ca['mx']:.2e}  "
                       f"my: {cb['my']:.2e} / {ca['my']:.2e}")
+        except StopIteration:
+            pass
         except Exception as _e:
             print(f"  WARNING: psf_perturbation.png failed: {_e}")
 

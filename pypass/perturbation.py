@@ -158,7 +158,14 @@ def fit_perturbation(stars, psf_local, psf_scale, hw_pert=5, eps=0.02, huber=2.5
     dc = np.zeros((n_side, n_side)); dc[k0:k0 + K_side, k0:k0 + K_side] = x[:K].reshape(K_side, K_side)
     dP = coeffs_to_samples(dc)
     nuis = x[K:].reshape(S, 4)
-    info = dict(n_pix=N, n_stars=S, nuisance=nuis, wr=wr, K_side=K_side)
+    # per-pixel residuals before/after the correction, normalised by the star's flux, with the
+    # star's (u, v): lets the caller show what the correction explains
+    fl_row = np.concatenate([np.full(len(st['u']), st['flux']) for st in stars])
+    u_all = np.concatenate([st['u'] for st in stars]); v_all = np.concatenate([st['v'] for st in stars])
+    x_nuis = x.copy(); x_nuis[:K] = 0.0
+    info = dict(n_pix=N, n_stars=S, nuisance=nuis, wr=wr, K_side=K_side, u=u_all, v=v_all, w=w * wr,
+                resid_before=(b - A @ x_nuis) / fl_row, resid_after=(b - A @ x) / fl_row,
+                std_resid_rms=float(np.sqrt(np.mean(((b - A @ x) * np.sqrt(w)) ** 2))))
     if pin_moments:
         dP, info['pinned'] = project_moments(dP, psf_local, scale)
     return dP, info
@@ -234,3 +241,120 @@ def stars_from_products(cat, residual_hdul, psf_cube, xs, ys, psf_scale, hw_pert
         stars.append(dict(u=u, v=v, r=sci[sl].ravel()[m.ravel()] + f * P - float(r['sky']), var=var[sl].ravel()[m.ravel()],
                           flux=f, P=P, dPdx=dPdx, dPdy=dPdy, x=float(r['x']), y=float(r['y']), ext=ext))
     return stars
+
+
+def measure_perturbation_fm(records, residuals_by_chip, var_by_chip, masks_by_chip, psf_cube, xs, ys, psf_scale,
+                            hw_pert=5, eps=0.02, flux_min=300.0, max_stars=8000, isolation=6.0, lam_smooth=1.0,
+                            lam_ridge=0.02, rng_seed=0, verbose=False):
+    """Drop-in replacement for diagnostics.measure_psf_perturbation built on fit_perturbation.
+
+    records : StarRecords in CHIP-LOCAL coordinates with attribute _chip_ext (as the per-image
+              wrapper prepares them); residuals_by_chip / var_by_chip / masks_by_chip : dict by
+              sci_ext of the all-stars-subtracted residual, its variance image and the DQ mask
+              (True = bad).  Returns dict(delta_psf (sample domain, moments pinned), n_stars,
+              n_pix, profiles, maps, nuisance summary, info).
+    """
+    from .core import interpolate_psf
+    from ._jax_kernel import _bspline3_weights as _w, _bspline3_dweights as _dw
+    rng = np.random.default_rng(rng_seed)
+    coeff_cube = np.array([spline_filter(p, order=3, output=np.float64) for p in psf_cube])
+    n_side = psf_cube.shape[-1]; half = n_side // 2; scale = int(psf_scale)
+    hp = hw_pert; gy, gx = np.mgrid[-hp:hp + 1, -hp:hp + 1]
+    cand = [r for r in records if np.isfinite(r.flux) and r.flux >= flux_min and getattr(r, 'converged', True)
+            and getattr(r, 'n_sat', 0) == 0 and getattr(r, 'is_star_candidate', True) and r.chi2 < 5.0
+            and (isolation is None or getattr(r, 'dist_nearest', np.inf) > isolation)]
+    if max_stars is not None and len(cand) > max_stars:
+        cand = [cand[i] for i in rng.choice(len(cand), max_stars, replace=False)]
+    stars = []
+    for r in cand:
+        ext = getattr(r, '_chip_ext', None)
+        if ext not in residuals_by_chip:
+            continue
+        sci = residuals_by_chip[ext]; var = var_by_chip.get(ext) if var_by_chip else None
+        msk = masks_by_chip.get(ext) if masks_by_chip else None
+        x, y = float(r.x), float(r.y); ix, iy = int(round(x)), int(round(y))
+        if not (hp <= ix < sci.shape[1] - hp and hp <= iy < sci.shape[0] - hp):
+            continue
+        sl = (slice(iy - hp, iy + hp + 1), slice(ix - hp, ix + hp + 1))
+        d = sci[sl]
+        good = np.isfinite(d)
+        if msk is not None:
+            good &= ~msk[sl]
+        if var is not None:
+            v = var[sl]; good &= np.isfinite(v) & (v > 0)
+        if good.sum() < 0.7 * good.size:
+            continue
+        u = (ix + gx - x).ravel()[good.ravel()]; vv = (iy + gy - y).ravel()[good.ravel()]
+        cl = interpolate_psf(coeff_cube, xs, ys, x + getattr(r, '_x_offset', 0.0), y + getattr(r, '_y_offset', 0.0))
+        xt = half + u * scale; yt = half + vv * scale
+        ixg = np.floor(xt).astype(int); iyg = np.floor(yt).astype(int); tx = xt - ixg; ty = yt - iyg
+        kv = np.array([-1, 0, 1, 2])
+        C = cl[np.clip(iyg[:, None] + kv, 0, n_side - 1)[:, :, None], np.clip(ixg[:, None] + kv, 0, n_side - 1)[:, None, :]]
+        wx, wy, dwx, dwy = _w(tx), _w(ty), _dw(tx), _dw(ty)
+        P = np.einsum('pi,pij,pj->p', wy, C, wx)
+        dPdx = np.einsum('pi,pij,pj->p', wy, C, dwx) * (-scale); dPdy = np.einsum('pi,pij,pj->p', dwy, C, wx) * (-scale)
+        f = float(r.flux)
+        varpix = (var[sl].ravel()[good.ravel()] if var is not None
+                  else np.maximum(f * P, 0) + max(float(r.sky), 0.0) + 25.0)
+        stars.append(dict(u=u, v=vv, r=d.ravel()[good.ravel()] + f * P - float(r.sky), var=varpix, flux=f, P=P, dPdx=dPdx, dPdy=dPdy))
+    if len(stars) < 20:
+        raise RuntimeError(f'measure_perturbation_fm: only {len(stars)} usable stars')
+    P0 = psf_cube[len(psf_cube) // 2]
+    dP, info = fit_perturbation(stars, P0, psf_scale, hw_pert=hp, eps=eps, lam_smooth=lam_smooth, lam_ridge=lam_ridge, verbose=verbose)
+    # radial profiles and uv maps
+    yy, xx = np.mgrid[-8:9, -8:9]; rr = np.hypot(xx, yy); Pd = lambda A: A[half + yy * scale, half + xx * scale]
+    bins = [(0, .5), (.5, 1.5), (1.5, 2.5), (2.5, 3.5), (3.5, 4.5), (4.5, 5.5), (5.5, 6.5), (6.5, 8.5)]
+    prof = lambda A: np.array([np.mean(Pd(A)[(rr >= p) & (rr < q)]) for p, q in bins])
+    nb = 12; eg = np.linspace(-6, 6, nb + 1)
+    iu = np.clip(np.searchsorted(eg, info['u']) - 1, 0, nb - 1); iv = np.clip(np.searchsorted(eg, info['v']) - 1, 0, nb - 1); idx = iu * nb + iv
+    def uvmap(res):
+        num = np.bincount(idx, weights=info['w'] * res, minlength=nb * nb); den = np.bincount(idx, weights=info['w'], minlength=nb * nb)
+        with np.errstate(invalid='ignore', divide='ignore'):
+            return (num / den).reshape(nb, nb)
+    m_before, m_after = uvmap(info['resid_before']), uvmap(info['resid_after'])
+    nu = info['nuisance']; fl = np.array([st['flux'] for st in stars])
+    return dict(delta_psf=dP, n_stars=len(stars), n_pix=info['n_pix'], psf_center=P0,
+                profile_bins=bins, profile_P=prof(P0), profile_dP=prof(dP),
+                map_before=m_before, map_after=m_after, std_resid_rms=info['std_resid_rms'],
+                nuisance=dict(dff_med=float(np.median(nu[:, 0] / fl)), dff_mad=float(1.4826 * np.median(np.abs(nu[:, 0] / fl - np.median(nu[:, 0] / fl)))),
+                              ddx_med=float(np.median(nu[:, 1])), ddx_mad=float(1.4826 * np.median(np.abs(nu[:, 1] - np.median(nu[:, 1])))),
+                              ddy_med=float(np.median(nu[:, 2])), ddy_mad=float(1.4826 * np.median(np.abs(nu[:, 2] - np.median(nu[:, 2])))),
+                              ped_med=float(np.median(nu[:, 3])), ped_mad=float(1.4826 * np.median(np.abs(nu[:, 3] - np.median(nu[:, 3]))))),
+                huber_frac=float(np.mean(info['wr'] < 1)), pinned=info.get('pinned'), eps=eps, hw_pert=hp,
+                lam_smooth=lam_smooth, lam_ridge=lam_ridge)
+
+
+def plot_perturbation_fm(pert, cumulative_delta, psf_scale, output, title=''):
+    """psf_perturbation.png replacement: this pass's correction per detector pixel, the cumulative
+    correction as a fraction of the PSF, the star-pixel residual map before and after the
+    correction, and the radial profiles."""
+    import matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt
+    P0 = pert['psf_center']; n = P0.shape[0]; half = n // 2; s = int(psf_scale)
+    yy, xx = np.mgrid[-8:9, -8:9]; Pd = lambda A: A[half + yy * s, half + xx * s]
+    fig, axs = plt.subplots(2, 3, figsize=(15, 9))
+    dpix = Pd(pert['delta_psf']) * 1e4
+    v = np.nanpercentile(np.abs(dpix), 99) or 1.0
+    im = axs[0, 0].imshow(dpix, origin='lower', extent=[-8.5, 8.5, -8.5, 8.5], cmap='RdBu_r', vmin=-v, vmax=v)
+    axs[0, 0].set_title('this pass: dP per detector pixel (1e-4 of flux)'); fig.colorbar(im, ax=axs[0, 0], shrink=0.8)
+    with np.errstate(invalid='ignore', divide='ignore'):
+        frac = np.where(Pd(P0) > 1e-4, Pd(cumulative_delta) / Pd(P0), np.nan)
+    im = axs[0, 1].imshow(frac, origin='lower', extent=[-8.5, 8.5, -8.5, 8.5], cmap='RdBu_r', vmin=-0.5, vmax=0.5)
+    axs[0, 1].set_title('cumulative dP / P (where P > 1e-4)'); fig.colorbar(im, ax=axs[0, 1], shrink=0.8)
+    r_c = [0.5 * (p + q) for p, q in pert['profile_bins']]
+    ax = axs[0, 2]; ax.semilogy(r_c, np.abs(pert['profile_P']), 'k-', label='|P| model'); ax.semilogy(r_c, np.abs(pert['profile_dP']), 'r-', label='|dP| this pass')
+    ax.set_xlabel('r (px)'); ax.set_ylabel('per detector pixel (fraction of flux)'); ax.legend(); ax.set_title('radial profiles')
+    ax2 = ax.twinx(); ax2.plot(r_c, pert['profile_dP'] / np.where(pert['profile_P'] != 0, pert['profile_P'], np.nan), 'b--'); ax2.set_ylabel('dP / P', color='b')
+    vm = np.nanpercentile(np.abs(pert['map_before'] * 1e4), 99) or 1.0
+    for ax, m, lab in ((axs[1, 0], pert['map_before'], 'star residual map BEFORE (1e-4 of flux)'), (axs[1, 1], pert['map_after'], 'AFTER the correction')):
+        im = ax.imshow(m.T * 1e4, origin='lower', extent=[-6, 6, -6, 6], cmap='RdBu_r', vmin=-vm, vmax=vm)
+        ax.set_title(f"{lab}   rms {np.sqrt(np.nanmean(m**2))*1e4:.1f}"); fig.colorbar(im, ax=ax, shrink=0.8)
+    nu = pert['nuisance']
+    txt = (f"{pert['n_stars']} stars, {pert['n_pix']:,} pixels; hw_pert {pert['hw_pert']}, eps {pert['eps']}, lam {pert['lam_smooth']}/{pert['lam_ridge']}\n"
+           f"standardised residual rms {pert['std_resid_rms']:.2f}; Huber-downweighted {pert['huber_frac']*100:.1f}% of pixels\n"
+           f"nuisances: dF/F {nu['dff_med']:+.4f} (MAD {nu['dff_mad']:.4f}); dx {nu['ddx_med']*1e3:+.2f} mpx (MAD {nu['ddx_mad']*1e3:.1f}); "
+           f"dy {nu['ddy_med']*1e3:+.2f} mpx (MAD {nu['ddy_mad']*1e3:.1f}); pedestal {nu['ped_med']:+.2f} e- (MAD {nu['ped_mad']:.2f})\n"
+           f"dP/P at r=1,2,3,4 px: " + ', '.join(f"{a/b:+.2f}" for a, b in zip(pert['profile_dP'][1:5], pert['profile_P'][1:5]))
+           + f"; pinned (a, bx, by) = {np.round(pert['pinned'], 4).tolist() if pert['pinned'] is not None else 'n/a'}")
+    axs[1, 2].axis('off'); axs[1, 2].text(0.0, 0.95, txt, va='top', ha='left', fontsize=9, family='monospace', wrap=True)
+    fig.suptitle(f'{title}  forward-model PSF perturbation', fontsize=12)
+    fig.tight_layout(); fig.savefig(output, dpi=110); plt.close(fig)
