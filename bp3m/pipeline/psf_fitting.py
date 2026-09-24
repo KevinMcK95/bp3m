@@ -1371,8 +1371,12 @@ def _fit_one_image(args):
 
         # ── Diagnostic figures ────────────────────────────────────────────────
         # catalog_stats: all records, no image data needed
+        # PYPASS_SKIP_PLOTS=1 skips the four figures (~50 s per image, profiled 2026-09-24).
+        _skip_plots = os.environ.get('PYPASS_SKIP_PLOTS', '0') not in ('0', '', 'false')
         try:
-            plot_catalog_stats(
+          if _skip_plots:
+            raise RuntimeError('plots skipped (PYPASS_SKIP_PLOTS)')
+          plot_catalog_stats(
                 records, floor_params=floor,
                 output=str(img_dir / "psf_catalog_stats.png"),
                 title=img_name,
@@ -1436,6 +1440,8 @@ def _fit_one_image(args):
             print(f"  WARNING: psf_diagnostics/residual_map.png failed: {_e}")
 
         # ── PSF perturbation measurement ──────────────────────────────────────
+        # PYPASS_SKIP_PERTURBATION=1 skips the drizzle accumulator (~150 s per image); the
+        # forward-model estimator in pypass.perturbation supersedes it (2026-09-24).
         # psf_delta.npy stores the CUMULATIVE correction relative to stdpsf so
         # that applying it on any subsequent run gives the best-known model.
         # The residuals are computed w.r.t. (stdpsf + psf_delta), so delta_new
@@ -1877,7 +1883,7 @@ def run_psf_fitting(
             processes=min(n_workers, n_work),
             initializer=_worker_pool_init,
             initargs=(_queue,),
-            maxtasksperchild=3,
+            maxtasksperchild=int(os.environ.get('PYPASS_TASKS_PER_CHILD', '20')),   # imports cost ~3 min on this filesystem
         )
         _async_results = {
             _pool.apply_async(_image_worker, (wargs,)): img

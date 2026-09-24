@@ -306,6 +306,11 @@ def _catmull_rom_weights(t):
     ])
 
 
+import os as _os_cache
+_PSF_CACHE_CELL = int(_os_cache.environ.get('PYPASS_PSF_CACHE_CELL', '32'))
+_PSF_CACHE_MAX = int(_os_cache.environ.get('PYPASS_PSF_CACHE_MAX', '32768'))
+
+
 def interpolate_psf(psf_cube, xs, ys, x_det, y_det, _cache=None):
     """Bicubic (Catmull-Rom) interpolation among PSF grid models.
 
@@ -344,12 +349,18 @@ def interpolate_psf(psf_cube, xs, ys, x_det, y_det, _cache=None):
         W1, K1 = spatial_weights_h1(np.array([x_det]), np.array([y_det]),
                                     xs, ys)
         _res = np.einsum('f,fab->ab', W1[0], psf_cube[K1[0]])
-        if _cache is not None and len(_cache) < 8192:
+        if _cache is not None and len(_cache) < _PSF_CACHE_MAX:
             _cache[_k1] = _res
         return _res
 
     if _cache is not None:
-        key = (int(x_det) // 5, int(y_det) // 5)
+        # Cell size for the spatial-interpolation cache.  At 5 px almost every star had its own
+        # cell (a chip has 335k of them, cap 8192), so the image sweeps re-blended the 101x101
+        # PSF ~7 times per star (587k blends, ~250 s per image, profiled 2026-09-24).  The
+        # fiducials are ~500 px apart, so a 32-px cell quantises the smooth spatial variation by
+        # <(32/500)^2 of itself, ~1e-5 of the flux.  The per-star FIT still uses exact blending
+        # (tile provider); this cache serves the residual/variance image sweeps.
+        key = (int(x_det) // _PSF_CACHE_CELL, int(y_det) // _PSF_CACHE_CELL)
         hit = _cache.get(key)
         if hit is not None:
             return hit

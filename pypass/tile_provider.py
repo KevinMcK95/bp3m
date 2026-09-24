@@ -119,15 +119,18 @@ class ExactTileBlender:
     def blend(self, W, K, out=None):
         """Contract tiles for a batch: (m, 16) weights/indices -> (m, ts, ts).
 
-        Accumulates over the 16 stencil slots (16 gathers of (m, ts, ts))
-        instead of one (m, 16, ts, ts) gather, keeping the transient at one
-        chunk-sized array.
+        numba kernel (one pass over the output, parallel over stars) when available;
+        the 16-gather numpy loop moved ~5 GB of memory per 10k-star chunk and was the
+        single largest cost of a fit (251 s of 1117 s, profiled 2026-09-24).
         """
         m = len(W)
         if out is None:
-            out = np.zeros((m, self.ts, self.ts), dtype=np.float64)
-        else:
-            out[:] = 0.0
+            out = np.empty((m, self.ts, self.ts), dtype=np.float64)
+        if _blend_nb is not None:
+            _blend_nb(np.ascontiguousarray(W, dtype=np.float64), np.ascontiguousarray(K, dtype=np.int64),
+                      np.ascontiguousarray(self.tile_cube, dtype=np.float64), out)
+            return out
+        out[:] = 0.0
         for j in range(16):
             out += W[:, j, None, None] * self.tile_cube[K[:, j]]
         return out
@@ -138,6 +141,23 @@ class ExactTileBlender:
     def peaks(self, W, K):
         """Raw PSF value at the exact centre pixel per star."""
         return np.einsum('nf,nf->n', W, self.peak_cube[K])
+
+
+try:
+    import numba as _numba
+
+    @_numba.njit(parallel=True, fastmath=False, cache=True)
+    def _blend_nb(W, K, cube, out):
+        m, ts = out.shape[0], out.shape[1]
+        for i in _numba.prange(m):
+            for a in range(ts):
+                for b in range(ts):
+                    acc = 0.0
+                    for j in range(16):
+                        acc += W[i, j] * cube[K[i, j], a, b]
+                    out[i, a, b] = acc
+except Exception:            # numba missing: numpy fallback in blend()
+    _blend_nb = None
 
 
 class LazyTiles:
