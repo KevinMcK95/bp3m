@@ -1041,6 +1041,17 @@ def _image_worker(args):
     # chunks (CHUNK_SIZE) so the XLA kernel is compiled once and reused.
     for _var in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS'):
         os.environ[_var] = '1'
+    # XLA's intra-op thread pool is not covered by the BLAS variables: cap it so N
+    # parallel workers do not each spin up a full-machine Eigen pool.  Only effective if
+    # jax has not been imported in this process yet (workers are forked before the first
+    # pypass import in the pool path).  Persistent compilation cache: opt-in via
+    # PYPASS_JAX_CACHE_DIR (default under the user's cache dir), see pypass._jax_kernel.
+    _xla = os.environ.get('XLA_FLAGS', '')
+    if 'intra_op_parallelism_threads' not in _xla:
+        os.environ['XLA_FLAGS'] = (_xla + ' --xla_cpu_multi_thread_eigen=false '
+                                   'intra_op_parallelism_threads=1').strip()
+    os.environ.setdefault('PYPASS_JAX_CACHE_DIR',
+                          str(Path.home() / '.cache' / 'pypass_jax'))
 
     t0 = time.perf_counter()
 

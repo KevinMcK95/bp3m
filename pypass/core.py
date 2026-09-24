@@ -765,8 +765,10 @@ def fit_star(data, x0, y0, psf_cube, xs, ys, psf_scale, hw,
         if noise_map is not None:
             var = noise_map[y_lo:y_hi, x_lo:x_hi].astype(np.float64)
         else:
+            # model-based variance, as in the JAX kernel (data-based weighting biases
+            # faint fluxes low: positive noise gets less weight)
             _model = np.maximum(flux * P, 0.0) + max(sky, 0.0)
-            var = np.maximum(d, _model) / gain + (read_noise / gain) ** 2
+            var = _model / gain + (read_noise / gain) ** 2
         if eps_psf_star > 0.0:
             var = var + (eps_psf_star * np.maximum(flux * P, 0.0)) ** 2
         var = np.maximum(var, 1e-10)
@@ -854,7 +856,7 @@ def fit_star(data, x0, y0, psf_cube, xs, ys, psf_scale, hw,
         var = noise_map[y_lo:y_hi, x_lo:x_hi].astype(np.float64)
     else:
         _model = np.maximum(flux * P, 0.0) + max(sky, 0.0)
-        var = np.maximum(d, _model) / gain + (read_noise / gain) ** 2
+        var = _model / gain + (read_noise / gain) ** 2
     if eps_psf_star > 0.0:
         var = var + (eps_psf_star * np.maximum(flux * P, 0.0)) ** 2
     var = np.maximum(var, 1e-10)
@@ -912,7 +914,7 @@ def fit_star(data, x0, y0, psf_cube, xs, ys, psf_scale, hw,
                 var = noise_map[y_lo:y_hi, x_lo:x_hi].astype(np.float64)
             else:
                 _model = np.maximum(flux * P, 0.0) + max(sky, 0.0)
-                var = np.maximum(d, _model) / gain + (read_noise / gain) ** 2
+                var = _model / gain + (read_noise / gain) ** 2
             if eps_psf_star > 0.0:
                 var = var + (eps_psf_star * np.maximum(flux * P, 0.0)) ** 2
             var = np.maximum(var, 1e-10)
@@ -1814,7 +1816,10 @@ def inflate_chi2(records, zero_point, verbose=False):
         lf = float(np.log10(max(r.flux, 1.0)))
         chi2_eff = max(_eval_chi2_eff(lf), 0.1)
         chi2_residual = r.chi2 / chi2_eff
-        total_scale = r.chi2 if chi2_residual > 1.5 else chi2_eff
+        # continuous: the magnitude-locus floor, or the star's own chi2 if larger.  The old
+        # rule switched between chi2_eff and r.chi2 at a ratio of 1.5, a 50% jump in the
+        # quoted errors for stars that straddle it by noise.
+        total_scale = max(chi2_eff, r.chi2)
         r.cov      = r.cov * (total_scale ** 2)
         r.flux_err = float(np.sqrt(max(r.cov[0, 0], 0.0)))
         r.sky_err  = float(np.sqrt(max(r.cov[3, 3], 0.0)))
@@ -2099,9 +2104,12 @@ def run_photometry(
         _fail_counter=_fail_counter,
     )
 
+    _var_fresh = False      # True while _current_noise_map matches all_records exactly
+
     def _rebuild_var(label=""):
         """Rebuild the star-aware variance image and update _fit_kw."""
-        nonlocal _current_noise_map
+        nonlocal _current_noise_map, _var_fresh
+        _var_fresh = True
         _current_noise_map = build_variance_image(
             all_records, psf_cube, xs, ys, psf_scale, data.shape,
             gain, read_noise, x_offset, y_offset,
@@ -2119,6 +2127,7 @@ def run_photometry(
 
         # --- Pass 2+: leave-one-out re-fitting of all known stars first ---
         if pass_num > 1 and all_records:
+            _var_fresh = False
             _refit_backend = resolve_backend(_backend_req, len(all_records))
             if _refit_backend == 'jax':
                 from .multipass import refit_stars_jax
@@ -2195,6 +2204,7 @@ def run_photometry(
                 print(f"Pass {pass_num}: finding sources "
                       f"(suppress_radius={sr})...")
 
+            _var_fresh = False
             xs_c, ys_c, peaks_c, skys_c, sigs_c = find_sources(
                 residual, sky_inner, sky_outer, hmin, fmin, mask,
                 suppress_radius=sr, peak_mask=peak_mask, verbose=verbose,
@@ -2376,11 +2386,14 @@ def run_photometry(
 
     # Build the final star-aware variance image.  Used for chi2 reporting in
     # diagnostics and saved alongside the residual in residual.fits.
-    _final_var_image = build_variance_image(
-        all_records, psf_cube, xs, ys, psf_scale, data.shape,
-        gain, read_noise, x_offset, y_offset,
-        noise_map=noise_map,
-        psf_coeffs_cube=psf_coeffs_cube, psf_cache=_psf_cache)
+    if _var_fresh and _current_noise_map is not None:
+        _final_var_image = _current_noise_map           # identical to a rebuild; skip the sweep
+    else:
+        _final_var_image = build_variance_image(
+            all_records, psf_cube, xs, ys, psf_scale, data.shape,
+            gain, read_noise, x_offset, y_offset,
+            noise_map=noise_map,
+            psf_coeffs_cube=psf_coeffs_cube, psf_cache=_psf_cache)
 
     # Classify each source as likely star or non-star before chi²-inflation so
     # the inflation curve is built from the stellar locus only.

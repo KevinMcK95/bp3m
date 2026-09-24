@@ -42,10 +42,14 @@ def main():
             if not link.exists():
                 os.symlink(src / f'{nm}_flc.fits', link)
             p = dict(params); p.update(overrides)
-            if arm.startswith('prior'):
+            if arm.startswith('prior') or arm.startswith('full'):
                 p.update(sky_prior=True, sky_prior_rel=a.rel, sky_prior_floor=a.floor)
-            if arm.endswith('eps'):
+            if arm.endswith('eps') or arm.startswith('full'):
                 p.update(psf_model_err=a.eps)
+            # 'full' = prior + eps + the kernel/driver fixes of 2026-09-23 (failed flag, two-stage
+            # iteration, wider tile, model-based numpy variance, sky-map variance base, continuous
+            # chi2 rule); those are code-level and apply to every arm run from this branch state,
+            # so compare 'full' against the earlier 'prior_eps' outputs for their effect.
             meta = dict(p); meta['lib_dir'] = str(lib_dir); meta['arm'] = arm
             t0 = time.time()
             print(f'[{time.strftime("%m-%d %H:%M")}] {nm} {arm}: fitting ...', flush=True)

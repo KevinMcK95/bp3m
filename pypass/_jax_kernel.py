@@ -30,7 +30,10 @@ def tile_radius(hw: int, psf_scale: int) -> int:
     up to ±0.5 detector px from the initial estimate), plus 1 extra pixel
     for central-difference derivative steps.
     """
-    return hw * psf_scale + psf_scale // 2 + 1
+    # +psf_scale (not psf_scale//2): the window is never re-anchored inside the JAX
+    # Newton loop, so a star converging >0.5 px from its start pixel used to evaluate
+    # the far edge of the window with clamped coefficients (2026-09-23 review).
+    return hw * psf_scale + psf_scale + 1
 
 
 def tile_side(hw: int, psf_scale: int) -> int:
@@ -359,7 +362,7 @@ def sky_prior_arrays(flux0, cfg):
     flux0 = np.asarray(flux0, np.float64)
     p_ann = float(cfg.get('p_ann', 0.0)); n_ann = max(int(cfg.get('n_ann', 1)), 1)
     pm = sky - p_ann * flux0
-    var = (np.where(np.isfinite(sig), sig, 0.0) ** 2 / n_ann + (cfg.get('rel', 0.0) * np.abs(pm)) ** 2
+    var = (1.2533 ** 2 * np.where(np.isfinite(sig), sig, 0.0) ** 2 / n_ann + (cfg.get('rel', 0.0) * np.abs(pm)) ** 2
            + (0.5 * p_ann * flux0) ** 2 + float(cfg.get('floor', 0.3)) ** 2)
     pw = 1.0 / np.maximum(var, 1e-12)
     bad = ~np.isfinite(pm)
@@ -933,8 +936,19 @@ def _build_jax_kernel(hw: int, psf_scale: int, has_noise_map: bool,
     import jax
     import jax.numpy as jnp
     import jax.lax as lax
+    import os as _os
 
     jax.config.update("jax_enable_x64", True)
+    # Persistent compilation cache (opt-in): each image worker process recompiled the
+    # kernel (twice: pass 1 without and pass 2 with a variance image) every few images.
+    _cache_dir = _os.environ.get('PYPASS_JAX_CACHE_DIR')
+    if _cache_dir:
+        try:
+            _os.makedirs(_cache_dir, exist_ok=True)
+            jax.config.update('jax_compilation_cache_dir', _cache_dir)
+            jax.config.update('jax_persistent_cache_min_compile_time_secs', 0)
+        except Exception as _e:   # older jax without these options
+            pass
 
     tr_val       = (tr_override if tr_override is not None
                     else tile_radius(hw, psf_scale))
@@ -1107,7 +1121,7 @@ def _build_jax_kernel(hw: int, psf_scale: int, has_noise_map: bool,
             return (n_iter < max_iter_int) & ~converged
 
         def body_fn(state):
-            flux, dx, dy, sky, n_iter, converged, _dm = state
+            flux, dx, dy, sky, n_iter, converged, _dm, failed = state
 
             P, dPdx, dPdy = _eval_psf(coeff_tile, dx, dy)
             var  = _pixel_var(flux, P, sky)
@@ -1132,29 +1146,43 @@ def _build_jax_kernel(hw: int, psf_scale: int, has_noise_map: bool,
             flux_floor = jnp.maximum(0.25 * flux, 1.0)
             delta = delta.at[0].set(jnp.maximum(delta[0], flux_floor - flux))
 
-            # Position-divergence guard: zero the step if |δ| > 2·hw px.
+            # Position-divergence guard: a step > 2·hw px means the solve has blown up.
+            # Previously the step was zeroed, which made dm = 0 < tol and reported the star
+            # as CONVERGED with its pre-step parameters (the numpy path returns a failed
+            # record for the same event).  Now: mark it failed and leave the loop.
             pos_bad = (jnp.abs(delta[1]) > 2.0 * hw) | (jnp.abs(delta[2]) > 2.0 * hw)
             delta   = jnp.where(pos_bad, jnp.zeros(4, dtype=jnp.float64), delta)
+            # Damping: a Newton position step is clipped to +-1 px per iteration (an
+            # undamped step from a poor start overshoots and oscillates).
+            delta = delta.at[1].set(jnp.clip(delta[1], -1.0, 1.0))
+            delta = delta.at[2].set(jnp.clip(delta[2], -1.0, 1.0))
 
             flux_new = jnp.maximum(flux + delta[0], 1.0)
             dx_new   = dx  + delta[1]
             dy_new   = dy  + delta[2]
             sky_new  = sky + delta[3]
 
+            # The window is anchored at the start pixel and the tile margin covers +-1 px of
+            # drift: a star that wanders further cannot be evaluated correctly in this pass
+            # (pass 2 re-anchors at the fitted position), so flag it instead of returning
+            # clamped-coefficient nonsense as a converged fit.
+            wandered = (jnp.abs(dx_new) > 1.25) | (jnp.abs(dy_new) > 1.25)
             dm   = jnp.maximum(jnp.abs(delta[1]), jnp.abs(delta[2]))
-            conv = dm < tol_val
+            failed_new = failed | pos_bad | wandered
+            conv = (dm < tol_val) | failed_new       # exit the loop on failure too
             return (flux_new, dx_new, dy_new, sky_new,
-                    n_iter + jnp.int32(1), conv, dm)
+                    n_iter + jnp.int32(1), conv, dm, failed_new)
 
         init_state = (
             jnp.float64(flux0), jnp.float64(dx0),
             jnp.float64(dy0),   jnp.float64(sky0),
             jnp.int32(0),       jnp.bool_(False),
-            jnp.float64(1e9),
+            jnp.float64(1e9),   jnp.bool_(False),
         )
-        flux, dx, dy, sky, n_iter, converged, _dm = lax.while_loop(
+        flux, dx, dy, sky, n_iter, converged, _dm, failed = lax.while_loop(
             cond_fn, body_fn, init_state
         )
+        converged = converged & ~failed
 
         # ----- Final evaluation: covariance, qfit, chi² -----
         P, dPdx, dPdy = _eval_psf(coeff_tile, dx, dy)
@@ -1188,7 +1216,7 @@ def _build_jax_kernel(hw: int, psf_scale: int, has_noise_map: bool,
         )
 
         return (flux, dx, dy, sky, cov, n_iter, converged, _dm,
-                qfit, chi2, psf_frac, central_res)
+                qfit, chi2, psf_frac, central_res, failed)
 
     n_devices = len(jax.devices())
     _vmapped = jax.vmap(_fit_one, in_axes=(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, None, None, None))
@@ -1277,7 +1305,35 @@ def fit_batch_jax(
     _fn = _JAX_KERNEL_CACHE[cache_key]
 
     result_keys = ('flux','dx','dy','sky','cov','n_iter','converged',
-                   'delta_max','qfit','chi2','psf_frac','central_res')
+                   'delta_max','qfit','chi2','psf_frac','central_res','failed')
+
+    # Two-stage iteration.  Under vmap the while_loop runs every lane of a chunk until
+    # ALL lanes have converged, so a handful of slow stars made every chunk pay the full
+    # max_iter (100) cost.  Stage 1 runs a short budget for everyone; only the stars that
+    # did not converge (and did not fail) are gathered and re-run with the full budget,
+    # continuing from their stage-1 state.  PYPASS_STAGE1_ITER=0 disables.
+    stage1 = int(_os.environ.get('PYPASS_STAGE1_ITER', '15') or 0)
+    if 0 < stage1 < max_iter:
+        out = _fit_chunks(inputs_dict, gain, tol, stage1, _fn, CHUNK_SIZE, n_devices, result_keys)
+        redo = np.flatnonzero(~out['converged'] & ~out['failed'])
+        if len(redo):
+            sub = {k: (v[redo] if isinstance(v, np.ndarray) and v.ndim >= 1 and len(v) == n_stars else v)
+                   for k, v in inputs_dict.items() if k != 'psf_coeff_tiles'}
+            sub['psf_coeff_tiles'] = np.asarray(inputs_dict['psf_coeff_tiles'][redo], dtype=np.float64)
+            # continue from the stage-1 state
+            sub['dx0'] = out['dx'][redo]; sub['dy0'] = out['dy'][redo]
+            sub['flux0'] = out['flux'][redo]; sub['sky0'] = out['sky'][redo]
+            out2 = _fit_chunks(sub, gain, tol, max_iter - stage1, _fn, CHUNK_SIZE, n_devices, result_keys)
+            out2['n_iter'] = out2['n_iter'] + out['n_iter'][redo]
+            for k in result_keys:
+                out[k][redo] = out2[k]
+        return out
+    return _fit_chunks(inputs_dict, gain, tol, max_iter, _fn, CHUNK_SIZE, n_devices, result_keys)
+
+
+def _fit_chunks(inputs_dict, gain, tol, max_iter, _fn, CHUNK_SIZE, n_devices, result_keys):
+    import jax.numpy as jnp
+    n_stars = len(inputs_dict['dx0'])
     chunks_out = {k: [] for k in result_keys}
 
     for chunk_start in range(0, n_stars, CHUNK_SIZE):
@@ -1344,30 +1400,12 @@ def fit_batch_jax(
             def _trim(a):
                 return np.asarray(a[:n_chunk])
 
-        (flux, dx, dy, sky, cov, n_iter, converged, delta_max,
-         qfit, chi2, psf_frac, central_res) = result
-
-        for k, v in zip(result_keys, (flux, dx, dy, sky, cov, n_iter, converged,
-                                      delta_max, qfit, chi2, psf_frac, central_res)):
+        for k, v in zip(result_keys, result):
             chunks_out[k].append(_trim(v))
 
         # Explicitly free JAX device arrays for this chunk before the next.
         del tiles, pvals, pvar, vmask, dx0, dy0, flux0, sky0, result
-        del flux, dx, dy, sky, cov, n_iter, converged, delta_max
-        del qfit, chi2, psf_frac, central_res
 
-    out = dict(
-        flux        = np.concatenate(chunks_out['flux']),
-        dx          = np.concatenate(chunks_out['dx']),
-        dy          = np.concatenate(chunks_out['dy']),
-        sky         = np.concatenate(chunks_out['sky']),
-        cov         = np.concatenate(chunks_out['cov']),
-        n_iter      = np.concatenate(chunks_out['n_iter']),
-        converged   = np.concatenate(chunks_out['converged']),
-        delta_max   = np.concatenate(chunks_out['delta_max']),
-        qfit        = np.concatenate(chunks_out['qfit']),
-        chi2        = np.concatenate(chunks_out['chi2']),
-        psf_frac    = np.concatenate(chunks_out['psf_frac']),
-        central_res = np.concatenate(chunks_out['central_res']),
-    )
+    out = {k: np.concatenate(chunks_out[k]) for k in result_keys}
+    out['converged'] = out['converged'] & ~out['failed']
     return out

@@ -118,6 +118,29 @@ def deduplicate_records(new_records, hmin, existing_records=None):
 # Public functions
 # ---------------------------------------------------------------------------
 
+def _sky_cell_map(x, y, sky, ny, nx, cell=256):
+    """Median sky per cell, empty cells filled with the global median, bilinear to full res."""
+    nyc, nxc = int(np.ceil(ny / cell)), int(np.ceil(nx / cell))
+    ix = np.clip((x // cell).astype(int), 0, nxc - 1); iy = np.clip((y // cell).astype(int), 0, nyc - 1)
+    grid = np.full((nyc, nxc), np.nan)
+    key = iy * nxc + ix
+    order = np.argsort(key); ks = key[order]; bounds = np.flatnonzero(np.diff(ks)) + 1
+    for k, vals in zip(ks[np.r_[0, bounds]], np.split(sky[order], bounds)):
+        if len(vals) >= 3:
+            grid.flat[k] = np.median(vals)
+    gmed = float(np.nanmedian(grid)) if np.isfinite(grid).any() else float(np.median(sky))
+    grid = np.where(np.isfinite(grid), grid, gmed)
+    # bilinear interpolation of cell centres onto pixels
+    yc = (np.arange(nyc) + 0.5) * cell; xc = (np.arange(nxc) + 0.5) * cell
+    yy = np.arange(ny) + 0.5; xx = np.arange(nx) + 0.5
+    fy = np.interp(yy, yc, np.arange(nyc)); fx = np.interp(xx, xc, np.arange(nxc))
+    iy0 = np.clip(np.floor(fy).astype(int), 0, max(nyc - 2, 0)); ix0 = np.clip(np.floor(fx).astype(int), 0, max(nxc - 2, 0))
+    ty = np.clip(fy - iy0, 0, 1)[:, None]; tx = np.clip(fx - ix0, 0, 1)[None, :]
+    iy1 = np.minimum(iy0 + 1, nyc - 1); ix1 = np.minimum(ix0 + 1, nxc - 1)
+    return ((1 - ty) * (1 - tx) * grid[iy0][:, ix0] + (1 - ty) * tx * grid[iy0][:, ix1]
+            + ty * (1 - tx) * grid[iy1][:, ix0] + ty * tx * grid[iy1][:, ix1])
+
+
 def build_variance_image(records, psf_cube, xs, ys, psf_scale, shape,
                          gain, read_noise, x_offset=0.0, y_offset=0.0,
                          noise_map=None, psf_coeffs_cube=None, psf_cache=None,
@@ -153,11 +176,16 @@ def build_variance_image(records, psf_cube, xs, ys, psf_scale, shape,
     if noise_map is not None:
         var_image = noise_map.copy()
     else:
-        good_sky = [r.sky for r in records
-                    if _should_subtract(r) and np.isfinite(r.sky)]
-        median_sky = float(np.median(good_sky)) if good_sky else 0.0
-        var_base = max(median_sky, 0.0) / gain + (read_noise / gain) ** 2
-        var_image = np.full((ny, nx), var_base, dtype=np.float64)
+        # Sky base from a smooth map of the per-star sky estimates (256-px cell medians,
+        # bilinearly interpolated) instead of one chip-wide median: sky gradients and
+        # bright-galaxy backgrounds otherwise mis-weight whole regions.
+        sel = [r for r in records if _should_subtract(r) and np.isfinite(r.sky)]
+        if sel:
+            sx = np.array([r.x for r in sel]); sy = np.array([r.y for r in sel]); ss = np.array([r.sky for r in sel])
+            sky_map = _sky_cell_map(sx, sy, ss, ny, nx, cell=256)
+        else:
+            sky_map = np.zeros((ny, nx))
+        var_image = np.maximum(sky_map, 0.0) / gain + (read_noise / gain) ** 2
 
     from ._batch_ops import use_batch_imgops as use_batch_ops
     if use_batch_ops():
