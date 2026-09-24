@@ -74,9 +74,11 @@ def fit_perturbation(stars, psf_local, psf_scale, hw_pert=5, eps=0.02, huber=2.5
                      lam_smooth=1.0, lam_ridge=0.02, sigma_ped=2.0, pin_moments=True, verbose=True):
     """Solve for the sample-domain PSF correction dP (same shape as the PSF array).
 
-    stars : list of dicts with keys u, v (pixel offsets from the star, arrays), r (residual pixel
-            values, sky NOT removed -> the pedestal nuisance absorbs it), var (pixel variance),
-            flux (fitted flux), P (model PSF values at the pixels, for the weights and nuisances).
+    stars : list of dicts with keys u, v (pixel offsets from the star, arrays), r (LEAVE-ONE-OUT
+            stamp values: residual image with this star's own model f*P added back, minus the
+            star's fitted sky; a remaining sky error is absorbed by the pedestal nuisance), var
+            (pixel variance), flux (fitted flux), P, dPdx, dPdy (model PSF and gradients at the
+            pixels, evaluated as in the fit).  The fitted quantity is r - flux * P.
     psf_local : the (sample-domain) PSF array used for these stars (central grid model is fine
             for the constraint projections).
     lam_smooth : weight of the discrete-Laplacian penalty on dc (in units of the data weights
@@ -100,7 +102,7 @@ def fit_perturbation(stars, psf_local, psf_scale, hw_pert=5, eps=0.02, huber=2.5
         rows_l.append(row0 + np.arange(n)); cols_l.append(np.full(n, K + 4 * s + 1)); vals_l.append(f * st['dPdx'])
         rows_l.append(row0 + np.arange(n)); cols_l.append(np.full(n, K + 4 * s + 2)); vals_l.append(f * st['dPdy'])
         rows_l.append(row0 + np.arange(n)); cols_l.append(np.full(n, K + 4 * s + 3)); vals_l.append(np.ones(n))
-        rhs_l.append(st['r'])
+        rhs_l.append(st['r'] - f * Pmod)                 # residual of the current model
         w_l.append(1.0 / np.maximum(st['var'] + (eps * f * np.maximum(Pmod, 0)) ** 2, 1e-10))
         star_of_row.append(np.full(n, s)); row0 += n
     rows = np.concatenate(rows_l); cols = np.concatenate(cols_l); vals = np.concatenate(vals_l)
@@ -221,6 +223,6 @@ def stars_from_products(cat, residual_hdul, psf_cube, xs, ys, psf_scale, hw_pert
         P = np.einsum('pi,pij,pj->p', wy, C, wx)
         dPdx = np.einsum('pi,pij,pj->p', wy, C, dwx) * (-scale); dPdy = np.einsum('pi,pij,pj->p', dwy, C, wx) * (-scale)
         f = float(r['flux'])
-        stars.append(dict(u=u, v=v, r=sci[sl].ravel()[m.ravel()] + f * P, var=var[sl].ravel()[m.ravel()],
+        stars.append(dict(u=u, v=v, r=sci[sl].ravel()[m.ravel()] + f * P - float(r['sky']), var=var[sl].ravel()[m.ravel()],
                           flux=f, P=P, dPdx=dPdx, dPdy=dPdy, x=float(r['x']), y=float(r['y']), ext=ext))
     return stars
