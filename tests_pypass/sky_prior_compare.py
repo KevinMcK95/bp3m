@@ -55,12 +55,12 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--root', default='/home/jupyter-kmckinnon/data_bootes/hst_dist_corr/psf_field/skyprior_test')
     ap.add_argument('--images', nargs='+', required=True)
-    ap.add_argument('--out', default=None)
+    ap.add_argument('--out', default=None); ap.add_argument('--arm-a', default='baseline'); ap.add_argument('--arm-b', default='prior')
     a = ap.parse_args()
     lines = []
     P = lambda s: (print(s), lines.append(s))
     for nm in a.images:
-        A = load(f'{a.root}/baseline/{nm}', nm); Bc = load(f'{a.root}/prior/{nm}', nm)
+        A = load(f'{a.root}/{a.arm_a}/{nm}', nm); Bc = load(f'{a.root}/{a.arm_b}/{nm}', nm)
         good = lambda c: (c['converged'] != 0) & (c['n_sat'] == 0) & (c['qfit'] < 0.5) & (c['flux'] > 100)
         j = match(A, Bc)
         m = (j >= 0) & good(A); jb = j[m]; Am, Bm = A[m], Bc[jb]
@@ -87,7 +87,7 @@ def main():
               f'{np.nanmedian(np.sqrt(Am["cov_xx"][s]))*1e3:5.1f}m->{np.nanmedian(np.sqrt(Bm["cov_xx"][s]))*1e3:5.1f}m | '
               f'{np.nanmedian(rho_a[s]):+5.2f}->{np.nanmedian(rho_b[s]):+5.2f}')
         # bowl test: stack of bright, isolated, well-fit stars in each arm's residual image
-        for arm, c, dd in (('baseline', A, f'{a.root}/baseline/{nm}'), ('prior', Bc, f'{a.root}/prior/{nm}')):
+        for arm, c, dd in ((a.arm_a, A, f'{a.root}/{a.arm_a}/{nm}'), (a.arm_b, Bc, f'{a.root}/{a.arm_b}/{nm}')):
             sel = good(c) & (c['flux'] > 3e3) & (c['flux'] < 1e5) & (c['dist_nearest'] > 10)
             st, n = stamp_stack(dd, nm, c, sel)
             r = np.sqrt((np.arange(13)[:, None] - 6) ** 2 + (np.arange(13)[None, :] - 6) ** 2)
