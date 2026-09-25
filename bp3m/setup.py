@@ -238,19 +238,27 @@ def main():
     if not args.no_gdcs:
         print("Downloading GDC files...")
         for inst in gdc_insts:
-            # ACSWFC GDCs live in a VINTAGE_2005 subdirectory
-            if inst == "ACSWFC":
-                url = f"{BASE_URL}/GDCs/STDGDCs/{inst}/VINTAGE_2005"
-            else:
-                url = f"{BASE_URL}/GDCs/STDGDCs/{inst}"
+            url = f"{BASE_URL}/GDCs/STDGDCs/{inst}"
             files = _list_fits(url)
             if not files:
                 print(f"  {inst}: no .fits files found at {url}")
                 continue
             dest_dir = lib_dir / "STDGDCs" / inst
             dest_dir.mkdir(parents=True, exist_ok=True)
-            for file_url in files:
-                fname = file_url.rsplit("/", 1)[-1]
+            # Only the top-level listing: the STDGDC_OFFICIAL_JFRAME_* tables (which
+            # pypass.io.find_gdc prefers) plus the plain STDGDC_<det>_<filt> files for
+            # filters that have no OFFICIAL table (ACS/WFC F775W).  Never a VINTAGE_*
+            # subdirectory: ACS/WFC ran on VINTAGE_2005 by mistake until 2026-09-24.
+            names = {u.rsplit("/", 1)[-1]: u for u in files}
+            keep = {}
+            for n, u in names.items():
+                if "STDGDC_OFFICIAL_JFRAME_" in n:
+                    keep[n] = u
+                elif n.startswith("STDGDC_") and "OFFICIAL" not in n:
+                    if n.replace("STDGDC_", "STDGDC_OFFICIAL_JFRAME_", 1) not in names:
+                        keep[n] = u
+            files = sorted(keep.items())
+            for fname, file_url in files:
                 dest = dest_dir / fname
                 if dest.exists() and not args.force:
                     n_skip += 1
