@@ -72,7 +72,7 @@ def coeffs_to_samples(dc_full):
 
 def fit_perturbation(stars, psf_local, psf_scale, hw_pert=5, eps=0.02, huber=2.5, n_irls=3,
                      lam_smooth=1.0, lam_ridge=0.02, sigma_ped=2.0, pin_moments=True, taper=True,
-                     phase_gauge=False, phase_bins=6, verbose=True):
+                     phase_gauge=False, phase_bins=6, gauge_weight=30.0, atol=1e-8, iter_lim=6000, verbose=True):
     """phase_gauge : constrain the per-star position nuisances to average to zero within each
     pixel-phase bin (stars must carry 'phx', 'phy' = x mod 1, y mod 1).  Without it the
     nuisances absorb the phase-dependent centroid bias b(phi) and the correction is never asked
@@ -159,7 +159,10 @@ def fit_perturbation(stars, psf_local, psf_scale, hw_pert=5, eps=0.02, huber=2.5
         n_gauge = 3
     Gauge = sparse.csr_matrix((np.concatenate(g_vals), (np.concatenate(g_rows), np.concatenate(g_cols))), shape=(n_gauge, K + 4 * S))
     Ped = sparse.csr_matrix((np.full(S, 1.0 / sigma_ped), (np.arange(S), K + 4 * np.arange(S) + 3)), shape=(S, K + 4 * S))
-    prior = sparse.vstack([np.sqrt(lam_smooth) * sp * Lap, np.sqrt(lam_ridge) * sp * Rid, 1e3 * sp * Gauge, Ped]).tocsr()
+    # gauge_weight: 1e3 makes the gauge exact but costs ~15x more LSQR iterations (profiled
+    # 2026-09-25: 12,400 iterations, 785 s per image); the gauge only has to dominate the data
+    # pull on a bin MEAN, which a much smaller weight already does
+    prior = sparse.vstack([np.sqrt(lam_smooth) * sp * Lap, np.sqrt(lam_ridge) * sp * Rid, gauge_weight * sp * Gauge, Ped]).tocsr()
     zeros_p = np.zeros(prior.shape[0])
     # ---- IRLS (Huber) with column scaling (nuisance columns are O(1), dc columns O(f)) ----
     wr = np.ones(N)
@@ -171,7 +174,7 @@ def fit_perturbation(stars, psf_local, psf_scale, hw_pert=5, eps=0.02, huber=2.5
         cn = np.sqrt(np.asarray(M.multiply(M).sum(axis=0)).ravel()); cn = np.where(cn > 0, cn, 1.0)
         Ms = M @ sparse.diags(1.0 / cn)
         rhs = np.concatenate([sw * b, zeros_p])
-        sol = lsqr(Ms, rhs, atol=1e-10, btol=1e-10, iter_lim=6000, x0=(x * cn if x is not None else None))
+        sol = lsqr(Ms, rhs, atol=atol, btol=atol, iter_lim=iter_lim, x0=(x * cn if x is not None else None))
         x = sol[0] / cn
         res = (b - A @ x) * np.sqrt(w)                # standardised residuals
         wr = np.where(np.abs(res) <= huber, 1.0, huber / np.maximum(np.abs(res), 1e-12))
@@ -194,7 +197,7 @@ def fit_perturbation(stars, psf_local, psf_scale, hw_pert=5, eps=0.02, huber=2.5
     fl_row = np.concatenate([np.full(len(st['u']), st['flux']) for st in stars])
     u_all = np.concatenate([st['u'] for st in stars]); v_all = np.concatenate([st['v'] for st in stars])
     x_nuis = x.copy(); x_nuis[:K] = 0.0
-    info = dict(n_pix=N, n_stars=S, nuisance=nuis, wr=wr, K_side=K_side, u=u_all, v=v_all, w=w * wr,
+    info = dict(n_pix=N, n_stars=S, nuisance=nuis, wr=wr, K_side=K_side, u=u_all, v=v_all, w=w * wr, lsqr_iters=int(sol[2]),
                 resid_before=(b - A @ x_nuis) / fl_row, resid_after=(b - A @ x) / fl_row,
                 std_resid_rms=float(np.sqrt(np.mean(((b - A @ x) * np.sqrt(w)) ** 2))))
     if pin_moments:
@@ -275,10 +278,22 @@ def stars_from_products(cat, residual_hdul, psf_cube, xs, ys, psf_scale, hw_pert
     return stars
 
 
+def _phase_bin_shift(stars, nuis, nb=6):
+    """rms over populated pixel-phase bins of the mean position nuisance (mpx): 0 when the phase
+    gauge is satisfied, i.e. the correction carries the phase-dependent centroid content"""
+    if not all('phx' in st for st in stars):
+        return None
+    phx = np.array([st['phx'] for st in stars]) % 1.0; phy = np.array([st['phy'] for st in stars]) % 1.0
+    b = np.minimum((phx * nb).astype(int), nb - 1) * nb + np.minimum((phy * nb).astype(int), nb - 1)
+    cnt = np.bincount(b, minlength=nb * nb); ok = cnt >= 15
+    mx = np.bincount(b, weights=nuis[:, 1], minlength=nb * nb) / np.maximum(cnt, 1); my = np.bincount(b, weights=nuis[:, 2], minlength=nb * nb) / np.maximum(cnt, 1)
+    return float(np.sqrt(np.mean((mx[ok] ** 2 + my[ok] ** 2) / 2))) * 1e3 if ok.any() else None
+
+
 def measure_perturbation_fm(records, residuals_by_chip, var_by_chip, masks_by_chip, psf_cube, xs, ys, psf_scale,
                             hw_pert=5, eps=0.02, flux_min=300.0, max_stars=8000, isolation=6.0, lam_smooth=1.0,
                             lam_ridge=0.02, rng_seed=0, phase_gauge=False, annulus_sky=True,
-                            sky_inner=4, sky_outer=8, verbose=False):
+                            sky_inner=4, sky_outer=8, gauge_weight=30.0, atol=1e-8, iter_lim=6000, verbose=False):
     """Drop-in replacement for diagnostics.measure_psf_perturbation built on fit_perturbation.
 
     records : StarRecords in CHIP-LOCAL coordinates with attribute _chip_ext (as the per-image
@@ -352,7 +367,7 @@ def measure_perturbation_fm(records, residuals_by_chip, var_by_chip, masks_by_ch
                 stars[k]['sky_annulus'] = float(sv)
     P0 = psf_cube[len(psf_cube) // 2]
     dP, info = fit_perturbation(stars, P0, psf_scale, hw_pert=hp, eps=eps, lam_smooth=lam_smooth, lam_ridge=lam_ridge,
-                                phase_gauge=phase_gauge, verbose=verbose)
+                                phase_gauge=phase_gauge, gauge_weight=gauge_weight, atol=atol, iter_lim=iter_lim, verbose=verbose)
     # radial profiles and uv maps
     yy, xx = np.mgrid[-8:9, -8:9]; rr = np.hypot(xx, yy); Pd = lambda A: A[half + yy * scale, half + xx * scale]
     bins = [(0, .5), (.5, 1.5), (1.5, 2.5), (2.5, 3.5), (3.5, 4.5), (4.5, 5.5), (5.5, 6.5), (6.5, 8.5)]
@@ -372,7 +387,8 @@ def measure_perturbation_fm(records, residuals_by_chip, var_by_chip, masks_by_ch
                               ddx_med=float(np.median(nu[:, 1])), ddx_mad=float(1.4826 * np.median(np.abs(nu[:, 1] - np.median(nu[:, 1])))),
                               ddy_med=float(np.median(nu[:, 2])), ddy_mad=float(1.4826 * np.median(np.abs(nu[:, 2] - np.median(nu[:, 2])))),
                               ped_med=float(np.median(nu[:, 3])), ped_mad=float(1.4826 * np.median(np.abs(nu[:, 3] - np.median(nu[:, 3]))))),
-                huber_frac=float(np.mean(info['wr'] < 1)), pinned=info.get('pinned'), eps=eps, hw_pert=hp,
+                huber_frac=float(np.mean(info['wr'] < 1)), pinned=info.get('pinned'), eps=eps, hw_pert=hp, lsqr_iters=info['lsqr_iters'],
+                phase_bin_shift_mpx=_phase_bin_shift(stars, info['nuisance']),
                 lam_smooth=lam_smooth, lam_ridge=lam_ridge)
 
 
