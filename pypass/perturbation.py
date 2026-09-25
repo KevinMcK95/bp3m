@@ -96,6 +96,9 @@ def fit_perturbation(stars, psf_local, psf_scale, hw_pert=5, eps=0.02, huber=2.5
     # (hw_pert + 0.5) * scale + 2.  Nodes beyond that have no data and were held only by the
     # weak prior -> a ring of large values at the window edge (seen 2026-09-24); exclude them.
     R = int(np.ceil((hw_pert + 0.5) * scale)) + 2
+    # cap at the PSF array: a 12-px wing window reaches 2 nodes past a 101x101 (+-12.5 px) array;
+    # stencil entries beyond it are dropped by coefficient_operator (the PSF is ~1e-5/px there)
+    R = min(R, half)
     k0 = half - R; K_side = 2 * R + 1; K = K_side * K_side
     S = len(stars)
     # ---- assemble the sparse design matrix ----
