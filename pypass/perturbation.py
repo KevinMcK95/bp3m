@@ -296,7 +296,11 @@ def _phase_bin_shift(stars, nuis, nb=6):
 def measure_perturbation_fm(records, residuals_by_chip, var_by_chip, masks_by_chip, psf_cube, xs, ys, psf_scale,
                             hw_pert=5, eps=0.02, flux_min=300.0, max_stars=8000, isolation=6.0, lam_smooth=1.0,
                             lam_ridge=0.02, rng_seed=0, phase_gauge=False, annulus_sky=True,
-                            sky_inner=4, sky_outer=8, gauge_weight=30.0, atol=1e-8, iter_lim=6000, verbose=False):
+                            sky_inner=4, sky_outer=8, gauge_weight=30.0, atol=1e-8, iter_lim=6000, verbose=False,
+                            min_stars=20, stars_only=False):
+    """stars_only=True returns (stars, cand_used) after building the leave-one-out stamps (with the
+    annulus sky) instead of fitting -- for the joint cross-image wing fit (sparse images, a few
+    Gaia-confirmed stars each)."""
     """Drop-in replacement for diagnostics.measure_psf_perturbation built on fit_perturbation.
 
     records : StarRecords in CHIP-LOCAL coordinates with attribute _chip_ext (as the per-image
@@ -350,7 +354,7 @@ def measure_perturbation_fm(records, residuals_by_chip, var_by_chip, masks_by_ch
         stars.append(dict(u=u, v=vv, r=d.ravel()[good.ravel()] + f * P - float(r.sky), var=varpix, flux=f, P=P, dPdx=dPdx, dPdy=dPdy,
                           phx=x % 1.0, phy=y % 1.0))
         cand_used.append(r)
-    if len(stars) < 20:
+    if len(stars) < min_stars:
         raise RuntimeError(f'measure_perturbation_fm: only {len(stars)} usable stars')
     if annulus_sky:
         # Re-measure each star's sky on the all-stars-subtracted residual annulus (median).  The
@@ -368,6 +372,8 @@ def measure_perturbation_fm(records, residuals_by_chip, var_by_chip, masks_by_ch
             for k, sv in zip(ks, skv):
                 stars[k]['r'] = stars[k]['r'] + float(cand_used[k].sky) - float(sv)     # replace catalog sky by annulus sky
                 stars[k]['sky_annulus'] = float(sv)
+    if stars_only:
+        return stars, cand_used
     P0 = psf_cube[len(psf_cube) // 2]
     dP, info = fit_perturbation(stars, P0, psf_scale, hw_pert=hp, eps=eps, lam_smooth=lam_smooth, lam_ridge=lam_ridge,
                                 phase_gauge=phase_gauge, gauge_weight=gauge_weight, atol=atol, iter_lim=iter_lim, verbose=verbose)
