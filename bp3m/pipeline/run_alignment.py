@@ -53,6 +53,9 @@ def run_alignment(  # noqa: C901
     use_cfht: bool = False,
     cfht_dir=None,
     cfht_prior_inflate: float = 10.0,
+    use_lsst: bool = False,
+    lsst_dir=None,
+    lsst_prior_inflate: float = 10.0,
     prefit_clean_iters: int = 0,
     prefit_clean_sigma: float = 10.0,
     mask_tol_frac: float = 1e-3,
@@ -267,30 +270,55 @@ def run_alignment(  # noqa: C901
         star_id_to_idx, image_names, star_in_image = build_index_maps(
             filtered_spi, gaia_catalog)
 
-    # ── CFHT/UNIONS detectors as jointly-solved images (--use_cfht) ──────────
-    # Positions only — the Gaia+CFHT astrometric solutions are NOT priors on
+    # ── Ground-survey detectors as jointly-solved images (--use_cfht, --use_lsst) ──
+    # Positions only — the Gaia+ground astrometric solutions are NOT priors on
     # the stars. Image params init from the bulk posteriors with widths
-    # inflated x cfht_prior_inflate (posterior widths would double-count the
-    # shared Gaia stars). Faint HST+CFHT stars join the star list with flat
-    # PM/plx priors (2p handling).
+    # inflated x <survey>_prior_inflate (posterior widths would double-count the
+    # shared Gaia stars). Faint HST+ground stars join the star list with flat
+    # PM/plx priors (2p handling).  One implementation for every survey
+    # (bp3m.data_loader_ground); faint stars are linked across surveys.
+    _ground = []
     if use_cfht and cfht_dir is not None:
-        from bp3m.data_loader_cfht import (collect_cfht_matches,
-                                           build_cfht_images)
-        from bp3m.data_loader_cfht import (assign_faint_star_ids,
-                                           build_fallback_hst_images)
+        from bp3m.pipeline.ground_stores import CFHTStore
+        _ground.append((CFHTStore(cfht_dir), cfht_prior_inflate))
+    if use_lsst and lsst_dir is not None:
+        _lroot = Path(lsst_dir) / 'fields' / field_name
+        if _lroot.is_dir():
+            from bp3m.pipeline.ground_stores import LSSTStore
+            _ground.append((LSSTStore(_lroot), lsst_prior_inflate))
+        else:
+            print(f'  use_lsst: no LSST store at {_lroot} — run Step 4e first')
+    if _ground:
+        from bp3m.data_loader_ground import (collect_ground_matches, assign_faint_star_ids,
+                                             build_ground_images, build_fallback_hst_images)
         import pandas as _pd_c
-        _cm = collect_cfht_matches(data_root / field_name)
-        if len(_cm):
-            _cm = assign_faint_star_ids(_cm)
-            cimgs, cstars, faint_cat = build_cfht_images(
-                data_root / field_name, cfht_dir, _cm,
-                cfht_prior_inflate=cfht_prior_inflate)
+        _cms = {}
+        for _st, _ in _ground:
+            _m = collect_ground_matches(data_root / field_name, _st.label)
+            if len(_m):
+                _cms[_st.label] = _m
+            else:
+                print(f'  use_{_st.label}: no matched_{_st.label} tables found — run the '
+                      f'HST x {_st.label.upper()} cross-match (Step {_st.step}) first')
+        _ground = [(st, inf) for st, inf in _ground if st.label in _cms]
+        if _cms:
+            _cms = assign_faint_star_ids(_cms)
+            cimgs, cstars, _faint_cats = {}, {}, []
+            for _st, _inf in _ground:
+                _ci, _cs, _fc = build_ground_images(
+                    data_root / field_name, _st, _cms[_st.label], prior_inflate=_inf)
+                cimgs.update(_ci); cstars.update(_cs)
+                if len(_fc):
+                    _faint_cats.append(_fc[['Gaia_id', 'ra', 'dec']])
+            faint_cat = (_pd_c.concat(_faint_cats).groupby('Gaia_id', as_index=False)
+                         [['ra', 'dec']].mean() if _faint_cats
+                         else _pd_c.DataFrame(columns=['Gaia_id', 'ra', 'dec']))
             imgs.update(cimgs)
             filtered_spi.update(cstars)
-            # Gaia stars observed ONLY by CFHT (tier gaia_cfht) were trimmed
+            # Gaia stars observed ONLY by a ground survey (tier gaia_<L>) were trimmed
             # from gaia_catalog by the HST observed-star filter above; without
             # their catalog rows the solver's isin(star_id_to_idx) mask
-            # silently drops most CFHT detections. Re-admit them.
+            # silently drops most ground detections. Re-admit them.
             _cids = set()
             for _df in cstars.values():
                 _cids.update(_df.Gaia_id[_df.Gaia_id > 0].tolist())
@@ -298,7 +326,7 @@ def run_alignment(  # noqa: C901
             if _missing:
                 # gaia_catalog (and gaia_catalog_full) were already trimmed
                 # to HST-observed stars inside load_image_data_flc, so the
-                # CFHT-only rows must come back from the Gaia CSVs directly.
+                # ground-only rows must come back from the Gaia CSVs directly.
                 from bp3m.data_loader_flc import resolve_gaia_csvs
                 _gfiles, _ = resolve_gaia_csvs(data_root / field_name)
                 _want = set(gaia_catalog.columns) | {'source_id', 'SOURCE_ID',
@@ -316,15 +344,26 @@ def run_alignment(  # noqa: C901
                          .reindex(columns=gaia_catalog.columns))
                 gaia_catalog = _pd_c.concat([gaia_catalog, _gadd],
                                             ignore_index=True)
-                print(f'  use_cfht: {len(_gadd)} CFHT-only Gaia stars '
+                print(f'  use_ground: {len(_gadd)} ground-only Gaia stars '
                       f're-admitted to the star catalog')
-            # Faint HST+CFHT stars: append their HST detections to the
+            # Faint HST+ground stars: append their HST detections to the
             # NORMAL HST images' stars_df (they are absent from matched_gaia)
             # so each faint star is constrained by both instruments' epochs.
+            # Same GDC handling as the main loader (pseudo-GDC table + learned
+            # correction): the CFHT-only version omitted both until 2026-10-05.
             from bp3m.data_loader_flc import _build_stars_df as _bsd
+            _pc_tab = _pcm_f = None
+            if pos_corr_table is not None:
+                from bp3m.pos_corr import PseudoGDCSet
+                _pc_tab = PseudoGDCSet(pos_corr_table)
+            if pos_corr_model is not None:
+                from bp3m.pos_corr_basis import make_pos_corr
+                _pcm_f = make_pos_corr(pos_corr_model)
             _hst_root = data_root / field_name / 'HST' / 'mastDownload' / 'HST'
             _n_app = 0
-            for _img_nm, _g in _cm[~_cm.is_gaia].groupby('hst_image'):
+            _faint_rows = _pd_c.concat([m[~m.is_gaia][['hst_image', 'hst_index', 'star_id']]
+                                        for m in _cms.values()], ignore_index=True)
+            for _img_nm, _g in _faint_rows.groupby('hst_image'):
                 _base = [n for n in filtered_spi
                          if n == _img_nm or n.startswith(_img_nm + '_')]
                 if not _base:
@@ -333,8 +372,8 @@ def run_alignment(  # noqa: C901
                        [['hst_index', 'star_id']]
                        .rename(columns={'star_id': 'gaia_source_id'}))
                 _extra = _bsd(_hst_root / _img_nm, _img_nm, None,
-                              pos_err_floor, meta=imgs.get(_base[0]),
-                              match_override=_ov)
+                              pos_err_floor, pos_corr=_pc_tab, meta=imgs.get(_base[0]),
+                              match_override=_ov, pos_corr_model=_pcm_f)
                 if _extra is None or not len(_extra):
                     continue
                 for _bn in _base:
@@ -348,24 +387,27 @@ def run_alignment(  # noqa: C901
                         filtered_spi[_bn] = _pd_c.concat(
                             [_spi_df, _e], ignore_index=True)
                         _n_app += len(_e)
-            print(f'  use_cfht: {_n_app} faint-star HST detections appended '
+            print(f'  use_ground: {_n_app} faint-star HST detections appended '
                   f'to HST images')
 
-            # HST images whose Gaia xmatch failed but that match CFHT:
-            # brought back onto the frame via transformation_cfht_<exp>.csv
-            fimgs, fstars = build_fallback_hst_images(
-                data_root / field_name, _cm,
-                pos_err_floor=pos_err_floor, pos_corr_table=pos_corr_table,
-                pos_corr_model=pos_corr_model)
-            if fimgs:
-                imgs.update(fimgs)
-                filtered_spi.update(fstars)
-                print(f'  use_cfht: {len(fimgs)} Gaia-less HST images '
-                      f'recovered via CFHT relative alignments')
+            # HST images whose Gaia xmatch failed but that match a ground survey:
+            # brought back onto the frame via transformation_<label>_<exp>.csv
+            for _L, _m in _cms.items():
+                fimgs, fstars = build_fallback_hst_images(
+                    data_root / field_name, _m, label=_L,
+                    pos_err_floor=pos_err_floor, pos_corr_table=pos_corr_table,
+                    pos_corr_model=pos_corr_model)
+                fimgs = {k: v for k, v in fimgs.items() if k not in imgs}
+                if fimgs:
+                    imgs.update(fimgs)
+                    filtered_spi.update({k: fstars[k] for k in fimgs})
+                    print(f'  use_{_L}: {len(fimgs)} Gaia-less HST images '
+                          f'recovered via {_L.upper()} relative alignments')
             if len(faint_cat):
                 from astropy.time import Time as _T_c
                 _mean_mjd = float(np.mean([m['hst_time_mjd']
-                                           for m in cimgs.values()]))                     if cimgs else 57000.0
+                                           for m in cimgs.values()])) \
+                    if cimgs else 57000.0
                 _f = _pd_c.DataFrame(
                     {c: np.nan for c in gaia_catalog.columns},
                     index=range(len(faint_cat)))
@@ -378,104 +420,114 @@ def run_alignment(  # noqa: C901
                     if 'corr' in _cc:
                         _f[_cc] = 0.0
                 _f['Gaia_time'] = _T_c(_mean_mjd, format='mjd').jyear
-                # G-mag proxy from CFHT r (Michalik plx prior needs a finite
-                # magnitude; NaN would zero the parallax precision and can
+                # G-mag proxy from the ground magnitude (Michalik plx prior needs a
+                # finite magnitude; NaN would zero the parallax precision and can
                 # leave H_vv exactly singular for detection-poor faint stars)
-                if 'cfht_rmag' in _cm.columns:
-                    _fm = _cm.groupby(_cm.star_id.astype(np.int64)) \
-                             .cfht_rmag.median()
-                    _f['gmag'] = _f.Gaia_id.map(_fm)
+                for _L, _m in _cms.items():
+                    if f'{_L}_rmag' in _m.columns:
+                        _fm = _m.groupby(_m.star_id.astype(np.int64))[f'{_L}_rmag'].median()
+                        _g_ = _f.Gaia_id.map(_fm)
+                        _f['gmag'] = _f['gmag'].fillna(_g_) if 'gmag' in _f else _g_
                 _f['gmag'] = _f['gmag'].fillna(20.0)
                 gaia_catalog = _pd_c.concat([gaia_catalog, _f],
                                             ignore_index=True)
-            # per-star provenance tier (for plots + stellar_astrometry):
-            # gaia_hst / gaia_cfht_hst / gaia_cfht / cfht_hst
-            _cfht_ids = set()
-            for _df in cstars.values():
-                _cfht_ids.update(_df.Gaia_id.tolist())
+            # per-star provenance tier per survey (for plots + stellar_astrometry):
+            # gaia_hst / gaia_<L>_hst / gaia_<L> / <L>_hst
             _hst_ids = set()
             for _nm, _df in filtered_spi.items():
                 if _nm not in cstars:
                     _hst_ids.update(_df.Gaia_id.tolist())
             _gid = gaia_catalog['Gaia_id'].to_numpy()
-            _in_c = np.isin(_gid, list(_cfht_ids))
             _in_h = np.isin(_gid, list(_hst_ids))
-            _tier = np.where(_gid < 0, 'cfht_hst',
-                     np.where(_in_c & _in_h, 'gaia_cfht_hst',
-                      np.where(_in_c, 'gaia_cfht', 'gaia_hst')))
-            gaia_catalog['cfht_tier'] = _tier
-            # median CFHT magnitude per star (deep-CMD support for faint tier)
-            _cm2 = _cm.copy()
-            _cm2['star_id'] = _cm2.star_id.astype(np.int64)
-            _cmag = (_cm2.groupby('star_id').cfht_rmag.median()
-                     if 'cfht_rmag' in _cm2.columns else None)
-            if _cmag is not None:
-                gaia_catalog['cfht_rmag'] = gaia_catalog.Gaia_id.map(_cmag)
-            # per-star HST magnitude in the dominant HST filter_camera for the
-            # tier-figure HST vs HST-CFHT deep CMD, on the VALIDATOR's
-            # cross-image-normalised STMAG scale: mag_norm_wmean from
-            # cross_match_catalog.csv where available (Gaia-matched stars),
-            # else hst_mag_st_gdc + that image's cross_image_zp
-            # (source_quality.csv) medianed per star (faint stars).
-            if 'hst_mag_st_gdc' in _cm2.columns:
-                _fcmap = {}
-                for _n in _cm2.hst_image.unique():
-                    _mt = imgs.get(_n) or imgs.get(_n + '_hi') \
-                          or imgs.get(_n + '_lo')
-                    if _mt and str(_mt.get('filter', '')).startswith('F'):
-                        _fcmap[_n] = (f"{_mt['filter']}/{_mt['instrument']}"
-                                      f"/{_mt['detector']}")
-                _fc = _cm2.hst_image.map(_fcmap)
-                if _fc.notna().any():
-                    _dom_fc = _fc.value_counts().idxmax()
-                    _zps = {}
-                    for _n in [k for k, v in _fcmap.items() if v == _dom_fc]:
-                        _sqp = (_hst_root / _n / 'source_quality.csv')
-                        if _sqp.exists():
-                            try:
-                                _zps[_n] = float(_pd_c.read_csv(
-                                    _sqp, usecols=['cross_image_zp'],
-                                    nrows=1).cross_image_zp.iloc[0])
-                            except Exception:
-                                pass
-                    _sub = _cm2[_cm2.hst_image.isin(_zps)
-                                & _cm2.hst_mag_st_gdc.notna()].copy()
-                    if len(_sub):
-                        _sub['mag_norm'] = (_sub.hst_mag_st_gdc
-                                            + _sub.hst_image.map(_zps))
-                        _hm = _sub.groupby('star_id').mag_norm.median()
-                        gaia_catalog['hst_cfht_mag'] = \
-                            gaia_catalog.Gaia_id.map(_hm)
-                        _ccat = data_root / field_name / \
-                            'cross_match_catalog.csv'
-                        if _ccat.exists():
-                            _cc = _pd_c.read_csv(
-                                _ccat, usecols=['gaia_source_id',
-                                                'filter_camera',
-                                                'mag_norm_wmean'])
-                            _cc = _cc[(_cc.filter_camera == _dom_fc)
-                                      & _cc.mag_norm_wmean.notna()]
-                            _wm = _cc.drop_duplicates('gaia_source_id') \
-                                     .set_index(_cc.drop_duplicates(
-                                         'gaia_source_id')
-                                         .gaia_source_id.astype(np.int64)) \
-                                     .mag_norm_wmean
-                            gaia_catalog['hst_cfht_mag'] = \
-                                gaia_catalog.Gaia_id.map(_wm).fillna(
-                                    gaia_catalog['hst_cfht_mag'])
-                        gaia_catalog['hst_cfht_filter'] = \
-                            _dom_fc.split('/')[0]
+            _tiers = {}
+            for _st, _ in _ground:
+                _L = _st.label
+                _ids_L = set()
+                for _nm, _df in cstars.items():
+                    if _nm.startswith(_L + '_'):
+                        _ids_L.update(_df.Gaia_id.tolist())
+                _fids_L = set(_cms[_L].star_id[~_cms[_L].is_gaia].astype(np.int64))
+                _in_c = np.isin(_gid, list(_ids_L))
+                gaia_catalog[f'{_L}_tier'] = np.where(
+                    _gid < 0, np.where(np.isin(_gid, list(_fids_L)), f'{_L}_hst', 'other_hst'),
+                    np.where(_in_c & _in_h, f'gaia_{_L}_hst',
+                             np.where(_in_c, f'gaia_{_L}', 'gaia_hst')))
+                if _L != 'cfht':                 # ground band for the tier-figure labels
+                    _bu = _cms[_L][f'{_L}_expnum'].value_counts().idxmax()
+                    gaia_catalog[f'{_L}_band'] = _st.band(_bu)
+                _cm2 = _cms[_L].copy()
+                _cm2['star_id'] = _cm2.star_id.astype(np.int64)
+                # median ground magnitude per star (deep-CMD support for faint tier)
+                if f'{_L}_rmag' in _cm2.columns:
+                    gaia_catalog[f'{_L}_rmag'] = gaia_catalog.Gaia_id.map(
+                        _cm2.groupby('star_id')[f'{_L}_rmag'].median())
+                # per-star HST magnitude in the dominant HST filter_camera for the
+                # tier-figure HST vs HST-ground deep CMD, on the VALIDATOR's
+                # cross-image-normalised STMAG scale: mag_norm_wmean from
+                # cross_match_catalog.csv where available (Gaia-matched stars),
+                # else hst_mag_st_gdc + that image's cross_image_zp
+                # (source_quality.csv) medianed per star (faint stars).
+                if 'hst_mag_st_gdc' in _cm2.columns:
+                    _fcmap = {}
+                    for _n in _cm2.hst_image.unique():
+                        _mt = imgs.get(_n) or imgs.get(_n + '_hi') \
+                              or imgs.get(_n + '_lo')
+                        if _mt and str(_mt.get('filter', '')).startswith('F'):
+                            _fcmap[_n] = (f"{_mt['filter']}/{_mt['instrument']}"
+                                          f"/{_mt['detector']}")
+                    _fc = _cm2.hst_image.map(_fcmap)
+                    if _fc.notna().any():
+                        _dom_fc = _fc.value_counts().idxmax()
+                        _zps = {}
+                        for _n in [k for k, v in _fcmap.items() if v == _dom_fc]:
+                            _sqp = (_hst_root / _n / 'source_quality.csv')
+                            if _sqp.exists():
+                                try:
+                                    _zps[_n] = float(_pd_c.read_csv(
+                                        _sqp, usecols=['cross_image_zp'],
+                                        nrows=1).cross_image_zp.iloc[0])
+                                except Exception:
+                                    pass
+                        _sub = _cm2[_cm2.hst_image.isin(_zps)
+                                    & _cm2.hst_mag_st_gdc.notna()].copy()
+                        if len(_sub):
+                            _sub['mag_norm'] = (_sub.hst_mag_st_gdc
+                                                + _sub.hst_image.map(_zps))
+                            _hm = _sub.groupby('star_id').mag_norm.median()
+                            gaia_catalog[f'hst_{_L}_mag'] = \
+                                gaia_catalog.Gaia_id.map(_hm)
+                            _ccat = data_root / field_name / \
+                                'cross_match_catalog.csv'
+                            if _ccat.exists():
+                                _cc = _pd_c.read_csv(
+                                    _ccat, usecols=['gaia_source_id',
+                                                    'filter_camera',
+                                                    'mag_norm_wmean'])
+                                _cc = _cc[(_cc.filter_camera == _dom_fc)
+                                          & _cc.mag_norm_wmean.notna()]
+                                _wm = _cc.drop_duplicates('gaia_source_id') \
+                                         .set_index(_cc.drop_duplicates(
+                                             'gaia_source_id')
+                                             .gaia_source_id.astype(np.int64)) \
+                                         .mag_norm_wmean
+                                gaia_catalog[f'hst_{_L}_mag'] = \
+                                    gaia_catalog.Gaia_id.map(_wm).fillna(
+                                        gaia_catalog[f'hst_{_L}_mag'])
+                            gaia_catalog[f'hst_{_L}_filter'] = \
+                                _dom_fc.split('/')[0]
+                _tiers[_L] = _pd_c.concat(
+                    [df.provenance for nm, df in cstars.items() if nm.startswith(_L + '_')]) \
+                    .value_counts().to_dict() if cstars else {}
             image_names = sorted(filtered_spi.keys())
             star_id_to_idx, image_names, star_in_image = build_index_maps(
                 filtered_spi, gaia_catalog)
-            _tiers = _pd_c.concat(
-                [df.provenance for df in cstars.values()])                 .value_counts().to_dict() if cstars else {}
-            print(f"  use_cfht: {len(cimgs)} CFHT detectors joined the "
-                  f"joint solve, {len(faint_cat)} faint HST+CFHT stars "
-                  f"added; detection tiers: {_tiers}")
-        else:
-            print('  use_cfht: no matched_cfht tables found — run the '
-                  'HST x CFHT cross-match (Step 4d) first')
+            for _st, _ in _ground:
+                _L = _st.label
+                _n_det = sum(1 for nm in cimgs if nm.startswith(_L + '_'))
+                _n_fa = int(_cms[_L].star_id[~_cms[_L].is_gaia].nunique())
+                print(f"  use_{_L}: {_n_det} {_L.upper()} detectors joined the "
+                      f"joint solve, {_n_fa} faint HST+{_L.upper()} stars "
+                      f"added; detection tiers: {_tiers.get(_L, {})}")
 
     # ── Initialise solver ─────────────────────────────────────────────────────
     # Skew prior: with a learned GDC correction the ACS time-dependent skew is

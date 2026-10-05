@@ -417,6 +417,22 @@ def _parse_args():
     cf.add_argument('--cfht_dir', type=str,
                     default='/bootes_raid6/users/kmckinnon/bp3m/CFHT/UNIONS',
                     help='CFHT/UNIONS store root (default: bootes UNIONS)')
+    ls = p.add_argument_group('LSST integration (DP2, user design 2026-10-05)')
+    ls.add_argument('--use_lsst', action='store_true',
+                    help='Step 4e: build/refresh the LSST store around this field\'s HST '
+                         'images (every LSST detector touching an HST image, downloaded '
+                         'whole and cached per visit/detector), Gaia-align it, cross-match '
+                         'the HST catalogs against it, then include the matched LSST '
+                         'detectors as jointly-solved images in BP3M.  Needs an RSP token '
+                         '(RSP_TOKEN or ~/.rsp_token).')
+    ls.add_argument('--lsst_dir', type=str,
+                    default='/bootes_raid6/users/kmckinnon/bp3m/Rubin/LSST/bp3m_store',
+                    help='LSST store root (detcache/ + fields/<field>/)')
+    ls.add_argument('--lsst_bands', type=str, nargs='+', default=None,
+                    help='restrict LSST to these bands (default: all)')
+    ls.add_argument('--lsst_prior_inflate', type=float, default=10.0,
+                    help='LSST image-prior widths = this x the per-detector alignment '
+                         'posterior sigmas (default 10, as for CFHT)')
     cf.add_argument('--cfht_prior_inflate', type=float, default=10.0,
                     help='CFHT image-prior widths = this x the bulk posterior '
                          'sigmas (posterior widths double-count the shared '
@@ -1303,7 +1319,29 @@ def main():
             force=args.force_rematch if hasattr(args, 'force_rematch')
             else False)
 
-    elif getattr(args, 'force_validate', False):
+    # ── Step 4e: LSST store + cross-matching (optional) ──────────────────────
+    if getattr(args, 'use_lsst', False) and not args.skip_crossmatch:
+        from bp3m.pipeline.lsst_store import build_lsst_store
+        from bp3m.pipeline.ground_stores import LSSTStore
+        from bp3m.pipeline.cross_match_ground import run_cross_match_ground
+        _lroot = build_lsst_store(output_dir, field, lsst_dir=args.lsst_dir,
+                                  bands=args.lsst_bands,
+                                  gaia_timeout=getattr(args, 'gaia_timeout', 600))
+        if _lroot is not None:
+            import json as _json_l
+            _sel = _json_l.loads((Path(_lroot) / 'lsst_selection.json').read_text())
+            _ra0, _dec0, _sw0, _sh0 = args.pointings[0]
+            run_cross_match_ground(
+                LSSTStore(_lroot), output_dir=output_dir, field_name=field,
+                ra=_ra0, dec=_dec0, radius_deg=max(_sw0, _sh0),
+                gaia_csv=gaia_csv_path,
+                force=args.force_rematch if hasattr(args, 'force_rematch') else False,
+                store_key=f"{_sel.get('n_detectors')}det/{_sel.get('built')}")
+
+    # forced validation without a cross-match (this branch originally paired with
+    # `if not args.skip_crossmatch:` above; the Step 4d insertion had re-attached it
+    # to the CFHT condition — restored 2026-10-05)
+    if args.skip_crossmatch and getattr(args, 'force_validate', False):
         from bp3m.pipeline.cross_match import _validate_catalog_if_needed
         print("\n" + "─"*50)
         print("Step 4: Cross-image validation (forced)")
@@ -1757,6 +1795,9 @@ def main():
                 use_cfht=args.use_cfht,
                 cfht_dir=args.cfht_dir,
                 cfht_prior_inflate=args.cfht_prior_inflate,
+                use_lsst=args.use_lsst,
+                lsst_dir=args.lsst_dir,
+                lsst_prior_inflate=args.lsst_prior_inflate,
                 mask_tol_frac=args.bp3m_mask_tol_frac,
                 checkpoint_dir=Path(args.checkpoint_dir) if args.checkpoint_dir else None,
                 use_influence_clip=not args.no_influence_clip,
@@ -1855,6 +1896,9 @@ def main():
                 use_cfht=args.use_cfht,
                 cfht_dir=args.cfht_dir,
                 cfht_prior_inflate=args.cfht_prior_inflate,
+                use_lsst=args.use_lsst,
+                lsst_dir=args.lsst_dir,
+                lsst_prior_inflate=args.lsst_prior_inflate,
                 mask_tol_frac=args.bp3m_mask_tol_frac,
                 checkpoint_dir=Path(args.checkpoint_dir) if args.checkpoint_dir else None,
                 use_influence_clip=not args.no_influence_clip,
