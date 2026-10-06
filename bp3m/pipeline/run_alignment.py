@@ -503,8 +503,10 @@ def run_alignment(  # noqa: C901
                                     _ccat, usecols=['gaia_source_id',
                                                     'filter_camera',
                                                     'mag_norm_wmean'])
+                                # DELVE-only rows carry no Gaia id (NaN): drop them before the int cast
                                 _cc = _cc[(_cc.filter_camera == _dom_fc)
-                                          & _cc.mag_norm_wmean.notna()]
+                                          & _cc.mag_norm_wmean.notna()
+                                          & _cc.gaia_source_id.notna()]
                                 _wm = _cc.drop_duplicates('gaia_source_id') \
                                          .set_index(_cc.drop_duplicates(
                                              'gaia_source_id')
