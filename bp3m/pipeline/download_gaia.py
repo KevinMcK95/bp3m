@@ -256,11 +256,14 @@ def _launch_async(client, query, upload_resource=None, upload_table_name=None):
     if isinstance(client, TapPlus) and not isinstance(client, GaiaClass):
         job = client.launch_job_async(query, maxrec=GAIA_MAXREC, **up)
     else:
-        job = client.launch_job_async(query, **up)
+        # ESA (GaiaClass): since the archive release of 2026-10-14 (GACS 3.15) an async job WITHOUT an explicit MAXREC is cut at
+        # 50,000 rows (capabilities outputLimit default = hard = 50,000; tested 11-04 on a 59,047-row cone: 50,000 without MAXREC,
+        # 59,047 with it).  GaiaClass.launch_job_async has no maxrec argument, so call the TapPlus method on the ESA client.
+        job = TapPlus.launch_job_async(client, query, maxrec=GAIA_MAXREC, **up)
     return job
 
 
-_TAP_LIMITS = (100_000, 2_000, 3_000_000, GAIA_MAXREC)
+_TAP_LIMITS = (100_000, 50_000, 2_000, 3_000_000, GAIA_MAXREC)    # 50,000: ESA default since 2026-10-14
 
 
 def _check_not_truncated(n_rows, what='Gaia query'):
@@ -297,9 +300,28 @@ def _cached_catalogue_suspect(df, meta_path, area=None, min_gmag=None, max_gmag=
     return None
 
 
+def _submit_gaia_sync(full_q: str, gaia_tap_server: str | None) -> pd.DataFrame:
+    """BP3M_GAIA_SYNC=1 (2026-11-04): the query on the mirror's SYNCHRONOUS endpoint with an explicit MAXREC.  Heidelberg's async
+    queue stalled on 11-04 (jobs QUEUED for > 4 h, none EXECUTING) while sync answered a dense 0.34 deg M4 cone in 14 s with
+    every row (31,964 = COUNT, status OK).  The result must carry TAP status OK (an OVERFLOW = truncated result is a hard error)
+    and pass _check_not_truncated.  Not for ESA (its sync jobs are capped), not with uploads."""
+    import pyvo
+    url = _GAIA_TAP_URLS.get(gaia_tap_server or DEFAULT_GAIA_TAP_SERVER)
+    if not url:
+        raise RuntimeError(f'BP3M_GAIA_SYNC: no synchronous TAP URL for server {gaia_tap_server!r}')
+    res = pyvo.dal.TAPService(url).run_sync(full_q, maxrec=GAIA_MAXREC, timeout=float(os.environ.get('BP3M_GAIA_SYNC_TIMEOUT', 1800)))
+    if str(res.query_status).upper() != 'OK':
+        raise RuntimeError(f'Gaia sync query status {res.query_status!r} (truncated or failed); refusing the result')
+    df = res.to_table().to_pandas()
+    _check_not_truncated(len(df))
+    return df
+
+
 def _submit_gaia_async(full_q: str, gaia_tap_server: str | None = None, upload_resource=None,
                        upload_table_name=None) -> pd.DataFrame:
     """Submit one Gaia TAP async job and return the result as a DataFrame (optionally with an uploaded VOTable)."""
+    if os.environ.get('BP3M_GAIA_SYNC') == '1' and upload_resource is None:
+        return _submit_gaia_sync(full_q, gaia_tap_server)
     client = _make_gaia_client(gaia_tap_server)
     job = _launch_async(client, full_q, upload_resource, upload_table_name)
     result = job.get_results().to_pandas()
@@ -740,28 +762,18 @@ def download_gaia_qso_candidates(
 
     print(f"\n[Gaia] Downloading qso_candidates for {field_name}...")
     try:
-        client = _make_gaia_client(gaia_tap_server)
-        job = _launch_async(client, query)
-        result = job.get_results().to_pandas()
+        # 2026-11-04: through _submit_gaia_async, so BP3M_GAIA_SYNC also covers the candidate tables (they went straight to the
+        # stalled async queue); the same truncation checks apply on both paths.
+        result = _submit_gaia_async(query, gaia_tap_server)
         _check_not_truncated(len(result), 'Gaia candidate-table query')
-        try:
-            import io as _io
-            _dev_null = _io.StringIO()
-            _orig_stdout, _orig_stderr = sys.stdout, sys.stderr
-            sys.stdout = sys.stderr = _dev_null
-            try:
-                client.remove_jobs([job.jobid])
-            finally:
-                sys.stdout, sys.stderr = _orig_stdout, _orig_stderr
-        except Exception:
-            pass
         result = _add_secular_aberration(result)
         result.to_csv(out_path, index=False)
         print(f"  qso_candidates: {len(result)} sources → {out_path}")
         return result
     except Exception as e:
-        print(f"  WARNING: qso_candidates download failed — {e}")
-        return None
+        # 2026-11-04: a hard error (no fallback data): this was a warning + None, so a field could end up without its
+        # qso_candidates table and only fail later, or silently lose its qso anchors / exclusions.
+        raise RuntimeError(f"qso_candidates download failed for {field_name}: {e}") from e
 
 
 def _add_secular_aberration(df: pd.DataFrame) -> pd.DataFrame:
@@ -836,28 +848,18 @@ def download_gaia_galaxy_candidates(
 
     print(f"\n[Gaia] Downloading galaxy_candidates for {field_name}...")
     try:
-        client = _make_gaia_client(gaia_tap_server)
-        job = _launch_async(client, query)
-        result = job.get_results().to_pandas()
+        # 2026-11-04: through _submit_gaia_async, so BP3M_GAIA_SYNC also covers the candidate tables (they went straight to the
+        # stalled async queue); the same truncation checks apply on both paths.
+        result = _submit_gaia_async(query, gaia_tap_server)
         _check_not_truncated(len(result), 'Gaia candidate-table query')
-        try:
-            import io as _io
-            _dev_null = _io.StringIO()
-            _orig_stdout, _orig_stderr = sys.stdout, sys.stderr
-            sys.stdout = sys.stderr = _dev_null
-            try:
-                client.remove_jobs([job.jobid])
-            finally:
-                sys.stdout, sys.stderr = _orig_stdout, _orig_stderr
-        except Exception:
-            pass
         result = _add_secular_aberration(result)
         result.to_csv(out_path, index=False)
         print(f"  galaxy_candidates: {len(result)} sources → {out_path}")
         return result
     except Exception as e:
-        print(f"  WARNING: galaxy_candidates download failed — {e}")
-        return None
+        # 2026-11-04: a hard error (no fallback data): this was a warning + None, so a field could end up without its
+        # galaxy_candidates table and only fail later, or silently lose its galaxy anchors / exclusions.
+        raise RuntimeError(f"galaxy_candidates download failed for {field_name}: {e}") from e
 
 
 def find_qso_catalogs(lib_dir: Path | None) -> dict[str, Path | None]:
