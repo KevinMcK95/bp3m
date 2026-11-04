@@ -25,6 +25,12 @@ Members receive the cluster PM prior  N(μ_pop, σ_pm² I₂) and the LVD parall
 prior N(plx_pop, σ_plx_tot²) on top of their Gaia prior (5p or 2p).
 Non-members retain the standard Gaia prior unchanged.
 
+With --perspective (2026-11-04) the member PM prior mean is the exact rigid-body perspective field instead of a
+constant: N(A_i μ_pop + μ_r b_i, σ_pm² I₂), where μ_pop is the PM at the system centre, A_i rotates the centre's
+east/north frame into member i's (geometry only), b_i = (ê_i·r̂0, n̂_i·r̂0) and μ_r = v_los / (4.74 d).  The model stays
+linear in μ_pop; μ_r is fixed at its literature value and its uncertainty (v_los and distance errors) is propagated
+exactly into σ_μpop through the solve's own sensitivity dμ̂/dμ_r.
+
 Usage
 -----
     bp3m-pop-fit --name "Leo I" \\
@@ -41,6 +47,57 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+
+
+# ── Rigid-body perspective field for the member PM prior (--perspective, user 2026-11-04) ─────────────────────────
+# None = the legacy constant member mean (every code path below is then unchanged).  Set by run_pop_fit for one run:
+#   {'A': (n_stars, 2, 2), 'b': (n_stars, 2), 'mu_r': float [mas/yr], 'sigma_mu_r': float, 'meta': dict}
+_PERSP: "dict | None" = None
+_K_PM = 4.740470463533348          # km/s per (mas/yr × kpc)
+
+
+def _sky_frame(ra, dec):
+    """Unit position r̂, east ê and north n̂ vectors (…, 3) for ICRS (ra, dec) in degrees."""
+    a, d = np.radians(np.asarray(ra, float)), np.radians(np.asarray(dec, float))
+    r = np.stack([np.cos(d) * np.cos(a), np.cos(d) * np.sin(a), np.sin(d)], -1)
+    e = np.stack([-np.sin(a), np.cos(a), np.zeros_like(a)], -1)
+    n = np.stack([-np.sin(d) * np.cos(a), -np.sin(d) * np.sin(a), np.cos(d)], -1)
+    return r, e, n
+
+
+def perspective_field(ra, dec, ra0, dec0):
+    """Exact rigid-body perspective for members at (ra, dec) of a system centred on (ra0, dec0).
+
+    A system translating rigidly with centre PM μ0 = (µα*, µδ) (east/north at the centre) and line-of-sight velocity
+    v_los, all members at distance d, has 3-D velocity V = 4.74 d (µα* ê0 + µδ n̂0) + v_los r̂0.  Member i, in its own
+    east/north frame, shows µ_i = (V·ê_i, V·n̂_i) / (4.74 d) = A_i μ0 + μ_r b_i with
+        A_i = [[ê_i·ê0, ê_i·n̂0], [n̂_i·ê0, n̂_i·n̂0]]   (geometry only: no distance, no v_los)
+        b_i = (ê_i·r̂0, n̂_i·r̂0),   μ_r = v_los / (4.74 d)  [mas/yr].
+    To first order in the separation: A_i rotates μ0 by ~Δα sin δ (local-frame convergence) and μ_r b_i is the
+    perspective contraction / expansion −μ_r ρ.  Same formulae as pop_fit disp_profile.perspective (LAB 2.43).
+    Returns A (n, 2, 2), b (n, 2)."""
+    r, e, n = _sky_frame(ra, dec)
+    r0, e0, n0 = _sky_frame(ra0, dec0)
+    A = np.stack([np.stack([e @ e0, e @ n0], -1), np.stack([n @ e0, n @ n0], -1)], -2)
+    b = np.stack([e @ r0, n @ r0], -1)
+    return A, b
+
+
+def _pm_mean(mu, sidx):
+    """(len(sidx), 2) member PM prior means for stars sidx: A_i μ + μ_r b_i with --perspective, else μ."""
+    sidx = np.asarray(sidx, int)
+    mu = np.asarray(mu, float)
+    if _PERSP is None:
+        return np.broadcast_to(mu, (len(sidx), 2)).copy()
+    return np.einsum('nij,j->ni', _PERSP['A'][sidx], mu) + _PERSP['mu_r'] * _PERSP['b'][sidx]
+
+
+def _pm_A(sidx):
+    """(len(sidx), 2, 2) d(prior mean)/dμ for stars sidx (identity without --perspective)."""
+    sidx = np.asarray(sidx, int)
+    if _PERSP is None:
+        return np.broadcast_to(np.eye(2), (len(sidx), 2, 2)).copy()
+    return _PERSP['A'][sidx]
 
 
 # ── Initial μ_pop estimate from Gaia catalog PMs ─────────────────────────────
@@ -170,7 +227,10 @@ def _select_members_from_a(
     C_pm_sub = C_vT[eidx, 2:4, 2:4].copy()                             # (n, 2, 2)
     C_pm_sub[:, 0, 0] += sigma_pm ** 2
     C_pm_sub[:, 1, 1] += sigma_pm ** 2
-    delta_pm = np.column_stack([pmra - mu_pop[0], pmdec - mu_pop[1]])  # (n, 2)
+    if _PERSP is None:
+        delta_pm = np.column_stack([pmra - mu_pop[0], pmdec - mu_pop[1]])  # (n, 2)
+    else:                                                                   # vs the member's own perspective mean
+        delta_pm = np.column_stack([pmra, pmdec]) - _pm_mean(mu_pop, eidx)
     chi2 = np.einsum('ni,nij,nj->n', delta_pm, np.linalg.inv(C_pm_sub), delta_pm)
 
     # Require PM to be meaningfully constrained; stars where C_free_pm is dominated
@@ -234,8 +294,11 @@ def _compute_free_stellar_posterior(
     H_mem[:, 2, 2] -= sigma_pm_inv_sq
     H_mem[:, 3, 3] -= sigma_pm_inv_sq
     H_mem[:, 4, 4] -= sigma_plx_inv_sq
-    h_mem[:, 2]    -= sigma_pm_inv_sq * mu_pop[0]
-    h_mem[:, 3]    -= sigma_pm_inv_sq * mu_pop[1]
+    if _PERSP is None:
+        h_mem[:, 2] -= sigma_pm_inv_sq * mu_pop[0]
+        h_mem[:, 3] -= sigma_pm_inv_sq * mu_pop[1]
+    else:                                    # the prior mean the solve used: A_i mu_pop + mu_r b_i
+        h_mem[:, 2:4] -= sigma_pm_inv_sq * _pm_mean(mu_pop, member_sidx)
     h_mem[:, 4]    -= sigma_plx_inv_sq * plx_pop
 
     # For 2p member stars, add the diffuse prior that non-members get
@@ -549,8 +612,13 @@ def _joint_solve_pop(
         h_all += np.einsum('nik,k->ni', solver.gaia_Kz, z_cur)
 
     # Population prior RHS for member stars
-    h_all[member_sidx, 2] += sigma_pm_inv_sq * mu_pop_current[0]
-    h_all[member_sidx, 3] += sigma_pm_inv_sq * mu_pop_current[1]
+    if _PERSP is None:
+        h_all[member_sidx, 2] += sigma_pm_inv_sq * mu_pop_current[0]
+        h_all[member_sidx, 3] += sigma_pm_inv_sq * mu_pop_current[1]
+    else:                    # --perspective: member i's prior mean m_i = A_i mu + mu_r b_i (linear in mu)
+        _A_mem = _pm_A(member_sidx)
+        _m_mem = _pm_mean(mu_pop_current, member_sidx)
+        h_all[member_sidx, 2:4] += sigma_pm_inv_sq * _m_mem
     h_all[member_sidx, 4] += sigma_plx_inv_sq * plx_pop
 
     # QSO anchor prior: per-source secular aberration PM + zero parallax.
@@ -642,9 +710,14 @@ def _joint_solve_pop(
     n_mem = len(member_sidx)
 
     H_mu   = C_pop_prior_inv.copy()
-    H_mu  += sigma_pm_inv_sq * n_mem * np.eye(2)
-    rhs_mu = (C_pop_prior_inv @ (mu_pop_prior - mu_pop_current)
-              - sigma_pm_inv_sq * n_mem * mu_pop_current)
+    if _PERSP is None:
+        H_mu  += sigma_pm_inv_sq * n_mem * np.eye(2)
+        rhs_mu = (C_pop_prior_inv @ (mu_pop_prior - mu_pop_current)
+                  - sigma_pm_inv_sq * n_mem * mu_pop_current)
+    else:                    # -log prior = sum_i |v_i - A_i mu - mu_r b_i|^2 / 2 sigma^2 -> H = sigma^-2 sum A^T A
+        H_mu  += sigma_pm_inv_sq * np.einsum('nki,nkj->ij', _A_mem, _A_mem)
+        rhs_mu = (C_pop_prior_inv @ (mu_pop_prior - mu_pop_current)
+                  - sigma_pm_inv_sq * np.einsum('nki,nk->i', _A_mem, _m_mem))
 
     if not fix_r:
         Lambda[idx_r,  idx_r]  = H_rr_block
@@ -663,9 +736,13 @@ def _joint_solve_pop(
     # ── Schur correction for μ block ──────────────────────────────────────────
     if n_mem > 0:
         Cv_m = C_vT[member_sidx]
-        mu_mu_schur = sigma_pm_inv_sq ** 2 * Cv_m[:, 2:4, 2:4].sum(axis=0)
+        if _PERSP is None:
+            mu_mu_schur = sigma_pm_inv_sq ** 2 * Cv_m[:, 2:4, 2:4].sum(axis=0)
+            rhs_mu += sigma_pm_inv_sq * a[member_sidx, 2:4].sum(axis=0)
+        else:                # star-mu coupling is -sigma^-2 A_i on the PM block
+            mu_mu_schur = sigma_pm_inv_sq ** 2 * np.einsum('nki,nkl,nlj->ij', _A_mem, Cv_m[:, 2:4, 2:4], _A_mem)
+            rhs_mu += sigma_pm_inv_sq * np.einsum('nki,nk->i', _A_mem, a[member_sidx, 2:4])
         Lambda[idx_mu, idx_mu] -= mu_mu_schur
-        rhs_mu += sigma_pm_inv_sq * a[member_sidx, 2:4].sum(axis=0)
 
     if fix_r:
         rhs[idx_mu] = rhs_mu
@@ -678,7 +755,8 @@ def _joint_solve_pop(
         rhs[idx_z] += (solver.gaia_bz - solver.gaia_WCW @ z_cur - z_cur
                        + _Kz.reshape(-1, n_gz).T @ a_align[_gr].reshape(-1))
         if n_mem > 0:                                                            # (mu, z) Schur cross-block
-            mz = -sigma_pm_inv_sq * Cz[member_sidx, 2:4, :].sum(axis=0)
+            mz = (-sigma_pm_inv_sq * Cz[member_sidx, 2:4, :].sum(axis=0) if _PERSP is None
+                  else -sigma_pm_inv_sq * np.einsum('nki,nkz->iz', _A_mem, Cz[member_sidx, 2:4, :]))
             Lambda[idx_mu, idx_z] += mz; Lambda[idx_z, idx_mu] += mz.T
 
     # ── Per-image Schur corrections (joint solve only) ────────────────────────
@@ -711,6 +789,8 @@ def _joint_solve_pop(
                 sidx_fm  = sidx[use_fmem]
                 K_fm     = K_img[img][use_fmem]
                 CvT_M_fm = C_vT[sidx_fm, :, 2:4]
+                if _PERSP is not None:          # d(prior mean)/d mu = A_i
+                    CvT_M_fm = np.einsum('njk,nkl->njl', CvT_M_fm, _pm_A(sidx_fm))
                 KT_CvT_M = np.einsum('nji,njk->ik', K_fm, CvT_M_fm)
                 Lambda[cs:cs + nr, idx_mu] -= sigma_pm_inv_sq * KT_CvT_M
                 Lambda[idx_mu, cs:cs + nr] -= sigma_pm_inv_sq * KT_CvT_M.T
@@ -736,6 +816,29 @@ def _joint_solve_pop(
                 Lambda[cs:cs + nr, cs2:cs2 + nr] -= block
                 Lambda[cs2:cs2 + nr, cs:cs + nr] -= block.T
 
+    # ── --perspective: right-hand side of the shared system per unit mu_r ─────
+    # mu_r enters only through the member prior means (mu_r b_i), i.e. linearly through h_all and rhs_mu, so the exact
+    # sensitivity of the shared solution is d(delta)/d(mu_r) = C_shared @ rhs_c, with rhs_c the same assembly as rhs
+    # for h_c = sigma^-2 b_i on the members' PM rows (a_c = C_vT h_c).  Used once at the end to marginalise mu_pop over
+    # the literature v_los and distance uncertainty: C_mu += sigma_mu_r^2 J J^T.
+    rhs_c = None
+    if _PERSP is not None and n_mem > 0:
+        rhs_c = np.zeros(n_shared)
+        _b_mem = _PERSP['b'][member_sidx]
+        _a_c = np.zeros((n_stars, N_V))
+        _a_c[member_sidx] = sigma_pm_inv_sq * np.einsum('nij,nj->ni', C_vT[member_sidx][:, :, 2:4], _b_mem)
+        rhs_c[idx_mu] = sigma_pm_inv_sq * (np.einsum('nki,nk->i', _A_mem, _a_c[member_sidx, 2:4])
+                                           - np.einsum('nki,nk->i', _A_mem, _b_mem))
+        if not fix_r:
+            for j_idx, img in enumerate(image_names):
+                d = solver._img_data.get(img)
+                if d is None or K_img.get(img) is None:
+                    continue
+                _uf = d['use_for_fit']
+                rhs_c[j_idx * nr:j_idx * nr + nr] += np.einsum('nji,nj->i', K_img[img][_uf], _a_c[d['sidx'][_uf]])
+        if n_gz:
+            rhs_c[idx_z] += _Kz.reshape(-1, n_gz).T @ _a_c[_gr].reshape(-1)
+
     # ── Solve with diagonal preconditioning ───────────────────────────────────
     d_diag    = np.sqrt(np.maximum(np.abs(np.diag(Lambda)), 1e-30))
     d_inv     = 1.0 / d_diag
@@ -746,6 +849,7 @@ def _joint_solve_pop(
         C_sc = np.linalg.pinv(Lambda_sc)
     C_shared = d_inv[:, None] * C_sc * d_inv[None, :]
     delta    = C_shared @ rhs
+    solver._persp_dmu_dmur = (None if rhs_c is None else (C_shared @ rhs_c)[idx_mu].copy())
     if n_gz:          # z update (kept on the solver); C_shared keeps its legacy layout, marginalised over z
         solver._gaia_last = {'C': C_shared.copy(), 'fix_r': fix_r, 'z': z_cur + delta[idx_z]}
         if update_z:  # diagnostic solves (conditional mu, member-free posteriors) never move z
@@ -987,9 +1091,10 @@ def _hard_update_phase4(
     _mu_t2 = mu_pop_solve if mu_pop_solve is not None else mu_pop
 
     # Members: PM + parallax vs population prior (df=3)
+    _mean_t2 = _pm_mean(_mu_t2, np.arange(solver.n_stars))         # per-star member mean (constant w/o --perspective)
     delta_pop   = np.column_stack([
-        a_arr[:, 2] - _mu_t2[0],
-        a_arr[:, 3] - _mu_t2[1],
+        a_arr[:, 2] - _mean_t2[:, 0],
+        a_arr[:, 3] - _mean_t2[:, 1],
         a_arr[:, 4] - plx_pop,
     ])  # (n, 3)
     C_prior_pop = np.diag([sigma_pm ** 2, sigma_pm ** 2, sigma_plx_tot ** 2])  # (3,3)
@@ -1083,10 +1188,7 @@ def _hard_update_phase4(
     # switches those stars to the diffuse prior in the next solve instead of
     # removing them from the fit entirely.
     if a_free is not None and C_free is not None and is_member.any():
-        delta_free  = np.column_stack([
-            a_free[:, 2] - mu_pop[0],
-            a_free[:, 3] - mu_pop[1],
-        ])  # (n, 2)
+        delta_free  = a_free[:, 2:4] - _pm_mean(mu_pop, np.arange(solver.n_stars))  # (n, 2)
         C_free_pm = C_free[:, 2:4, 2:4].copy()
         C_free_pm[:, 0, 0] += sigma_pm ** 2
         C_free_pm[:, 1, 1] += sigma_pm ** 2
@@ -2040,14 +2142,20 @@ def _posthoc_sigma_int(bp3m_dir, output_pfr, mu):
            'method': 'profile-MLE, frozen mu_pop/members, unshrunk PMs',
            'pm_source': _pm_src}
     _smad = lambda v: 1.4826 * np.median(np.abs(v - np.median(v)))
-    for ax, mu0 in (('ra', mu['mu_pop_ra_masyr']),
-                    ('dec', mu['mu_pop_dec_masyr'])):
+    _mean = None
+    if _PERSP is not None:                  # each member about its own perspective mean A_i mu + mu_r b_i
+        _pm_meta = _PERSP['meta']
+        _Am, _bm = perspective_field(m['ra'].to_numpy(float), m['dec'].to_numpy(float), _pm_meta['ra0'], _pm_meta['dec0'])
+        _mean = (np.einsum('nij,j->ni', _Am, [mu['mu_pop_ra_masyr'], mu['mu_pop_dec_masyr']]) + _PERSP['mu_r'] * _bm)
+        out['perspective'] = True
+    for _k, (ax, mu0) in enumerate((('ra', mu['mu_pop_ra_masyr']),
+                                    ('dec', mu['mu_pop_dec_masyr']))):
         pm = m[f'pm{ax}_bp3m_u'].to_numpy(float)
         sq = m[f'sigma_pm{ax}_bp3m_u'].to_numpy(float)
         _g = np.isfinite(pm) & np.isfinite(sq) & (sq > 0)
         pm, sq = pm[_g], sq[_g]
-        d = pm - mu0
-        s_mad = _smad(pm)
+        d = pm - (mu0 if _mean is None else _mean[_g, _k])
+        s_mad = _smad(pm if _mean is None else d)
         dec_mad = float(np.sqrt(max(s_mad ** 2 - np.median(sq) ** 2, 0.0)))
 
         def _nll(sig):
@@ -2158,6 +2266,7 @@ def run_pop_fit(
     restrict_images: "str | None" = None,
     gaia_model: "str | None" = None,
     gaia_csv_override: "list | None" = None,
+    perspective: "dict | None" = None,
 ) -> Path:
     """
     Run population PM fitting.
@@ -2170,6 +2279,13 @@ def run_pop_fit(
     from bp3m.data_loader_flc import build_index_maps, split_images_by_ccd
     from bp3m.solver import BP3MSolver
 
+    global _PERSP
+    _PERSP = None             # module state is per run; set below once the star list exists (--perspective)
+    if perspective is not None and fit_cte_v2 and cte_v2_method == 'fixed_point':
+        raise NotImplementedError('--perspective with --cte_v2_method fixed_point: its gamma step marginalises mu_pop '
+                                  'with a constant member mean; use the default newton method')
+    if perspective is not None and fit_cte:
+        raise NotImplementedError('--perspective with the legacy --fit_cte phase is not implemented; use --fit_cte_v2')
     t_start   = time.time()
     data_root  = Path(output_dir)
     if data_source == 'master_v2':
@@ -2544,6 +2660,30 @@ def run_pop_fit(
                         fit_chip_offset=v1_fit_chip_offset,
                         prior_sigma_chip_px=v1_prior_sigma_chip_px)
     print(f"Stars: {solver.n_stars}  N_R/image: {solver.N_R}")
+
+    # ── --perspective: exact rigid-body member means A_i mu_pop + mu_r b_i ─────
+    if perspective is not None:
+        _p = dict(perspective)
+        for _k in ('ra0', 'dec0', 'vlos', 'sigma_vlos', 'd_kpc', 'sigma_d_kpc'):
+            if _p.get(_k) is None or not np.isfinite(float(_p[_k])):
+                raise SystemExit(f'--perspective: {_k} is missing (no fallback)')
+        _pra = gaia_catalog['ra'].to_numpy(float); _pde = gaia_catalog['dec'].to_numpy(float)
+        if not (np.isfinite(_pra).all() and np.isfinite(_pde).all()):
+            raise SystemExit('--perspective: non-finite star positions in the solver catalogue')
+        _PA, _Pb = perspective_field(_pra, _pde, float(_p['ra0']), float(_p['dec0']))
+        _d, _sd, _v, _sv = (float(_p[k]) for k in ('d_kpc', 'sigma_d_kpc', 'vlos', 'sigma_vlos'))
+        _mu_r = _v / (_K_PM * _d)
+        _sig_mu_r = float(np.hypot(_sv / (_K_PM * _d), _mu_r * _sd / _d))
+        _PERSP = {'A': _PA, 'b': _Pb, 'mu_r': float(_mu_r), 'sigma_mu_r': _sig_mu_r,
+                  'meta': {'ra0': float(_p['ra0']), 'dec0': float(_p['dec0']), 'vlos_kms': _v, 'sigma_vlos_kms': _sv,
+                           'd_kpc': _d, 'sigma_d_kpc': _sd, 'mu_r_masyr': float(_mu_r), 'sigma_mu_r_masyr': _sig_mu_r,
+                           'source': _p.get('source', '')}}
+        _sep = np.degrees(np.arccos(np.clip(np.einsum('ni,i->n', _sky_frame(_pra, _pde)[0],
+                                                       _sky_frame(_p['ra0'], _p['dec0'])[0]), -1, 1)))
+        print(f"  perspective: centre ({_p['ra0']:.5f}, {_p['dec0']:+.5f}), v_los {_v:+.2f} ± {_sv:.2f} km/s, "
+              f"d {_d:.2f} ± {_sd:.2f} kpc -> mu_r {_mu_r * 1e3:+.2f} ± {_sig_mu_r * 1e3:.3f} uas/yr "
+              f"[{_p.get('source', '')}]; stars out to {_sep.max() * 60:.1f}' "
+              f"(|mu_r b| max {np.abs(_mu_r * _Pb).max() * 1e3:.2f} uas/yr; max |A - I| {np.abs(_PA - np.eye(2)).max():.2e})")
 
     # ── Load v1 r_hat and alpha ────────────────────────────────────────────────
     print("\n  Loading v1 alignment parameters (r_hat, alpha)...")
@@ -3412,6 +3552,20 @@ def run_pop_fit(
         member_sidx, mu_pop_current, r_current, z_weights_arg=z_weights_final, update_z_arg=False,
     )
     _gaia_final = getattr(solver, '_gaia_last', None)
+    _persp_J = getattr(solver, '_persp_dmu_dmur', None)      # d mu_hat / d mu_r of the final (joint) solve
+    if _PERSP is not None and os.environ.get('BP3M_PERSPECTIVE_CHECK') and _persp_J is not None:
+        # Self-test (test runs only): the analytic sensitivity against a finite difference of two solves at the same
+        # linearisation point.  mu_r enters the solve linearly, so the two must agree to rounding.
+        _mr0 = _PERSP['mu_r']; _dmr = 0.01
+        _mu_a = _solve(member_sidx, mu_pop_current, r_current, z_weights_arg=z_weights_final, update_z_arg=False)[1]
+        _PERSP['mu_r'] = _mr0 + _dmr
+        try:
+            _mu_b = _solve(member_sidx, mu_pop_current, r_current, z_weights_arg=z_weights_final, update_z_arg=False)[1]
+        finally:
+            _PERSP['mu_r'] = _mr0
+        _fd = (np.asarray(_mu_b) - np.asarray(_mu_a)) / _dmr
+        print(f"  perspective self-test: d mu/d mu_r analytic ({_persp_J[0]:+.6f}, {_persp_J[1]:+.6f}) vs finite "
+              f"difference ({_fd[0]:+.6f}, {_fd[1]:+.6f}); max |diff| {np.abs(_fd - _persp_J).max():.2e}")
 
     # ── Analytic marginalised posteriors (joint r + μ_pop propagation) ──────────
     print("\n  Computing analytic marginalised posteriors...")
@@ -3459,8 +3613,13 @@ def run_pop_fit(
         _, _, _C_mu_cond, _, _, _, _ = _solve(
             member_sidx, mu_pop_current, r_current, fix_r_arg=True,
             z_weights_arg=z_weights_final, update_z_arg=False)
-        _B_mu = (sigma_pm ** -2) * (
-            _C_mu_cond @ CvT_K[member_sidx][:, 2:4, :].sum(axis=0))
+        _persp_J = getattr(solver, '_persp_dmu_dmur', None)  # frozen-r mode: the r-conditional sensitivity
+        if _PERSP is None:
+            _B_mu = (sigma_pm ** -2) * (
+                _C_mu_cond @ CvT_K[member_sidx][:, 2:4, :].sum(axis=0))
+        else:
+            _B_mu = (sigma_pm ** -2) * (
+                _C_mu_cond @ np.einsum('nki,nkr->ir', _pm_A(member_sidx), CvT_K[member_sidx][:, 2:4, :]))
         _C_r_align = None
         try:
             _C_r_file = np.load(bp3m_dir / 'C_r.npy')
@@ -3496,6 +3655,8 @@ def run_pop_fit(
     #   ∂v_i/∂μ_pop = σ_pm^{-2} C_vT_i[:, 2:4]  (only for members, 0 for non-members)
     B_all = np.zeros((solver.n_stars, 5, 2))
     B_all[member_sidx] = (sigma_pm ** -2) * C_vT_final[member_sidx, :, 2:4]
+    if _PERSP is not None:                  # d v_i / d mu = sigma^-2 C_vT_i[:, 2:4] A_i
+        B_all[member_sidx] = np.einsum('njk,nkl->njl', B_all[member_sidx], _pm_A(member_sidx))
 
     # Step 4: full extra covariance = A C_r A^T + A C_{r,μ} B^T + B C_{μ,r} A^T + B C_μ B^T
     C_extra_mu    = np.einsum('nik,kl,njl->nij', B_all, C_mu, B_all)
@@ -3708,6 +3869,30 @@ def run_pop_fit(
         sigma_mu_joint = np.sqrt(np.asarray(sigma_mu_joint, float) ** 2 + np.clip(np.diag(_cte_C_mu), 0, None))
         print(f"  CTE v2: sigma_mu_pop ({_sigma_mu_nocte_unc[0]:.4f}, {_sigma_mu_nocte_unc[1]:.4f}) -> "
               f"({sigma_mu_joint[0]:.4f}, {sigma_mu_joint[1]:.4f}) mas/yr with the CTE-coefficient uncertainty")
+    _persp_summary = None
+    if _PERSP is not None:
+        # mu_r = v_los / (4.74 d) is fixed at its literature value; its uncertainty is a shared nuisance that moves every
+        # member mean coherently.  Linear model -> exact marginal: C_mu += sigma_mu_r^2 J J^T, J = d mu_hat / d mu_r.
+        if _persp_J is None:
+            raise RuntimeError('--perspective: no d mu / d mu_r from the final solve')
+        _J = np.asarray(_persp_J, float)
+        _C_mur = _PERSP['sigma_mu_r'] ** 2 * np.outer(_J, _J)
+        _sig_before = np.array(sigma_mu_joint, float).copy()
+        _C_mu = _C_mu + _C_mur
+        sigma_mu_joint = np.sqrt(_sig_before ** 2 + np.diag(_C_mur))
+        _mean_f = _pm_mean(mu_pop_current, member_sidx)
+        _dfield = _mean_f - np.asarray(mu_pop_current, float)[None, :]
+        _persp_summary = dict(_PERSP['meta'], d_mu_d_mu_r=[float(v) for v in _J],
+                              mu_r_term_masyr=[float(v) for v in _J * _PERSP['mu_r']],
+                              sigma_mu_pop_from_mu_r=[float(v) for v in np.sqrt(np.diag(_C_mur))],
+                              member_field_rms_uasyr=[float(v) for v in 1e3 * np.sqrt(np.mean(_dfield ** 2, axis=0))],
+                              member_field_max_uasyr=float(1e3 * np.abs(_dfield).max()),
+                              note='mu_pop = PM at (ra0, dec0); member i prior mean A_i mu_pop + mu_r b_i (exact rigid '
+                                   'translation); sigma_mu_pop_* include sigma_mu_r^2 J J^T')
+        print(f"  perspective: d mu/d mu_r = ({_J[0]:+.4f}, {_J[1]:+.4f}); mu_r term ({_J[0] * _PERSP['mu_r'] * 1e3:+.3f}, "
+              f"{_J[1] * _PERSP['mu_r'] * 1e3:+.3f}) uas/yr; sigma from mu_r ({np.sqrt(_C_mur[0, 0]) * 1e3:.4f}, "
+              f"{np.sqrt(_C_mur[1, 1]) * 1e3:.4f}) uas/yr; member field rms ({_persp_summary['member_field_rms_uasyr'][0]:.2f}, "
+              f"{_persp_summary['member_field_rms_uasyr'][1]:.2f}) max {_persp_summary['member_field_max_uasyr']:.2f} uas/yr")
     _corr_mu = (float(_C_mu[0, 1] / (sigma_mu_joint[0] * sigma_mu_joint[1]))
                 if (sigma_mu_joint[0] > 0 and sigma_mu_joint[1] > 0) else 0.0)
 
@@ -3724,6 +3909,7 @@ def run_pop_fit(
     if _g_ok.sum() >= 2:
         _Lambda_g = np.zeros((2, 2))
         _h_g      = np.zeros(2)
+        _gA = _pm_A(member_sidx); _gc = _pm_mean(np.zeros(2), member_sidx)    # identity / zero w/o --perspective
         for _k in np.where(_g_ok)[0]:
             # Total per-star covariance = bp3m Gaia cov + intrinsic dispersion
             # (marginalises over individual star true PMs ~ N(mu_pop, sigma_pm^2 I))
@@ -3731,8 +3917,12 @@ def run_pop_fit(
             _C_k[0, 0] += sigma_pm ** 2
             _C_k[1, 1] += sigma_pm ** 2
             _Ci  = np.linalg.inv(_C_k)
-            _Lambda_g += _Ci
-            _h_g      += _Ci @ np.array([_g_pmra[_k], _g_pmdec[_k]])
+            if _PERSP is None:
+                _Lambda_g += _Ci
+                _h_g      += _Ci @ np.array([_g_pmra[_k], _g_pmdec[_k]])
+            else:            # same perspective model as the BP3M fit: pm_k ~ N(A_k mu + c_k, C_k)
+                _Lambda_g += _gA[_k].T @ _Ci @ _gA[_k]
+                _h_g      += _gA[_k].T @ _Ci @ (np.array([_g_pmra[_k], _g_pmdec[_k]]) - _gc[_k])
         _C_mu_g    = np.linalg.inv(_Lambda_g)
         _mu_g      = _C_mu_g @ _h_g
         _sig_g     = np.sqrt(np.diag(_C_mu_g))
@@ -3779,6 +3969,8 @@ def run_pop_fit(
         'mu_pop_prior_dec':      float(mu_pop_prior[1]),
         'mu_pop_prior_sigma':    float(mu_pop_prior_sigma),
     }
+    if _persp_summary is not None:                     # absent = constant member mean (legacy output unchanged)
+        mu_result['perspective'] = _persp_summary
     if _cte_summary is not None:
         mu_result['cte_v2'] = dict(_cte_summary, sigma_mu_pop_gamma_conditional=(
             None if _sigma_mu_nocte_unc is None else [float(v) for v in _sigma_mu_nocte_unc]),
@@ -3814,6 +4006,7 @@ def run_pop_fit(
             'pos_corr_model': (str(pos_corr_model) if pos_corr_model else None),
             'pos_corr_table': (str(pos_corr_table) if pos_corr_table else None),
             'member_sigma_clip': member_sigma_clip,
+            **({} if _PERSP is None else {'perspective': _PERSP['meta']}),
             'mu_pop_ra': float(mu_pop_current[0]),
             'mu_pop_dec': float(mu_pop_current[1]),
             'n_members': int(len(member_sidx)),
@@ -4048,6 +4241,7 @@ def _lookup_lvd(lvd_dir: Path, key: str) -> dict:
                 d_lo   = 10 ** ((mu - err) / 5 + 1) / 1000
                 sigma_d = (d_hi - d_lo) / 2.0
                 params['sigma_plx_tot'] = sigma_d / d_kpc ** 2   # mas
+                params['sigma_d_kpc'] = float(sigma_d)
 
             # Internal PM dispersion from the line-of-sight velocity dispersion,
             # assuming isotropy: sigma_pm [mas/yr] = sigma_vlos [km/s] / (4.7405 d [kpc])
@@ -4066,6 +4260,18 @@ def _lookup_lvd(lvd_dir: Path, key: str) -> dict:
             if pm_errs:
                 params['mu_pop_prior_sigma'] = 3.0 * float(max(pm_errs))
 
+        # --perspective inputs: centre and systemic line-of-sight velocity (error = mean of the LVD em / ep)
+        for _c, _k in (('ra', 'ra0'), ('dec', 'dec0')):
+            _x = float(row.get(_c, np.nan))
+            if np.isfinite(_x):
+                params[_k] = _x
+        _vl = float(row.get('vlos_systemic', np.nan))
+        if np.isfinite(_vl):
+            params['vlos'] = _vl
+            _ve = [float(row.get(c, np.nan)) for c in ('vlos_systemic_em', 'vlos_systemic_ep')]
+            _ve = [v for v in _ve if np.isfinite(v) and v >= 0]
+            if _ve:
+                params['sigma_vlos'] = float(np.mean(_ve))
         return params
 
     raise ValueError(f"LVD key {key!r} not found in {lvd_dir} "
@@ -4325,6 +4531,20 @@ def main(argv=None):
                              'paths are given they are concatenated and deduped by source_id.  '
                              'Overrides the default glob in {field}/Gaia/.')
 
+    parser.add_argument('--perspective', action='store_true',
+                        help='Member PM prior mean = exact rigid-body perspective field A_i mu_pop + mu_r b_i (mu_pop = '
+                             'the PM at the system centre; mu_r = v_los / 4.74 d, its uncertainty propagated into '
+                             'sigma_mu_pop).  Centre, v_los and distance from --lvd_key unless given below; a missing '
+                             'value is a hard error.  Default off (constant member mean).')
+    parser.add_argument('--perspective_vlos', type=float, nargs=2, default=None, metavar=('VLOS', 'SIGMA'),
+                        help='--perspective: systemic line-of-sight velocity and its uncertainty [km/s] (overrides the '
+                             'LVD; for systems without an LVD v_los give a literature value, or 0 and a broad sigma to '
+                             'marginalise over an unknown v_los)')
+    parser.add_argument('--perspective_centre', type=float, nargs=2, default=None, metavar=('RA', 'DEC'),
+                        help='--perspective: system centre [deg] (overrides the LVD position)')
+    parser.add_argument('--perspective_distance', type=float, nargs=2, default=None, metavar=('D_KPC', 'SIGMA_KPC'),
+                        help='--perspective: distance and its uncertainty [kpc] (overrides the LVD distance)')
+
     args = parser.parse_args(argv)
     global _GAIA_ERROR_SCALE
     _GAIA_ERROR_SCALE = float(getattr(args, 'gaia_error_scale', 1.0) or 1.0)
@@ -4352,6 +4572,7 @@ def main(argv=None):
     _mu_pop_init      = (tuple(args.mu_pop_init) if args.mu_pop_init is not None
                          else None)
     _mu_init_src      = 'user' if args.mu_pop_init is not None else None
+    _lvd = {}
 
     if args.lvd_key is not None:
         import os
@@ -4399,6 +4620,19 @@ def main(argv=None):
         _sigma_plx_tot = 0.0001425
     if _mu_pop_prior_sigma is None:
         _mu_pop_prior_sigma = 0.5
+
+    # --perspective inputs: CLI overrides, else the LVD row (a missing value is a hard error inside run_pop_fit)
+    _perspective = None
+    if args.perspective:
+        _lk = f'LVD:{args.lvd_key}' if args.lvd_key else 'none'
+        _c = args.perspective_centre or (_lvd.get('ra0'), _lvd.get('dec0'))
+        _v = args.perspective_vlos or (_lvd.get('vlos'), _lvd.get('sigma_vlos'))
+        _dd = args.perspective_distance or (_lvd.get('d_kpc'), _lvd.get('sigma_d_kpc'))
+        _perspective = {
+            'ra0': _c[0], 'dec0': _c[1], 'vlos': _v[0], 'sigma_vlos': _v[1], 'd_kpc': _dd[0], 'sigma_d_kpc': _dd[1],
+            'source': (f"centre {'CLI' if args.perspective_centre else _lk}; "
+                       f"v_los {'CLI' if args.perspective_vlos else _lk}; "
+                       f"distance {'CLI' if args.perspective_distance else _lk}")}
 
     # Resolve lib_dir: CLI arg > config.toml
     _lib_dir_arg = args.lib_dir
@@ -4485,6 +4719,7 @@ def main(argv=None):
         restrict_images=args.restrict_images,
         gaia_model=args.gaia_model,
         gaia_csv_override=args.gaia_csv_override,
+        perspective=_perspective,
     )
 
     # Save the command only on successful completion so interrupted runs

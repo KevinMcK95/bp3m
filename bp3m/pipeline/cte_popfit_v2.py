@@ -684,7 +684,12 @@ class _NewtonCTE:
                 if use.any() and np.any(drj):
                     np.add.at(dh, d['sidx'][use], np.einsum('nik,k->ni', K[use], drj))
         if self.sigma_pm is not None and len(self.members):
-            dh[self.members, 2] += self.sigma_pm ** -2 * dmu[0]; dh[self.members, 3] += self.sigma_pm ** -2 * dmu[1]
+            from . import run_pop_fit as _rpf
+            if _rpf._PERSP is None:
+                dh[self.members, 2] += self.sigma_pm ** -2 * dmu[0]; dh[self.members, 3] += self.sigma_pm ** -2 * dmu[1]
+            else:            # --perspective: member prior mean A_i mu + mu_r b_i -> d h_i = sigma^-2 A_i d mu
+                dh[self.members, 2:4] += self.sigma_pm ** -2 * np.einsum('nij,j->ni', _rpf._PERSP['A'][self.members],
+                                                                         np.asarray(dmu, float))
         if dz is not None:
             dh += np.einsum('nik,k->ni', s.gaia_Kz, dz)
         return a_in + np.einsum('nij,nj->ni', C_vT, dh)
