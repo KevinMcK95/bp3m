@@ -5,7 +5,7 @@ channels:
 dependencies:
   - python>=3.10
   - numpy
-  - scipy
+  - scipy>=1.15                 # scipy.special.sph_harm_y (bp3m/gaia_sys/qso_sys.py)
   - astropy
   - astroquery
   - matplotlib
@@ -16,4 +16,5 @@ dependencies:
   - jaxlib
   - pip
   - pip:
+    - gaiadr3-zeropoint>=0.1.0   # Lindegren+21 parallax zero point (bp3m/gaia_zp.py)
     - bp3m

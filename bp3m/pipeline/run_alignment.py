@@ -621,7 +621,8 @@ def run_alignment(  # noqa: C901
                 if isinstance(qso_anchors_csv, list)
                 else [Path(qso_anchors_csv)]
             )
-            _anchor_paths = [p for p in _anchor_paths if p.exists()]
+            from bp3m.gaia_model import check_anchor_files as _gm_check_anchors
+            _gm_check_anchors(_anchor_paths)      # explicit files must exist (and be the model copy's own): no silent drop
         else:
             from .qso_vetting import find_qso_anchors
             _p = find_qso_anchors(Path(output_dir) / field_name / 'Gaia', field_name)
@@ -635,6 +636,8 @@ def run_alignment(  # noqa: C901
                     else _qdf_parts[0])
             _n_gaia_candidates = len(_qdf)
             _qdf_ok  = _qdf[_qdf['is_qso_anchor'].fillna(False)]
+            from bp3m.gaia_model import apply_anchor_domain as _gm_anchor_domain
+            _qdf_ok  = _gm_anchor_domain(_qdf_ok, 'alignment')
             _n_anchors = len(_qdf_ok)
 
             # Breakdown: quaia / milliquas / crf
@@ -683,6 +686,8 @@ def run_alignment(  # noqa: C901
                 _n_injected += 1
                 _injected_qso_ids.append(int(_qrow['source_id']))
 
+            from bp3m.gaia_model import write_anchors_used as _gm_anchors_used
+            _gm_anchors_used(output_bp3m, _injected_qso_ids, 'alignment', _anchor_paths)
             if _n_injected > 0:
                 print(f"    Injected into alignment:       {_n_injected}  "
                       f"(σ_κ = 0.35 µas/yr, σ_plx = 1 µas)")
@@ -741,6 +746,8 @@ def run_alignment(  # noqa: C901
         run_config={
             **(extra_run_config or {}),
             'use_indv_outputs': use_indv_outputs,
+            'gaia_model': getattr(getattr(solver, 'gaia_model', None), 'spec', None),
+            **{k: v for k, v in __import__('bp3m.gaia_model', fromlist=['provenance']).provenance().items() if k != 'gaia_model'},
             'pos_corr_table': (str(pos_corr_table) if pos_corr_table else None),
             'pos_corr_model': (str(pos_corr_model) if pos_corr_model else None),
             'epoch_dist_prior': (str(epoch_dist_prior)
@@ -1003,6 +1010,13 @@ def _apply_indv_init(solver, image_names, data_root, field_name):
             _ver = None
         if _ver != XMATCH_ALGO_VERSION:
             _fb(f'match algo v{_ver} != v{XMATCH_ALGO_VERSION}', len(subs)); continue
+        # Gaia error model (2026-10-28): never warm-start from an indv fit made with another Gaia model
+        # (indv run_configs from before the key existed were default-model fits)
+        from bp3m.gaia_model import GaiaModel as _GM, parse_recorded as _gm_rec
+        _gm_indv = _gm_rec(_cfg.get('gaia_model')).spec
+        _gm_now = getattr(getattr(solver, 'gaia_model', None), 'spec', _GM().spec)
+        if _gm_indv != _gm_now:
+            _fb(f'Gaia model {_gm_indv} != {_gm_now}', len(subs)); continue
 
         it = _pd.read_csv(d_indv / 'image_transformations.csv').set_index('image_name')
         try:
@@ -1254,6 +1268,24 @@ def _save_results(output_dir, solver, images, gaia_catalog, image_names,
     np.save(output_dir / "v_cov_marginalised.npy", v_cov)
     np.save(output_dir / "C_vT.npy", C_vT)
     _n_r_only = solver.N_R * solver.n_images
+    # Gaia field modes (plan P4): the z block sits after the image (+ epoch-D) blocks; save its posterior separately and
+    # keep C_r.npy / the epoch-D files in their legacy layout (marginalised over z)
+    _n_gz = getattr(solver, 'n_gz', 0)
+    if _n_gz and C_r is not None and C_r.shape[0] == _n_r_only + getattr(solver, 'n_ed', 0) + _n_gz:
+        _zo = C_r.shape[0] - _n_gz
+        _zc = C_r[_zo:, _zo:]; _zm = np.asarray(r_hat)[_zo:_zo + _n_gz]
+        np.save(output_dir / "C_gaia_modes.npy", _zc)
+        np.save(output_dir / "C_r_gaia_modes_cross.npy", C_r[:_zo, _zo:])
+        import json as _json_gz
+        _fm = solver.gaia_modes
+        (output_dir / "gaia_field_modes.json").write_text(_json_gz.dumps({
+            'K': int(_n_gz), 'z_mean': _zm.tolist(), 'z_sd': np.sqrt(np.clip(np.diag(_zc), 0, None)).tolist(),
+            'modes_file': _fm.path, 'modes_md5': _fm.md5, 'modes_meta': _fm.meta,
+            'n_sources_coupled': int(len(solver.gaia_gz_rows)),
+            'note': 'z ~ N(0, I) prior per coefficient; posterior from this alignment (never chained into a later stage)'},
+            indent=1))
+        print(f"  Gaia field modes: z = {np.round(_zm, 3).tolist()}  sd = {np.round(np.sqrt(np.diag(_zc)), 3).tolist()}")
+        C_r = C_r[:_zo, :_zo]
     if getattr(solver, 'n_ed', 0):
         # C_r.npy keeps its legacy shape/meaning: the per-image r-block
         # MARGINAL covariance (marginalised over the epoch-D coefficients).

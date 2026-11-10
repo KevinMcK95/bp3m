@@ -68,15 +68,20 @@ def _readout(x, y, chip):
 
 
 class _CTEPar:
-    def __init__(self, alpha, gamma, time_order, t_install, dm_ref=4.0, sky_ref=10.0):
-        self.alphas = list(alpha) if np.ndim(alpha) else [alpha]; self.gamma, self.dm_ref, self.sky_ref = gamma, dm_ref, sky_ref
-        self.time_order, self.t_install = time_order, t_install; self.nt = 1 if time_order < 0 else time_order + 1; self.n = 2 * self.nt * len(self.alphas)
+    def __init__(self, alpha, gamma, time_order, t_install, dm_ref=4.0, sky_ref=10.0, serial=True):
+        # gamma may be a list (one coefficient set per sky exponent; GDC v7c, 2026-10-19); serial=False: parallel term only.
+        # Scalar gamma + serial=True reproduces the original column layout exactly (ml/basis_fit.CTEPar mirrors this).
+        self.alphas = list(alpha) if np.ndim(alpha) else [alpha]; self.gammas = list(gamma) if np.ndim(gamma) else [gamma]
+        self.gamma, self.dm_ref, self.sky_ref, self.serial = gamma, dm_ref, sky_ref, bool(serial)
+        self.time_order, self.t_install = time_order, t_install; self.nt = 1 if time_order < 0 else time_order + 1
+        self.n = (2 if self.serial else 1) * self.nt * len(self.alphas) * len(self.gammas)
     def rows(self, c):
         x, y, chip, t, dm = c['x'], c['y'], c['chip'], c['t'], c['dm']; n = len(x)
         sky = np.full(n, self.sky_ref) if c.get('lsky') is None else 10 ** np.nan_to_num(c['lsky'], nan=1.0)
-        sk = (np.clip(sky, 0.1, None) / self.sky_ref) ** (-self.gamma); dmc = np.clip(dm, -3, 8) - self.dm_ref
+        skr = np.clip(sky, 0.1, None) / self.sky_ref; dmc = np.clip(dm, -3, 8) - self.dm_ref
         tf = [np.clip((t * 10.0 + 2016.0 - self.t_install) / 10.0, 0, None)] if self.time_order < 0 else [t ** i for i in range(self.nt)]
-        return sp.csr_matrix(np.column_stack([sg * d * 10 ** (0.4 * al * dmc) * sk * f for d, sg in _readout(x, y, chip) for al in self.alphas for f in tf]))
+        dirs = _readout(x, y, chip) if self.serial else _readout(x, y, chip)[:1]
+        return sp.csr_matrix(np.column_stack([sg * d * 10 ** (0.4 * al * dmc) * skr ** (-gm) * f for d, sg in dirs for al in self.alphas for gm in self.gammas for f in tf]))
 
 
 class _Phase:
@@ -115,7 +120,7 @@ class _Model:
             for c in (1, 4): self.blocks.append((name, c, off, s)); off += s.n
         self.timelin = _TimeLin(spec['spans'], spec['knot_yr'], spec.get('fit_ranges')); self.tl_off = off; off += self.timelin.n
         self.extras = []
-        if spec.get('cte'): a_, g_, to_ = (list(spec['cte']) + [2])[:3]; self.extras.append(_CTEPar(a_, g_, to_, INSTALL.get(spec.get('key'))))
+        if spec.get('cte'): a_, g_, to_ = (list(spec['cte']) + [2])[:3]; self.extras.append(_CTEPar(a_, g_, to_, INSTALL.get(spec.get('key')), serial=spec.get('cte_serial', True)))
         if spec.get('phase_K'): self.extras.append(_Phase(spec['phase_K']))
         if spec.get('orbit_features'): self.extras.append(_OrbitLin(spec.get('orbit_feature_list', ORBIT_FEATURES)))
         if spec.get('era_delta'): self.extras.append(_EraDelta(spec['era_delta']['bounds'], spec['era_delta'].get('h', 512.0)))
@@ -249,7 +254,15 @@ class PosCorrBasis:
     def __init__(self, spec: str):
         """spec = 'DIR' (all basis_*.json in DIR), 'DIR:TAG', or 'DIR:TAG:noorbit' (orbit-conditioned terms left out;
         for tests of the rest of the correction while the orbit block is being validated)."""
+        spec, _, mlp_dir = str(spec).split('#')[0].partition('+mlp:')   # 10-21 (GDC v8): 'DIR:TAG+mlp:RUN_DIR' adds the MLP residual g of ml/v8; a '#gauge=...' suffix is the gauge wrapper's
         parts = str(spec).split(':'); d = parts[0]; tag = parts[1] if len(parts) > 1 else ''; self.use_orbit = not (len(parts) > 2 and parts[2] == 'noorbit')
+        self.mlp = {}
+        if mlp_dir:
+            for jf in sorted(glob.glob(os.path.join(mlp_dir, 'mlp_*.json'))):
+                if '_epoch' in os.path.basename(jf): continue
+                jm = json.load(open(jf)); zm = np.load(jf[:-5] + '.npz'); nl = len([k for k in zm.files if k.startswith('W')])
+                self.mlp[jm['det']] = (jm, [(zm[f'W{i}'], zm[f'b{i}']) for i in range(nl)])
+            if not self.mlp: raise FileNotFoundError(f'pos_corr_basis: no mlp_*.json in {mlp_dir}')
         files = sorted(glob.glob(os.path.join(d, f'basis_*_{tag or "*"}.json')))
         if not files: raise FileNotFoundError(f'pos_corr_basis: no basis_*.json in {spec}')
         self.models = {}
@@ -262,7 +275,7 @@ class PosCorrBasis:
 
     @property
     def summary(self):
-        return f'{len(self.models)} basis models from {self.dir}' + ('' if self.use_orbit else ' (orbit terms OFF)') + ': ' + ', '.join(f'{k[0]}/{k[1]}' for k in sorted(self.models))
+        return f'{len(self.models)} basis models from {self.dir}' + ('' if self.use_orbit else ' (orbit terms OFF)') + (f' + MLP residual for {sorted(self.mlp)}' if self.mlp else '') + ': ' + ', '.join(f'{k[0]}/{k[1]}' for k in sorted(self.models))
 
     @staticmethod
     def read_header(flc_path) -> dict:
@@ -317,11 +330,33 @@ class PosCorrBasis:
             feats = spec.get('orbit_feature_list') or ORBIT_FEATURES; zrow = np.array([zrow[ORBIT_FEATURES.index(f)] for f in feats])
             z = np.tile(zrow, (n, 1))
         A = model.design(x, y_chip, chip, t, dm, lsky=lsky, phx=phx, phy=phy, z=z)
-        return A @ bx, A @ by
+        fx, fy = A @ bx, A @ by
+        mm = self.mlp.get(key)
+        if mm is not None and filt in mm[0]['filters']:
+            g = _mlp_residual(mm, filt, x, y_chip, chip, year, dm, lsky if lsky is not None else np.ones(n), z if z is not None else np.zeros((n, len(ORBIT_FEATURES))))
+            fx = fx + g[:, 0]; fy = fy + g[:, 1]
+        return fx, fy
 
     def area_mag(self, tbl, hdr, orbit=None, h=4.0):
         """magnitude term of this correction's pixel-area change (add to calibrated mags); see area_mag()."""
         return area_mag(lambda t: self.bias(t, hdr, orbit=orbit), tbl, h=h)
+
+
+def _mlp_residual(mm, filt, x, y_chip, chip, year, dm, lsky, oz):
+    """GDC v8 residual g (px, raw frame) of the ml/v8 MLP on top of a basis: features exactly as ml/v8/mlp_data.features
+    (x/4096, y_chip/2048, c4, (yr-2016)/10, dm/8, lsky, sin/cos 2pi phase x/y, 9 scaled orbit features) + filter one-hot;
+    g = MLP(z) - MLP(z_anchor) with the anchor at x 2048, y_chip 1024, chip 1, dm 0, phase 0 (t, sky, orbit kept)."""
+    jm, params = mm; n = len(x); phx = np.mod(x, 1.0); phy = np.mod(y_chip, 1.0)
+    Z = np.column_stack([x / 4096.0, y_chip / 2048.0, (chip == 4).astype(float), np.full(n, (year - 2016.0) / 10.0), dm / 8.0, lsky,
+                         np.sin(2 * np.pi * phx), np.cos(2 * np.pi * phx), np.sin(2 * np.pi * phy), np.cos(2 * np.pi * phy), oz]).astype(float)
+    oh = np.zeros((n, len(jm['filters']))); oh[:, jm['filters'].index(filt)] = 1.0; Z = np.c_[Z, oh]
+    Za = Z.copy()
+    for c, v in jm['anchor'].items(): Za[:, int(c)] = v
+    def fwd(h):
+        for W, b in params[:-1]:
+            h = h @ W + b; h = 0.5 * h * (1 + np.tanh(np.sqrt(2 / np.pi) * (h + 0.044715 * h ** 3)))     # jax.nn.gelu (approximate)
+        W, b = params[-1]; return h @ W + b
+    return fwd(Z) - fwd(Za)
 
 
 def area_mag(bias_fn, tbl, h=4.0):

@@ -1095,6 +1095,8 @@ def run_pop_fit_rotation(
     mu_pop_init: tuple[float, float] | None = None,
     plx_pop: float | None = None,
     sigma_plx_tot: float | None = None,
+    fit_plx_offset: bool = False,
+    plx_offset_prior_sigma: float = 0.1,
     lvd_key: str | None = None,
     lvd_dir: "Path | str | None" = None,
     no_plots: bool = False,
@@ -1107,6 +1109,7 @@ def run_pop_fit_rotation(
     member_seed_csv: "Path | str | None" = None,
     use_member_seed: bool = False,
     freeze_member_seed: bool = False,
+    keep_untrusted_members: bool = False,
     d_kpc: "float | None" = None,
     rotation_sign: float = 1.0,
 ) -> Path:
@@ -1325,7 +1328,7 @@ def run_pop_fit_rotation(
                              else [Path(p) for p in qso_anchors_csv])
         else:
             _p = find_qso_anchors(_gaia_dir, field_name)
-            _all = sorted(_gaia_dir.glob(f"{field_name}_*_qso_anchors.csv"),
+            _all = sorted(_gaia_dir.glob(f"{field_name}_*_qso_anchors{__import__('bp3m.pipeline.qso_vetting', fromlist=['anchors_tag']).anchors_tag()}.csv"),
                           key=lambda p: p.stat().st_mtime)
             _anchor_paths = _all if _all else ([_p] if _p and _p.exists() else [])
 
@@ -1524,6 +1527,20 @@ def run_pop_fit_rotation(
                   + ', '.join(str(int(g)) for g in _gids))
             member_sidx = np.setdiff1d(np.asarray(member_sidx, int), _qso_bar_sidx)
 
+    # Membership (seeded, frozen or sigma-clipped) never bypasses the bad-data mask: a star
+    # the solver will not trust for alignment (Gaia RUWE > 1.4; NaN RUWE = 2p stays trusted)
+    # is not a member either.  A seed lists LIKELY members; it does not make their astrometry
+    # good (user 2026-10-12: 22 NGC_55 seed members with RUWE > 1.4 moved mu_pop,dec by
+    # ~-30 uas/yr and made it depend on the position floor).
+    _untrusted_sidx = None
+    if not keep_untrusted_members:
+        _untrusted_sidx = np.where(~np.asarray(solver.gaia_trustworthy, bool))[0]
+        _n_bar = len(np.intersect1d(np.asarray(member_sidx, int), _untrusted_sidx))
+        member_sidx = np.setdiff1d(np.asarray(member_sidx, int), _untrusted_sidx)
+        print(f"  member quality mask: {len(_untrusted_sidx)} untrusted stars (RUWE > 1.4 or excess sig > 2) "
+              f"barred from membership; {_n_bar} initial member(s) removed, "
+              f"{len(member_sidx)} remain")
+
     # ── μ_pop prior ────────────────────────────────────────────────────────────
     _extra = sigma_pm ** 2 + pm_sys_floor ** 2
     _mem_pm_ra   = _pmra_v1_only[member_sidx]
@@ -1571,6 +1588,22 @@ def run_pop_fit_rotation(
           f"rms(Δμ_ra*)={np.std(rot_ra):.4f}  "
           f"rms(Δμ_dec)={np.std(rot_dec):.4f} mas/yr")
 
+    # ── Shared parallax zero-point offset (user 2026-10-20; same as run_pop_fit): member prior N(plx_pop + delta, sigma_plx_tot^2),
+    # one delta per field, re-estimated after every solve from the members' free posteriors.
+    _plx = {'eff': float(plx_pop), 'off': 0.0, 'sig': float('nan'), 'n': 0, 'hist': []}
+
+    def _update_plx_offset(a_free, C_free, member_sidx_arg):
+        if not fit_plx_offset or len(member_sidx_arg) == 0:
+            return
+        cf = C_free[member_sidx_arg, 4, 4]; ok = np.isfinite(cf) & (cf > 0)
+        if ok.sum() < 5:
+            return
+        w = 1.0 / (cf[ok] + sigma_plx_tot ** 2); d = a_free[member_sidx_arg, 4][ok] - plx_pop
+        wp = float(plx_offset_prior_sigma) ** -2
+        off = float(np.sum(w * d) / (np.sum(w) + wp)); sig = float(1.0 / np.sqrt(np.sum(w) + wp))
+        _plx.update(eff=plx_pop + off, off=off, sig=sig, n=int(ok.sum())); _plx['hist'].append(off)
+        print(f"    parallax offset: delta={off * 1e3:+.4f} ± {sig * 1e3:.4f} uas (n={int(ok.sum())} members; plx_pop_eff={_plx['eff']:.6f} mas)")
+
     # ── Convenience wrapper ────────────────────────────────────────────────────
     def _solve(member_sidx_arg, mu_pop_arg, r_arg,
                fix_r_arg=False, z_weights_arg=None,
@@ -1579,7 +1612,7 @@ def run_pop_fit_rotation(
         return _joint_solve_pop_rot(
             solver, image_names,
             member_sidx_arg, mu_pop_arg,
-            sigma_pm, plx_pop, sigma_plx_tot,
+            sigma_pm, _plx['eff'], sigma_plx_tot,
             C_pop_prior_inv, mu_pop_prior,
             r_arg, fix_r=fix_r_arg, z_weights=z_weights_arg,
             qso_sidx=_qso_sidx,
@@ -1595,7 +1628,7 @@ def run_pop_fit_rotation(
     def _free_posterior(a_arg, C_vT_arg, msidx_arg, mu_pop_arg):
         return _compute_free_stellar_posterior_rot(
             a_arg, C_vT_arg, msidx_arg,
-            sigma_pm, sigma_plx_tot, mu_pop_arg, plx_pop,
+            sigma_pm, sigma_plx_tot, mu_pop_arg, _plx['eff'],
             solver._C_VG_inv_per_star, rot_ra, rot_dec)
 
     # Freeze semantics, matching run_pop_fit: the phases may REMOVE stars from the
@@ -1618,6 +1651,8 @@ def run_pop_fit_rotation(
             _sidx = np.intersect1d(_sidx, _seed_frozen_sidx)
         if _qso_bar_sidx is not None:
             _sidx = np.setdiff1d(_sidx, _qso_bar_sidx)
+        if _untrusted_sidx is not None:
+            _sidx = np.setdiff1d(_sidx, _untrusted_sidx)
         return _sidx
 
     # ── Phase 1: μ-only solve ─────────────────────────────────────────────────
@@ -1631,6 +1666,7 @@ def run_pop_fit_rotation(
         _mu_pop_used = mu_pop_current.copy()
         mu_pop_current = mu_pop_new
         _a_free, _C_free = _free_posterior(a_arr, C_vT, member_sidx, _mu_pop_used)
+        _update_plx_offset(_a_free, _C_free, member_sidx)
         member_sidx = _select_members(_a_free, mu_pop_current, _C_free)
         print(f"    iter {mu_iter + 1}/{n_iter_mu}: "
               f"μ_pop=({mu_pop_current[0]:+.4f}, {mu_pop_current[1]:+.4f}) mas/yr  "
@@ -1656,6 +1692,7 @@ def run_pop_fit_rotation(
         r_current      = r_new
         mu_pop_current = mu_pop_new
         _a_free, _C_free = _free_posterior(a_arr, C_vT, member_sidx, _mu_pop_used)
+        _update_plx_offset(_a_free, _C_free, member_sidx)
         member_sidx = _select_members(_a_free, mu_pop_current, _C_free)
         print(f"    iter {jt_iter + 1}/{n_iter_joint}: "
               f"μ_pop=({mu_pop_current[0]:+.4f}, {mu_pop_current[1]:+.4f})  "
@@ -1685,6 +1722,7 @@ def run_pop_fit_rotation(
             r_current      = r_new
             mu_pop_current = mu_pop_new
             _a_free, _C_free = _free_posterior(a_arr, C_vT, member_sidx, _mu_pop_used)
+            _update_plx_offset(_a_free, _C_free, member_sidx)
             member_sidx = _select_members(_a_free, mu_pop_current, _C_free)
 
             delta_alpha_max = (max(abs(ai[5] - ai[3]) for ai in alpha_info)
@@ -1743,8 +1781,9 @@ def run_pop_fit_rotation(
         # last step size when n_iter_ft was exhausted.
         _a_free, _C_free = _compute_free_stellar_posterior_rot(
             a_arr, C_vT, _member_sidx_ft,
-            sigma_pm, sigma_plx_tot, _mu_pop_used, plx_pop,
+            sigma_pm, sigma_plx_tot, _mu_pop_used, _plx['eff'],
             solver._C_VG_inv_per_star, _rot_ra_used, _rot_dec_used)
+        _update_plx_offset(_a_free, _C_free, _member_sidx_ft)
         member_sidx = _select_members(_a_free, mu_pop_current, _C_free)
         print(f"  Phase 4 final member re-selection: {len(member_sidx)}")
 
@@ -2053,6 +2092,11 @@ def run_pop_fit_rotation(
         'sigma_pm_masyr':        float(sigma_pm),
         'plx_pop_mas':           float(plx_pop),
         'sigma_plx_tot_mas':     float(sigma_plx_tot),
+        'fit_plx_offset':        bool(fit_plx_offset),
+        'plx_offset_mas':        float(_plx['off']),
+        'sigma_plx_offset_mas':  float(_plx['sig']),
+        'plx_offset_n_members':  int(_plx['n']),
+        'plx_pop_eff_mas':       float(_plx['eff']),
         'mu_pop_prior_ra':       float(mu_pop_prior[0]),
         'mu_pop_prior_dec':      float(mu_pop_prior[1]),
         'mu_pop_prior_sigma':    float(mu_pop_prior_sigma),
@@ -2222,6 +2266,8 @@ def main():
                         help='Residual PM dispersion (mas/yr) after rotation removed. '
                              'Defaults to galaxy-specific value.')
     parser.add_argument('--mu_pop_prior_sigma', type=float, default=0.5)
+    parser.add_argument('--fit_plx_offset', action='store_true', help='Fit ONE shared parallax zero-point offset for the field (user 2026-10-20).')
+    parser.add_argument('--plx_offset_prior_sigma', type=float, default=0.1, help='Gaussian prior width (mas) on the shared parallax offset.')
     parser.add_argument('--n_iter_mu',    type=int, default=20)
     parser.add_argument('--n_iter_joint', type=int, default=20)
     parser.add_argument('--n_iter_alpha', type=int, default=20)
@@ -2264,6 +2310,9 @@ def main():
     parser.add_argument('--freeze_member_seed', action='store_true',
                         help='seed membership is remove-only: disables the free-PM quality cut so '
                              'seed stars are not dropped for a poorly constrained free PM')
+    parser.add_argument('--keep_untrusted_members', action='store_true',
+                        help='TEST: let stars failing the solver trust rule (RUWE > 1.4, excess sig > 2) be '
+                             'members; by default they are barred whatever the seed says')
     parser.add_argument('--bp3m_results_name', type=str, default=None,
                         help="source results directory (default BP3M_results); a suffixed one "
                              "writes a matching BP3M_pop_fit_rotation_results_<suffix>")
@@ -2295,6 +2344,8 @@ def main():
         f_init=args.f_init,
         n_iter_ft=args.n_iter_ft,
         plx_pop=args.plx_pop,
+        fit_plx_offset=bool(getattr(args, 'fit_plx_offset', False)),
+        plx_offset_prior_sigma=float(getattr(args, 'plx_offset_prior_sigma', 0.1)),
         sigma_plx_tot=args.sigma_plx_tot,
         lvd_key=args.lvd_key,
         lvd_dir=args.lvd_dir,
@@ -2308,6 +2359,7 @@ def main():
         member_seed_csv=args.member_seed_csv,
         use_member_seed=args.use_member_seed,
         freeze_member_seed=args.freeze_member_seed,
+        keep_untrusted_members=args.keep_untrusted_members,
         d_kpc=args.d_kpc,
         rotation_sign=args.rotation_sign,
     )

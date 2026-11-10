@@ -204,8 +204,12 @@ class V2AlignmentCallback:
 
                 soft = self._soft_flags.get(img, np.zeros(n, dtype=int))
 
-                # Permanently remove detections that were soft-flagged >= 1 time
-                permanently_bad = hst_mask & (soft > 0)
+                # Permanently remove detections that were soft-flagged >= 1 time, or that
+                # fail the bad-data mask every other admission path applies (saturation,
+                # Phase-6 outlier, q_hst <= 0, initial residual > 100 px; user 2026-10-12)
+                det_ok = (np.asarray(d.get("det_quality_ok", np.ones(n, bool)), bool)
+                          & np.asarray(d.get("use_for_fit_max", np.ones(n, bool)), bool))
+                permanently_bad = hst_mask & ((soft > 0) | ~det_ok)
                 if permanently_bad.any():
                     # Mark them as excluded by setting use_for_fit to False
                     # (they start False anyway; this ensures _update_use_for_fit
@@ -1526,6 +1530,7 @@ def run_alignment_v2(
             "pos_err_floor":     pos_err_floor,
             "pos_corr_table":    (str(pos_corr_table) if pos_corr_table else None),
             "pos_corr_model":    (str(pos_corr_model) if pos_corr_model else None),
+            **__import__("bp3m.gaia_model", fromlist=["provenance"]).provenance(),
             "min_stars_split_ccd": min_stars_split_ccd,
             "hst_align":         bool(hst_align),
             "visit_prealigned":  sorted(_pre_sig),

@@ -248,25 +248,68 @@ def _make_gaia_client(gaia_tap_server: str | None):
 GAIA_MAXREC = 10_000_000
 
 
-def _launch_async(client, query):
-    """launch_job_async with an explicit row limit, and refuse a result that hit it."""
+def _launch_async(client, query, upload_resource=None, upload_table_name=None):
+    """launch_job_async with an explicit row limit, and refuse a result that hit it.  Optional VOTable upload (TAP_UPLOAD)."""
     from astroquery.utils.tap.core import TapPlus
     from astroquery.gaia import GaiaClass
+    up = dict(upload_resource=upload_resource, upload_table_name=upload_table_name) if upload_resource is not None else {}
     if isinstance(client, TapPlus) and not isinstance(client, GaiaClass):
-        job = client.launch_job_async(query, maxrec=GAIA_MAXREC)
+        job = client.launch_job_async(query, maxrec=GAIA_MAXREC, **up)
     else:
-        job = client.launch_job_async(query)
+        # ESA (GaiaClass): since the archive release of 2026-10-14 (GACS 3.15) an async job WITHOUT an explicit MAXREC is cut at
+        # 50,000 rows (capabilities outputLimit default = hard = 50,000; tested 11-04 on a 59,047-row cone: 50,000 without MAXREC,
+        # 59,047 with it).  GaiaClass.launch_job_async has no maxrec argument, so call the TapPlus method on the ESA client.
+        job = TapPlus.launch_job_async(client, query, maxrec=GAIA_MAXREC, **up)
     return job
 
 
-_TAP_LIMITS = (100_000, 2_000, 3_000_000, GAIA_MAXREC)
+_TAP_LIMITS = (100_000, 50_000, 2_000, 3_000_000, GAIA_MAXREC)    # 50,000: ESA default since 2026-10-14
 
 
-def _check_not_truncated(n_rows, what='Gaia query'):
-    # a result exactly at a known server limit is almost certainly truncated
-    if n_rows in _TAP_LIMITS:
-        raise RuntimeError(f'{what} returned exactly {n_rows} rows -- a TAP output limit, not the '
-                           f'true count; refusing a truncated catalogue (split the query further)')
+def _count_query(full_q: str) -> str:
+    """The COUNT(*) form of a 'SELECT <cols> FROM <table> WHERE ...' query (same FROM/WHERE, so the same selection)."""
+    i = full_q.upper().find(' FROM ')
+    if i < 0:
+        raise ValueError(f'cannot build a COUNT(*) query from {full_q[:80]!r}')
+    return 'SELECT COUNT(*) AS n_rows' + full_q[i:]
+
+
+def _true_row_count(full_q: str, gaia_tap_server: str | None) -> int:
+    """COUNT(*) of the selection on the server's synchronous endpoint (one row back, so no output limit applies)."""
+    import pyvo
+    server = gaia_tap_server or DEFAULT_GAIA_TAP_SERVER
+    if str(server).lower() in ('esa', 'https://gea.esac.esa.int/', 'https://gea.esac.esa.int'):
+        url = 'https://gea.esac.esa.int/tap-server/tap'
+    else:
+        url = _GAIA_TAP_URLS.get(server)
+    if not url:
+        raise RuntimeError(f'no synchronous TAP URL for server {server!r}')
+    res = pyvo.dal.TAPService(url).run_sync(_count_query(full_q), maxrec=10, timeout=600)
+    if str(res.query_status).upper() != 'OK':
+        raise RuntimeError(f'COUNT(*) query status {res.query_status!r}')
+    return int(res.to_table()['n_rows'][0])
+
+
+def _check_not_truncated(n_rows, what='Gaia query', full_q=None, gaia_tap_server=None):
+    """Refuse a result that sits exactly at a known server output limit -- unless a COUNT(*) of the same selection confirms that
+    the limit IS the true count (2026-11-07: OC_Berkeley_39's core patch holds exactly 2,000 sources on both Heidelberg and ESA;
+    without the confirmation the guard rejected a complete result three times over).  Returns True when the count confirmed it."""
+    if n_rows not in _TAP_LIMITS:
+        return False
+    if full_q is not None:
+        try:
+            n_true = _true_row_count(full_q, gaia_tap_server)
+        except Exception as exc:      # noqa: BLE001
+            raise RuntimeError(f'{what} returned exactly {n_rows} rows -- a TAP output limit; the confirming COUNT(*) failed '
+                               f'({exc!r}); refusing the result') from exc
+        if n_true == n_rows:
+            print(f'  [Gaia] {what} returned exactly {n_rows} rows (a TAP output limit) and COUNT(*) confirms {n_true} rows: '
+                  f'complete, accepted', flush=True)
+            return True
+        raise RuntimeError(f'{what} returned exactly {n_rows} rows -- a TAP output limit, not the true count '
+                           f'(COUNT(*) = {n_true}); refusing a truncated catalogue (split the query further)')
+    raise RuntimeError(f'{what} returned exactly {n_rows} rows -- a TAP output limit, not the '
+                       f'true count; refusing a truncated catalogue (split the query further)')
 
 
 def _n_csv_rows(path) -> int:
@@ -296,12 +339,32 @@ def _cached_catalogue_suspect(df, meta_path, area=None, min_gmag=None, max_gmag=
     return None
 
 
-def _submit_gaia_async(full_q: str, gaia_tap_server: str | None = None) -> pd.DataFrame:
-    """Submit one Gaia TAP async job and return the result as a DataFrame."""
+def _submit_gaia_sync(full_q: str, gaia_tap_server: str | None) -> pd.DataFrame:
+    """BP3M_GAIA_SYNC=1 (2026-11-04): the query on the mirror's SYNCHRONOUS endpoint with an explicit MAXREC.  Heidelberg's async
+    queue stalled on 11-04 (jobs QUEUED for > 4 h, none EXECUTING) while sync answered a dense 0.34 deg M4 cone in 14 s with
+    every row (31,964 = COUNT, status OK).  The result must carry TAP status OK (an OVERFLOW = truncated result is a hard error)
+    and pass _check_not_truncated.  Not for ESA (its sync jobs are capped), not with uploads."""
+    import pyvo
+    url = _GAIA_TAP_URLS.get(gaia_tap_server or DEFAULT_GAIA_TAP_SERVER)
+    if not url:
+        raise RuntimeError(f'BP3M_GAIA_SYNC: no synchronous TAP URL for server {gaia_tap_server!r}')
+    res = pyvo.dal.TAPService(url).run_sync(full_q, maxrec=GAIA_MAXREC, timeout=float(os.environ.get('BP3M_GAIA_SYNC_TIMEOUT', 1800)))
+    if str(res.query_status).upper() != 'OK':
+        raise RuntimeError(f'Gaia sync query status {res.query_status!r} (truncated or failed); refusing the result')
+    df = res.to_table().to_pandas()
+    _check_not_truncated(len(df), full_q=full_q, gaia_tap_server=gaia_tap_server)
+    return df
+
+
+def _submit_gaia_async(full_q: str, gaia_tap_server: str | None = None, upload_resource=None,
+                       upload_table_name=None) -> pd.DataFrame:
+    """Submit one Gaia TAP async job and return the result as a DataFrame (optionally with an uploaded VOTable)."""
+    if os.environ.get('BP3M_GAIA_SYNC') == '1' and upload_resource is None:
+        return _submit_gaia_sync(full_q, gaia_tap_server)
     client = _make_gaia_client(gaia_tap_server)
-    job = _launch_async(client, full_q)
+    job = _launch_async(client, full_q, upload_resource, upload_table_name)
     result = job.get_results().to_pandas()
-    _check_not_truncated(len(result))
+    _check_not_truncated(len(result), full_q=full_q, gaia_tap_server=gaia_tap_server)
     try:
         import io as _io
         _dev_null = _io.StringIO()
@@ -331,7 +394,7 @@ def _query_mag_bin(args):
         cache_path = Path(ind_dir) / f"{cache_key}_G_{min_g:.4f}_{max_g:.4f}.csv"
         if cache_path.exists():
             _cached = pd.read_csv(cache_path)
-            if len(_cached) not in _TAP_LIMITS:
+            if len(_cached) not in _TAP_LIMITS or cache_path.with_suffix('.count_ok').exists():
                 return _cached
             # a bin cached before the MAXREC fix (2026-09-28) can sit exactly at a TAP
             # output limit: truncated, not complete -- re-query it
@@ -370,6 +433,9 @@ def _query_mag_bin(args):
             result = _payload
             if cache_path is not None:
                 result.to_csv(cache_path, index=False)
+                if len(result) in _TAP_LIMITS:
+                    # the submit path accepted it only after COUNT(*) confirmed the row count: mark the cached bin as complete
+                    cache_path.with_suffix('.count_ok').write_text(f'{len(result)}\n')
             print(f"  Bin {n}/{n_total}: {len(result)} stars  "
                   f"({label} G {min_g:.2f}–{max_g:.2f})")
             return result
@@ -738,28 +804,17 @@ def download_gaia_qso_candidates(
 
     print(f"\n[Gaia] Downloading qso_candidates for {field_name}...")
     try:
-        client = _make_gaia_client(gaia_tap_server)
-        job = _launch_async(client, query)
-        result = job.get_results().to_pandas()
-        _check_not_truncated(len(result), 'Gaia candidate-table query')
-        try:
-            import io as _io
-            _dev_null = _io.StringIO()
-            _orig_stdout, _orig_stderr = sys.stdout, sys.stderr
-            sys.stdout = sys.stderr = _dev_null
-            try:
-                client.remove_jobs([job.jobid])
-            finally:
-                sys.stdout, sys.stderr = _orig_stdout, _orig_stderr
-        except Exception:
-            pass
+        # 2026-11-04: through _submit_gaia_async, so BP3M_GAIA_SYNC also covers the candidate tables (they went straight to the
+        # stalled async queue); the same truncation checks apply on both paths.
+        result = _submit_gaia_async(query, gaia_tap_server)   # includes the row-limit guard (COUNT(*)-confirmed)
         result = _add_secular_aberration(result)
         result.to_csv(out_path, index=False)
         print(f"  qso_candidates: {len(result)} sources → {out_path}")
         return result
     except Exception as e:
-        print(f"  WARNING: qso_candidates download failed — {e}")
-        return None
+        # 2026-11-04: a hard error (no fallback data): this was a warning + None, so a field could end up without its
+        # qso_candidates table and only fail later, or silently lose its qso anchors / exclusions.
+        raise RuntimeError(f"qso_candidates download failed for {field_name}: {e}") from e
 
 
 def _add_secular_aberration(df: pd.DataFrame) -> pd.DataFrame:
@@ -834,28 +889,17 @@ def download_gaia_galaxy_candidates(
 
     print(f"\n[Gaia] Downloading galaxy_candidates for {field_name}...")
     try:
-        client = _make_gaia_client(gaia_tap_server)
-        job = _launch_async(client, query)
-        result = job.get_results().to_pandas()
-        _check_not_truncated(len(result), 'Gaia candidate-table query')
-        try:
-            import io as _io
-            _dev_null = _io.StringIO()
-            _orig_stdout, _orig_stderr = sys.stdout, sys.stderr
-            sys.stdout = sys.stderr = _dev_null
-            try:
-                client.remove_jobs([job.jobid])
-            finally:
-                sys.stdout, sys.stderr = _orig_stdout, _orig_stderr
-        except Exception:
-            pass
+        # 2026-11-04: through _submit_gaia_async, so BP3M_GAIA_SYNC also covers the candidate tables (they went straight to the
+        # stalled async queue); the same truncation checks apply on both paths.
+        result = _submit_gaia_async(query, gaia_tap_server)   # includes the row-limit guard (COUNT(*)-confirmed)
         result = _add_secular_aberration(result)
         result.to_csv(out_path, index=False)
         print(f"  galaxy_candidates: {len(result)} sources → {out_path}")
         return result
     except Exception as e:
-        print(f"  WARNING: galaxy_candidates download failed — {e}")
-        return None
+        # 2026-11-04: a hard error (no fallback data): this was a warning + None, so a field could end up without its
+        # galaxy_candidates table and only fail later, or silently lose its galaxy anchors / exclusions.
+        raise RuntimeError(f"galaxy_candidates download failed for {field_name}: {e}") from e
 
 
 def find_qso_catalogs(lib_dir: Path | None) -> dict[str, Path | None]:

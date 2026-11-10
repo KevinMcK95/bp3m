@@ -3054,30 +3054,101 @@ def _recover_gaia_matches(
 
 # ── Phase 4: proper astrometry with full C_r treatment ───────────────────────
 
+def _rss_gb() -> float:
+    """resident set size of this process in GB (Linux /proc)."""
+    try:
+        with open('/proc/self/status') as fh:
+            for line in fh:
+                if line.startswith('VmRSS:'):
+                    return int(line.split()[1]) / 1048576.0
+    except Exception:
+        pass
+    return float('nan')
+
+
+def _mem(label: str) -> None:
+    print(f"  [mem] {label}: RSS {_rss_gb():.1f} GB", flush=True)
+
+
+class _DetLookup:
+    """(sub_name, catalog_index) -> detection fields, from column arrays (10-21).  Replaces the dict of one full row dict per
+    detection (NGC 300: 13.4M rows x ~27 fields = ~25 GB) with per-image index arrays (~100 MB).  lookup[(s, c)] returns a
+    small dict of the fields the per-source fit reads; (s, c) in lookup; lookup.row(s, c) -> positional row in det_df or -1."""
+    FIELDS = ('x_gdc', 'y_gdc', 'epoch_mjd', 'cov_xx_raw', 'cov_yy_raw', 'cov_xy_raw', 'alpha')
+
+    def __init__(self, det_df: pd.DataFrame):
+        self.cols = {k: det_df[k].to_numpy(dtype=np.float64) for k in self.FIELDS if k in det_df.columns}
+        codes, uniq = pd.factorize(det_df['sub_name'].to_numpy())
+        ci = det_df['catalog_index'].to_numpy(dtype=np.int64); order = np.argsort(codes, kind='stable')
+        bounds = np.searchsorted(codes[order], np.arange(len(uniq) + 1))
+        self.pos: dict[str, np.ndarray] = {}
+        for j, name in enumerate(uniq):
+            rows = order[bounds[j]:bounds[j + 1]]
+            if len(rows) == 0:
+                continue
+            c = ci[rows]; arr = np.full(int(c.max()) + 1, -1, dtype=np.int64); arr[c] = rows      # last row wins, as the dict did
+            self.pos[str(name)] = arr
+        self.n = int(len(ci))
+
+    def row(self, sname, cidx) -> int:
+        a = self.pos.get(sname)
+        if a is None:
+            return -1
+        c = int(cidx)
+        if c < 0 or c >= len(a):
+            return -1
+        return int(a[c])
+
+    def __contains__(self, key) -> bool:
+        return self.row(key[0], key[1]) >= 0
+
+    def __getitem__(self, key) -> dict:
+        i = self.row(key[0], key[1])
+        if i < 0:
+            raise KeyError(key)
+        return {k: v[i] for k, v in self.cols.items()}
+
+    def __len__(self) -> int:
+        return self.n
+
+
 def _parse_hst_indices_columns(combined_df: pd.DataFrame) -> dict[int, list[tuple[str, int]]]:
     """
     Parse all hst_indices_* columns in combined_df into a dict:
         row_index → [(sub_name, catalog_index), ...]
     """
     hst_idx_cols = [c for c in combined_df.columns if c.startswith('hst_indices_')]
-    result: dict[int, list[tuple[str, int]]] = {}
-    for row_i, row in combined_df.iterrows():
-        pairs: list[tuple[str, int]] = []
-        for col in hst_idx_cols:
-            val = row.get(col, '')
+    result: dict[int, list[tuple[str, int]]] = {row_i: [] for row_i in combined_df.index}
+    # Column-wise (10-20): iterrows() materialises the whole frame as one object array (610k x 53 for NGC 300) and is slow.
+    # Sub-image names are interned through one dict (10-21): 13.4M tokens would otherwise be 13.4M distinct str objects (~1 GB).
+    _names: dict[str, str] = {}
+    for col in hst_idx_cols:
+        for row_i, val in zip(combined_df.index, combined_df[col].to_numpy(dtype=object)):
             if not val or (isinstance(val, float) and np.isnan(val)):
                 continue
+            pairs = result[row_i]
             for token in str(val).split(','):
                 token = token.strip()
                 if ':' not in token:
                     continue
                 sname, cidx_str = token.rsplit(':', 1)
                 try:
-                    pairs.append((sname.strip(), int(cidx_str.strip())))
+                    sname = sname.strip(); pairs.append((_names.setdefault(sname, sname), int(cidx_str.strip())))
                 except ValueError:
                     continue
-        result[row_i] = pairs
     return result
+
+
+def load_K_pm_xmatch(path):
+    """Load the sparse K_pm store written next to master_combined_v2.csv (K_pm_xmatch.npz) and return
+    (n_rows, n_r_total, row_fn) where row_fn(i) -> dense (2, n_r_total) float64 PM sensitivity of row i."""
+    z = np.load(path); ptr, cs, blk = z['row_ptr'], z['col_start'], z['blocks']; n_tot = int(z['n_r_total']); n_r = int(z['n_r'])
+    def row_fn(i: int) -> np.ndarray:
+        out = np.zeros((2, n_tot))
+        for k in range(int(ptr[i]), int(ptr[i + 1])):
+            c = int(cs[k]); out[:, c:c + n_r] += blk[k]
+        return out
+    return len(ptr) - 1, n_tot, row_fn
 
 
 def _build_gaia_cov5(row: pd.Series) -> tuple:
@@ -3145,18 +3216,10 @@ def _build_gaia_cov5(row: pd.Series) -> tuple:
 
     C = np.outer(sigmas, sigmas) * corr
 
-    # Apply BP3M inflation (same as solver.py / gaia_cross_match):
-    # mult_* are SIGMA multipliers, so the covariance gets their square.
-    if is_6p:
-        C *= GAIA_SYS_DICT['mult_6p'] ** 2
-    elif is_5p:
-        C *= GAIA_SYS_DICT['mult_5p'] ** 2
-    # 2p: multiply by 1.0 (no change)
-
-    # Add systematic floors (in variance) for PM and parallax
-    C[2, 2] += GAIA_SYS_DICT['pm_sys_err'] ** 2
-    C[3, 3] += GAIA_SYS_DICT['pm_sys_err'] ** 2
-    C[4, 4] += GAIA_SYS_DICT['parallax_sys_err'] ** 2
+    # Gaia error model (multipliers + floor) from the shared implementation (bp3m.gaia_model), as the solver.
+    from ..gaia_model import inflate
+    _g = float(row.get('gmag', np.nan)) if 'gmag' in row else np.nan
+    inflate(C[None], [is_6p], [is_5p], gmag=[_g])
 
     return C, is_full_astrometry
 
@@ -3230,8 +3293,8 @@ def _measure_astrometry_proper(
 
     Returns
     -------
-    (astrom_df, K_pm) : astrom_df is indexed like combined_df; K_pm is the
-    (N, 2, n_r_total) float32 PM-sensitivity array aligned with astrom_df rows.
+    (astrom_df, K_pm) : astrom_df is indexed like combined_df; K_pm is a list aligned with astrom_df rows of sparse
+    PM-sensitivity pieces (col_start (n_det,) int32, blocks (n_det, 2, n_r) float32) or None (see load_K_pm_xmatch).
     """
     _t0_phase = time.perf_counter()
     print(f"  [phase4] setup: {len(combined_df)} sources, "
@@ -3243,11 +3306,9 @@ def _measure_astrometry_proper(
         print(f"  [phase4] det_lookup:       reused ({len(det_lookup)} entries)")
     else:
         _t = time.perf_counter()
-        det_lookup = {}
-        for row in det_df.to_dict('records'):
-            det_lookup[(str(row['sub_name']), int(row['catalog_index']))] = row
+        det_lookup = _DetLookup(det_df)
         print(f"  [phase4] det_lookup:       {time.perf_counter()-_t:.2f}s  "
-              f"({len(det_lookup)} entries)")
+              f"({len(det_lookup)} entries, index arrays)")
 
     img_idx_lookup: dict[str, int] = {name: i for i, name in enumerate(image_names)}
 
@@ -3679,15 +3740,18 @@ def _measure_astrometry_proper(
                 CinvH_n = np.einsum('nij,njk->nik', C_hst_inv_n, H_n)   # (N, 2, 5)
                 AtCiA_cond = np.einsum('ndi,ndk->ik', H_n, CinvH_n) + C_prior_inv  # (5,5)
                 C_vT = np.linalg.inv(AtCiA_cond)                         # (5, 5) mas²
-                _n_r_tot = len(r_hat_arr)
-                HtCinvX = np.zeros((5, _n_r_tot))
+                # Sparse (10-20): K_pm is non-zero only in the n_r columns of the images this source is detected in, so it
+                # is kept as (col_start (N,), blocks (N, 2, n_r)); the dense (2, n_r_total) form needed 74 GB for NGC 300
+                # (1.95M sources x 2376 columns).  Dense rows are rebuilt on demand by load_K_pm_xmatch().
+                _C24 = C_vT[2:4, :]
+                _cs_list = np.asarray([int(cs_arr[_a]) for _a in range(N)], dtype=np.int32)
+                _blk = np.empty((N, 2, n_r), dtype=np.float32)
                 for _a in range(N):
-                    _cs = int(cs_arr[_a])
-                    HtCinvX[:, _cs:_cs + n_r] += CinvH_n[_a].T @ X_arr[_a]
-                K_pm = C_vT[2:4, :] @ HtCinvX                            # (2, n_r_total)
+                    _blk[_a] = _C24 @ (CinvH_n[_a].T @ X_arr[_a])
+                K_pm = (_cs_list, _blk)
             except Exception:
                 C_vT = np.full((5, 5), np.nan)
-                K_pm = np.zeros((2, len(r_hat_arr)))
+                K_pm = (np.zeros(0, dtype=np.int32), np.zeros((0, 2, n_r), dtype=np.float32))
 
             return {
                 'u': u, 'C_u': C_u, 'N': N,
@@ -3850,7 +3914,23 @@ def _measure_astrometry_proper(
 
     # Collect results keyed by row_i so that sorting for load balance
     # does not scramble the output order (results must align with combined_df.index).
-    row_results: dict[int, dict] = {}
+    # Column store (10-21): results go straight into per-key arrays at the row's position in combined_df.index.  A list of
+    # 1.95M ~100-key dicts (NGC 300) costs ~15 GB and pd.DataFrame(list_of_dicts) doubles it; arrays cost ~1.5 GB.
+    _N_out = len(combined_df); _pos_of = {ri: p for p, ri in enumerate(combined_df.index)}
+    _cols: dict = {}; _K_list: list = [None] * _N_out
+    def _store(ri, res):
+        p = _pos_of[ri]; _K_list[p] = res.pop('_K_pm_ref', None)
+        for k, v in res.items():
+            c = _cols.get(k)
+            if c is None:
+                if isinstance(v, str): c = np.full(_N_out, '', dtype=object)
+                elif isinstance(v, (bool, np.bool_)): c = np.zeros(_N_out, dtype=bool)
+                elif isinstance(v, (int, np.integer)): c = np.zeros(_N_out, dtype=np.int64)
+                else: c = np.full(_N_out, np.nan, dtype=np.float64)
+                _cols[k] = c
+            if c.dtype.kind in 'ib' and isinstance(v, (float, np.floating)):      # an int column meets a float value: promote
+                c = c.astype(np.float64); _cols[k] = c
+            c[p] = v
 
     if n_workers > 1 and n_total >= 200:
         # Sort by detection count descending (heaviest first), then round-robin
@@ -3868,31 +3948,23 @@ def _measure_astrometry_proper(
         with ThreadPoolExecutor(max_workers=n_workers) as executor:
             for chunk_results in executor.map(_process_chunk, chunks):
                 for ri, res in chunk_results:
-                    row_results[ri] = res
+                    _store(ri, res)
     else:
         for row_i in all_indices:
-            row_results[row_i] = _fit_one_source(row_i)
+            _store(row_i, _fit_one_source(row_i))
             _report_progress(1)
 
-    # Reconstruct in combined_df.index order
-    out_rows = [row_results[ri] for ri in combined_df.index]
 
     elapsed_total = time.perf_counter() - _t_dispatch
     rate_total    = n_total / elapsed_total if elapsed_total > 0 else 0.0
+    _mem('phase 6 fits done (column store filled)')
     print(f"  [phase4] fit done: {elapsed_total:.1f}s total  "
           f"({rate_total:.0f} src/s avg)")
     print(f"  [phase4] total phase time: "
           f"{time.perf_counter() - _t0_phase:.1f}s")
 
-    # Extract K_pm arrays before DataFrame construction — they can't be stored
-    # as regular DataFrame columns because they are (2, n_r_total) per star.
-    _n_r_tot = len(r_hat_arr)
-    K_pm_out = np.zeros((len(out_rows), 2, _n_r_tot), dtype=np.float32)
-    for _i, _row in enumerate(out_rows):
-        _kpm = _row.pop('_K_pm_ref', None)
-        if _kpm is not None:
-            K_pm_out[_i] = _kpm.astype(np.float32)
-    return pd.DataFrame(out_rows, index=combined_df.index), K_pm_out
+    # Sparse K_pm pieces (list aligned with combined_df.index; None = no fit) and the column store as the DataFrame.
+    return pd.DataFrame(_cols, index=combined_df.index), _K_list
 
 
 # ── Phase 5: PM-guided second-pass cross-match ────────────────────────────────
@@ -3908,6 +3980,7 @@ def _second_pass_match(
     mag_floor: float = 0.10,
     min_detections: int = 2,
     min_match_mas: float = 10.0,
+    det_lookup=None,
 ) -> pd.DataFrame:
     """
     Second-pass cross-match using first-pass PM estimates to propagate source
@@ -3997,9 +4070,9 @@ def _second_pass_match(
     if len(templates) == 0:
         return combined_df
 
-    # ── Build detection lookup: (sub_name, catalog_index) → row index in det_df ─
-    det_key = det_df['sub_name'].astype(str) + ':' + det_df['catalog_index'].astype(str)
-    key_to_detrow = {k: i for i, k in enumerate(det_key)}
+    # ── Detection lookup: (sub_name, catalog_index) → row index in det_df (index arrays, 10-21) ─
+    if det_lookup is None:
+        det_lookup = _DetLookup(det_df)
 
     # Parse all hst_indices / hst_indices_* columns into a per-template lookup.
     # _parse_hst_indices_columns handles both bare 'hst_indices' and per-filter
@@ -4050,8 +4123,8 @@ def _second_pass_match(
     _all_pairs = _parse_hst_indices_columns(combined_df)
     for _row_pairs in _all_pairs.values():
         for _sname, _cidx in _row_pairs:
-            _dr = key_to_detrow.get(f'{_sname}:{_cidx}')
-            if _dr is not None:
+            _dr = det_lookup.row(_sname, _cidx)
+            if _dr >= 0:
                 claimed_globally.add(_dr)
 
     # Process images in epoch order (order doesn't affect correctness here
@@ -4247,8 +4320,8 @@ def _second_pass_match(
     # Seed with existing first-pass detections
     for ti in range(len(templates)):
         for sname, cidx in hst_pairs_lookup.get(ti, []):
-            det_row = key_to_detrow.get(f'{sname}:{cidx}')
-            if det_row is not None:
+            det_row = det_lookup.row(sname, cidx)
+            if det_row >= 0:
                 tmpl_det_rows[ti].append(det_row)
 
     # Add new second-pass matches
@@ -4260,8 +4333,8 @@ def _second_pass_match(
     first_pass_keys: set[int] = set()
     for ti in range(len(templates)):
         for sname, cidx in hst_pairs_lookup.get(ti, []):
-            k = key_to_detrow.get(f'{sname}:{cidx}')
-            if k is not None:
+            k = det_lookup.row(sname, cidx)
+            if k >= 0:
                 first_pass_keys.add(k)
 
     n_new_total = sum(1 for det_row, _ in new_assignments
@@ -4270,7 +4343,7 @@ def _second_pass_match(
     # Per-template first-pass detection count (for summary comparison)
     first_pass_n = np.array([
         sum(1 for sname, cidx in hst_pairs_lookup.get(ti, [])
-            if key_to_detrow.get(f'{sname}:{cidx}') is not None)
+            if det_lookup.row(sname, cidx) >= 0)
         for ti in range(len(templates))
     ])
 
@@ -4500,6 +4573,7 @@ def run_hst_crossmatch(
     # for position propagation.  This ensures all Gaia stars from V1 are found
     # in the maximum number of images before Phase 3's min_detections cut.
     print("\nPhase 1: V1 BP3M-anchored Gaia star detection ...")
+    _mem('start of Phase 1')
     # Collect the V1 Gaia IDs so Phase 2 can skip them
     _v1_anchor_ids: set = set()
     _v1_astrom_path = _anchor_dir / 'stellar_astrometry.csv'
@@ -4514,6 +4588,7 @@ def run_hst_crossmatch(
     # For Gaia catalog stars NOT covered by Phase 1, search using Gaia catalog
     # PM.  Includes new Gaia sources and 2p stars not measured in V1 BP3M.
     print("\nPhase 2: Gaia catalog anchoring (non-V1 stars) ...")
+    _mem('start of Phase 2')
     from bp3m.astro_utils import field_typical_astrometry
     _fill2 = None
     if _v1_astrom_path.exists():
@@ -4547,6 +4622,7 @@ def run_hst_crossmatch(
 
     # ── Phase 3: within-filter matching ──────────────────────────────────────
     print("\nPhase 3: Within-filter cross-matching ...")
+    _mem('start of Phase 3')
     filter_masters = _within_filter_match(
         det_df,
         max_pm_masyr=max_pm_masyr,
@@ -4566,6 +4642,7 @@ def run_hst_crossmatch(
 
     # ── Phase 2: cross-filter matching ───────────────────────────────────────
     print("\nPhase 4: Cross-filter matching ...")
+    _mem('start of Phase 4')
     combined_df = _cross_filter_match(
         filter_masters,
         match_n_sigma=match_n_sigma,
@@ -4584,6 +4661,7 @@ def run_hst_crossmatch(
     # not labelled in Phases 1-2 (e.g. sources first seen in weak detections
     # that required the PM fit from Phase 4 to confirm their identity).
     print("\nPhase 5: Gaia recovery (post-crossmatch) ...")
+    _mem('start of Phase 5')
     # Load Gaia catalog for CMD plots (and pass to recovery)
     gaia_df: Optional[pd.DataFrame] = None
     if gaia_csv is not None and Path(gaia_csv).exists():
@@ -4624,6 +4702,7 @@ def run_hst_crossmatch(
 
     # ── Phase 4: proper astrometry with full C_r treatment ───────────────────
     print("\nPhase 6: Proper astrometry with full transformation covariance ...")
+    _mem('start of Phase 6')
     bp3m_dir = bp3m_results_dir
     astrom_df = pd.DataFrame()
     _p4: dict = {}   # stashed for Phase 5 re-use
@@ -4804,11 +4883,9 @@ def run_hst_crossmatch(
             # Pre-build the expensive lookups once; all subsequent calls reuse them
             print("  [phase4] pre-building shared lookups ...")
             _t_pre = time.perf_counter()
-            _shared_det_lookup = {}
-            for _row in det_df.to_dict('records'):
-                _shared_det_lookup[(str(_row['sub_name']), int(_row['catalog_index']))] = _row
+            _shared_det_lookup = _DetLookup(det_df)
             print(f"  [phase4]   det_lookup built: {time.perf_counter()-_t_pre:.2f}s  "
-                  f"({len(_shared_det_lookup)} entries)")
+                  f"({len(_shared_det_lookup)} entries, index arrays)"); _mem('phase 6 det_lookup built')
 
             _t_pre = time.perf_counter()
             _img_mjd_pre: dict[str, float] = {}
@@ -4892,12 +4969,39 @@ def run_hst_crossmatch(
             has_ra_xmatch = 'ra_xmatch' in combined_df.columns and combined_df['ra_xmatch'].notna().any()
             if has_ra_xmatch:
                 n_before_4b = len(combined_df)
-                # Temporarily map ra0/dec0 to ra_xmatch/dec_xmatch for position query
-                _tmp = combined_df.copy()
-                _valid_xm = _tmp['ra_xmatch'].notna() & _tmp['dec_xmatch'].notna()
-                _tmp.loc[_valid_xm, 'ra0']  = _tmp.loc[_valid_xm, 'ra_xmatch']
-                _tmp.loc[_valid_xm, 'dec0'] = _tmp.loc[_valid_xm, 'dec_xmatch']
-                combined_dedup4b = _deduplicate_merged(_tmp, pos_threshold_mas=50.0)
+                # Only the rows that take part in a close pair (ra_xmatch/dec_xmatch within
+                # 50 mas) go through the row-dict deduplicator: on NGC 300 (1.9M rows x 116
+                # columns) the full-table copy + dict rebuild died with a MemoryError at the
+                # 46 GB job cap (job 79, 2026-10-22), and the code then carried on without the
+                # Phase 4 astrometry.  The pair search is a KD-tree on the tangent plane.
+                _valid_xm = combined_df['ra_xmatch'].notna() & combined_df['dec_xmatch'].notna()
+                _xm = combined_df.loc[_valid_xm, ['ra_xmatch', 'dec_xmatch']]
+                _ra0_xm = float(_xm['ra_xmatch'].mean()); _dec0_xm = float(_xm['dec_xmatch'].mean())
+                _cosd = np.cos(np.radians(_dec0_xm))
+                _pts = np.c_[(_xm['ra_xmatch'].to_numpy() - _ra0_xm) * _cosd, _xm['dec_xmatch'].to_numpy() - _dec0_xm] * 3.6e6
+                from scipy.spatial import cKDTree as _KDT
+                _pairs = _KDT(_pts).query_pairs(50.0, output_type='ndarray') if len(_pts) > 1 else np.zeros((0, 2), int)
+                _cand = _xm.index[np.unique(_pairs.ravel())] if len(_pairs) else _xm.index[:0]
+                del _pts, _xm
+                if len(_cand) > 0:
+                    _tmp = combined_df.loc[_cand].copy()
+                    _tmp['ra0'] = _tmp['ra_xmatch']; _tmp['dec0'] = _tmp['dec_xmatch']
+                    _ded = _deduplicate_merged(_tmp, pos_threshold_mas=50.0)
+                    _dropped_4b = _tmp.index.difference(_ded.index)
+                    combined_dedup4b = combined_df.drop(index=_dropped_4b)
+                    for _col in _ded.columns:
+                        if _col not in combined_dedup4b.columns:
+                            continue
+                        # pandas StringDtype columns refuse non-string / NaN assignment (Fornax 10-23:
+                        # "Invalid value for dtype 'str'"): go through object dtype for those
+                        if str(combined_dedup4b[_col].dtype) in ('string', 'str') or str(_ded[_col].dtype) in ('string', 'str'):
+                            combined_dedup4b[_col] = combined_dedup4b[_col].astype(object)
+                            combined_dedup4b.loc[_ded.index, _col] = _ded[_col].astype(object).values
+                        else:
+                            combined_dedup4b.loc[_ded.index, _col] = _ded[_col].values
+                    del _tmp, _ded
+                else:
+                    combined_dedup4b = combined_df
                 n_merged_4b = n_before_4b - len(combined_dedup4b)
                 if n_merged_4b > 0:
                     # Restore original ra0/dec0 on surviving rows (index-aligned)
@@ -4985,14 +5089,17 @@ def run_hst_crossmatch(
             print(f"  Updated master_combined.csv with Phase 4 astrometry columns")
 
     except Exception as exc:
-        print(f"  Warning: Phase 4 failed: {exc}")
+        # HARD ERROR (no fallback): a catalogue written without the Phase 4 astrometry is not a
+        # product.  NGC 300 job 79 (2026-10-22) ran 27 h of Phase 7 after a MemoryError here.
         import traceback
         traceback.print_exc()
+        raise RuntimeError(f"Phase 4 failed: {exc}") from exc
 
     # ── Phase 5: PM-guided second-pass cross-match ───────────────────────────
     combined_v2_df = combined_df
     if run_second_pass:
         print("\nPhase 7: PM-guided second-pass cross-match ...")
+        _mem('start of Phase 7')
         try:
             _ra0_v2  = float(combined_df['ra0'].mean())  if 'ra0'  in combined_df.columns \
                        else float(det_df['ra'].mean())
@@ -5008,7 +5115,9 @@ def run_hst_crossmatch(
                 mag_n_sigma      = mag_n_sigma,
                 mag_floor        = mag_floor,
                 min_detections   = min_detections,
+                det_lookup       = _p4.get('det_lookup'),
             )
+            _mem('phase 7 second pass done')
 
             # ── Re-run Phase 4 proper astrometry on changed sources ───────────
             # Sources whose detection set changed have a 'pass2_hst_indices'
@@ -5085,15 +5194,23 @@ def run_hst_crossmatch(
                 print(f"  Saved → C_vT_xmatch.npy  shape={_C_vT_arr.shape}")
                 combined_v2_df = combined_v2_df.drop(columns=_cvt_cols)
 
-            # K_pm (N, 2, n_r_total): PM sensitivity ∂(pm_i)/∂r.
+            # K_pm: PM sensitivity ∂(pm_i)/∂r, sparse CSR-like store (row_ptr, col_start, blocks (n_blocks, 2, n_r));
+            # row i of the dense (N, 2, n_r_total) array = sum over its blocks k of blocks[k] placed at col_start[k]
+            # (load_K_pm_xmatch()).  Replaces the dense K_pm_xmatch.npy (10-20; 37 GB for NGC 300).
             if _K_pm_store and _p4:
-                _n_r_tot_save = len(_p4['r_hat'])
-                _K_pm_arr = np.zeros((len(combined_v2_df), 2, _n_r_tot_save), dtype=np.float32)
+                _n_r_tot_save = len(_p4['r_hat']); _nr_save = int(_p4['n_r'])
+                _ptr = np.zeros(len(combined_v2_df) + 1, dtype=np.int64); _cs_parts = []; _blk_parts = []
                 for _i, _ridx in enumerate(combined_v2_df.index):
-                    if int(_ridx) in _K_pm_store:
-                        _K_pm_arr[_i] = _K_pm_store[int(_ridx)]
-                np.save(output_dir / 'K_pm_xmatch.npy', _K_pm_arr)
-                print(f"  Saved → K_pm_xmatch.npy  shape={_K_pm_arr.shape}")
+                    _k = _K_pm_store.get(int(_ridx))
+                    _nb = 0 if _k is None else int(len(_k[0]))
+                    if _nb:
+                        _cs_parts.append(np.asarray(_k[0], dtype=np.int32)); _blk_parts.append(np.asarray(_k[1], dtype=np.float32))
+                    _ptr[_i + 1] = _ptr[_i] + _nb
+                np.savez(output_dir / 'K_pm_xmatch.npz', row_ptr=_ptr,
+                         col_start=np.concatenate(_cs_parts) if _cs_parts else np.zeros(0, dtype=np.int32),
+                         blocks=np.concatenate(_blk_parts) if _blk_parts else np.zeros((0, 2, _nr_save), dtype=np.float32),
+                         n_r_total=np.int64(_n_r_tot_save), n_r=np.int64(_nr_save))
+                print(f"  Saved → K_pm_xmatch.npz  rows={len(combined_v2_df)} blocks={int(_ptr[-1])} n_r_total={_n_r_tot_save}")
 
             _out_v2 = output_dir / 'master_combined_v2.csv'
             if 'gaia_source_id' in combined_v2_df.columns:
@@ -5101,9 +5218,10 @@ def run_hst_crossmatch(
             combined_v2_df.to_csv(_out_v2, index=False)
             print(f"  Saved → {_out_v2.name}")
         except Exception as _exc_v2:
-            print(f"  Warning: Phase 5 failed: {_exc_v2}")
+            # 10-21: NO fallback (user rule): a failed phase 4/5 must stop the run, not silently continue with the first-pass
+            # catalogue (NGC 300 job 77 ran on after a MemoryError here and would have written a catalogue without PMs).
             import traceback; traceback.print_exc()
-            combined_v2_df = combined_df
+            raise RuntimeError(f"HST cross-match phase 4/5 failed: {_exc_v2!r}") from _exc_v2
 
     # ── Diagnostic figures ────────────────────────────────────────────────────
     field_name = Path(field_dir).name
@@ -5952,16 +6070,9 @@ def _plot_gaia_comparison(combined_df: pd.DataFrame, gaia_df: pd.DataFrame,
     has_pseudocolour = np.isfinite(_lookup('pseudocolour')) \
                        if 'pseudocolour' in gdf.columns else np.zeros(len(combined_df), bool)
     has_pm_g = np.isfinite(sig_pmra_g_raw) & (sig_pmra_g_raw > 0)
-    mult = np.where(has_pseudocolour, GAIA_SYS_DICT['mult_6p'],
-           np.where(has_pm_g,         GAIA_SYS_DICT['mult_5p'],
-                                      GAIA_SYS_DICT['mult_2p']))
-    _pm_sys2 = GAIA_SYS_DICT['pm_sys_err'] ** 2
-    sig_pmra_g  = np.where(has_pm_g,
-                            np.sqrt(mult**2 * sig_pmra_g_raw**2  + _pm_sys2),
-                            sig_pmra_g_raw)
-    sig_pmdec_g = np.where(has_pm_g,
-                            np.sqrt(mult**2 * sig_pmdec_g_raw**2 + _pm_sys2),
-                            sig_pmdec_g_raw)
+    # Gaia error model from the shared implementation (bp3m.gaia_model), as the solver.
+    from ..gaia_model import inflate_pm_sigma
+    sig_pmra_g, sig_pmdec_g = inflate_pm_sigma(sig_pmra_g_raw, sig_pmdec_g_raw, has_pseudocolour, has_pm_g, gmag=gmag_g)
 
     # Gaia geometric mean PM uncertainty (inflated, matching BP3M)
     sig_pm_g_geom = np.where(

@@ -485,6 +485,48 @@ def _parse_args():
                          '2021 Fig.19/20) instead of the scalar 1.05/1.22; parallax and '
                          'position/PM take different curves, so the covariance scales by the outer '
                          'product of the per-parameter sigma multipliers')
+    bp.add_argument('--gaia_model', type=str, default=None,
+                    help='Gaia error / systematics model for every stage (bp3m/gaia_model.py), e.g. "cov=fab_mag;floor=diag". '
+                         'cov: fab_scalar (default) | fab_mag | as_given; floor: diag (default) | none | modes. Set before any '
+                         'worker pool exists, so indv workers inherit it; recorded in run_config.json.')
+    bp.add_argument('--gaia_csv_override', type=str, nargs='+', default=None,
+                    help='Gaia CSV(s) that replace the field\'s canonical files at every stage (a Gaia-model arm\'s corrected '
+                         'copy, Gaia/corrected/*_gaiacorr_<model>.csv; never *_gaia.csv).  Recorded with md5 in run_config; '
+                         'bp3m-v2 and the pop fits inherit it.  The field sidecar keeps the canonical list.')
+    bp.add_argument('--gaia_corrected', type=str, default=None,
+                    help='Build (or reuse) and use the BP3M-native corrected Gaia table of this model for every stage '
+                         '(bp3m/gaia_corrected.py, handoff 3.4 / 7): v3real4c (the FINAL DR3 model: real4c kernel, 6-term noise incl. RUWE / G < 13, CG&B 2021 bright frame; 11-07), v3real3 (kernel-v3 real3 values + covariance AS GIVEN, all-source '
+                         'n10 counted server-side, positions x measured k_pos), v3real3_fab (positions x Fabricius), v3real3_mc '
+                         '(median-centred 6p conditioning); the real2p family v3real2p / _gm / _fab / _mc and corrvals '
+                         '(corrected values, published errors) for A/B.  Downloads a conditioning sample around the field '
+                         'once; sets --gaia_model to the matching spec unless given.')
+    bp.add_argument('--gaia_field_modes', action='store_true',
+                    help='With --gaia_corrected v3real3* / v3real2p*: build (or reuse) the kernel-v3 Gaia field-mode file for the field '
+                         '(bp3m/gaia_modes.py; QSO-conditioned, BP3M anchors excluded) and fit its K shared coefficients '
+                         '(spec floor=modes;modes=<npz>, the per-star VB21 floor off).  Later stages inherit it.')
+    bp.add_argument('--gaia_modes_pad_arcsec', type=float, default=20.0,
+                    help='Padding around the image footprints for the Gaia sources that get field modes (default 20 arcsec)')
+    bp.add_argument('--gaia_popfit_prior', type=str, default=None, metavar='RUN_DIR',
+                    help='With --gaia_field_modes (2026-11-07, user): replace the QSO-only conditioning of the field modes by the Gaia-only '
+                         'pop_fit posterior of this run directory (gal_fitting_results/<key>/<key>_trace.nc): its GP field, free 6p PM offset and '
+                         'magnitude / colour trends, with their joint posterior covariance, as the modes file (bp3m/gaia_popfit_prior.py; '
+                         'no solver change).  Needs --gaia_popfit_key and --gaia_popfit_gp_inputs.  Later stages inherit the file.')
+    bp.add_argument('--gaia_popfit_export', type=str, default=None, metavar='NPZ',
+                    help='2026-11-07 (handoff GAIA_MASKED_POPFIT_BP3M_HANDOFF.md): the MASKED Gaia-only fit\'s masked_astrometry_export.npz as the '
+                         'field-modes file (field at its inducing points, 6p offset, trends, with the joint posterior; no QSO conditioning of '
+                         'BP3M\'s own, M4.2) and the joint (mu_dwarf, field) prior for the pop-fit stage (popfit_mu_* arrays, M4.3).  With '
+                         '--gaia_field_modes; exclusive with --gaia_popfit_prior.  --gaia_popfit_inflate / --gaia_popfit_terms apply.')
+    bp.add_argument('--gaia_popfit_key', type=str, default=None, help='pop_fit run key of the field (e.g. leo_1)')
+    bp.add_argument('--gaia_popfit_gp_inputs', type=str, default=None, metavar='NPZ',
+                    help="pop_fit's `fit.py --dump-gp-inputs` file of that run (its conditioning QSOs, centre, extent, n_rings, calibration): "
+                         'the GP is rebuilt from it and must reproduce the stored gp_sys_center draws (hard error otherwise)')
+    bp.add_argument('--gaia_popfit_inflate', type=float, default=1.0,
+                    help='Factor on the imported posterior covariance (>= 1; the same Gaia stars entered the pop_fit: double counting)')
+    bp.add_argument('--gaia_popfit_terms', type=str, default='gp,6p,trends',
+                    help="Which pop_fit terms enter: comma list of gp, 6p, trends (default all three)")
+    bp.add_argument('--qso_anchors_csv', type=str, nargs='+', default=None,
+                    help='QSO anchor CSV(s) to use instead of the vetted canonical ones (a Gaia-model arm builds its own from '
+                         'the corrected copy).  Hard error if missing.')
     bp.add_argument('--bp3m_results_suffix', type=str, default=None,
                     help='Write the joint-fit outputs to '
                          'BP3M_results_<suffix> instead of BP3M_results '
@@ -972,6 +1014,50 @@ def main():
         from bp3m.astro_utils import set_gaia_uwu_mag
         set_gaia_uwu_mag(True)
         print('  Gaia uncertainties: magnitude-dependent UWU (Fabricius 2021 Fig.19/20)')
+    if getattr(args, 'gaia_corrected', None):
+        if getattr(args, 'gaia_csv_override', None):
+            raise SystemExit('--gaia_corrected and --gaia_csv_override are exclusive')
+        from bp3m.gaia_corrected import default_spec as _gc_spec
+        if getattr(args, 'gaia_model', None) is None:
+            args.gaia_model = _gc_spec(args.gaia_corrected)       # validated against the table by check_model_copies
+    if getattr(args, 'gaia_field_modes', False):
+        from bp3m.gaia_corrected import MODELS as _gc_models
+        if _gc_models.get(getattr(args, 'gaia_corrected', None) or '', (None,) * 4)[2] != 'v3_noise_cov':
+            raise SystemExit('--gaia_field_modes needs --gaia_corrected v3real3* / v3real2p* (the modes are conditioned in the v3 convention)')
+    if getattr(args, 'gaia_popfit_export', None):
+        if getattr(args, 'gaia_popfit_prior', None):
+            raise SystemExit('--gaia_popfit_export and --gaia_popfit_prior are exclusive')
+        if not getattr(args, 'gaia_field_modes', False):
+            raise SystemExit('--gaia_popfit_export needs --gaia_field_modes (it replaces the modes file)')
+        if not Path(args.gaia_popfit_export).exists():
+            raise SystemExit(f'--gaia_popfit_export {args.gaia_popfit_export}: no such file')
+        if args.gaia_popfit_inflate < 1.0:
+            raise SystemExit('--gaia_popfit_inflate must be >= 1')
+        args.gaia_popfit_terms = tuple(t.strip() for t in args.gaia_popfit_terms.split(',') if t.strip())
+    if getattr(args, 'gaia_popfit_prior', None):
+        if not getattr(args, 'gaia_field_modes', False):
+            raise SystemExit('--gaia_popfit_prior needs --gaia_field_modes (it replaces the modes file)')
+        if not (args.gaia_popfit_key and args.gaia_popfit_gp_inputs):
+            raise SystemExit('--gaia_popfit_prior needs --gaia_popfit_key and --gaia_popfit_gp_inputs')
+        if not Path(args.gaia_popfit_gp_inputs).exists():
+            raise SystemExit(f'--gaia_popfit_gp_inputs {args.gaia_popfit_gp_inputs}: no such file')
+        _pt = Path(args.gaia_popfit_prior) / 'gal_fitting_results' / args.gaia_popfit_key / f'{args.gaia_popfit_key}_trace.nc'
+        if not _pt.exists():
+            raise SystemExit(f'--gaia_popfit_prior: no trace {_pt}')
+        if args.gaia_popfit_inflate < 1.0:
+            raise SystemExit('--gaia_popfit_inflate must be >= 1')
+        args.gaia_popfit_terms = tuple(t.strip() for t in args.gaia_popfit_terms.split(',') if t.strip())
+    if getattr(args, 'gaia_model', None) is not None:
+        from bp3m.gaia_model import GaiaModel, set_current
+        _gm = GaiaModel.parse(args.gaia_model)
+        if getattr(args, 'gaia_uwu_mag', False) and _gm.cov != 'fab_mag':
+            raise SystemExit(f'--gaia_uwu_mag contradicts --gaia_model {args.gaia_model!r}')
+        set_current(_gm)
+    from bp3m.gaia_model import current as _gaia_current, set_override_files as _gaia_set_files
+    if not _gaia_current().is_default:
+        print(f'  Gaia model: {_gaia_current().spec}')
+    if getattr(args, 'gaia_csv_override', None):
+        print(f'  Gaia CSV override: {_gaia_set_files(args.gaia_csv_override)}')
 
     # Wire --n_processes to thread limits.
     # In parallel image mode (default): workers set their own limits; the main
@@ -1091,6 +1177,35 @@ def main():
     _gaia_files_json.write_text(
         _json_gaia.dumps([str(p) for p in gaia_csv_paths], indent=2))
 
+    from bp3m.gaia_model import override_files as _gaia_override, current as _gm_cur, set_override_files as _gm_set_files, \
+        check_zp_consistency as _gm_check_zp
+    if getattr(args, 'gaia_corrected', None):
+        # BP3M-native corrected table (handoff 3.4): legacy QSO vetting (catalog matches) -> conditioning sample -> tables
+        from bp3m.gaia_corrected import legacy_anchors as _gc_anchors, ensure_field as _gc_ensure
+        _gc_copies = []
+        for _ra_i, _dec_i, _sw_i, _sh_i in args.pointings:
+            _p_i = _gaia_csv_path_for(_ra_i, _dec_i, _sw_i, _sh_i)
+            if _p_i is None:
+                raise SystemExit(f'--gaia_corrected: no Gaia CSV for pointing ({_ra_i}, {_dec_i})')
+            _a_i = _gc_anchors(output_dir, field, _ra_i, _dec_i, _sw_i, _sh_i, lib_dir=Path(args.lib_dir) if args.lib_dir else None)
+            _gc_copies.append(_gc_ensure(_p_i, _a_i, _ra_i, _dec_i, _sw_i, _sh_i, args.gaia_corrected))
+        _gm_set_files(_gc_copies)
+        print(f'  Gaia corrected tables ({args.gaia_corrected}): {[p.name for p in _gc_copies]}')
+    if _gm_cur().zp == 'l21' and not _gaia_override():
+        # Lindegren+21 parallax zero point (default since 2026-10-28): every stage reads the L21-corrected copy of the field's
+        # Gaia CSV(s) through the override (bp3m.gaia_zp); copies are reused when their sidecar matches the source md5.
+        from bp3m.gaia_zp import build_copy as _zp_build
+        try:
+            _copies = [_zp_build(p) for p in gaia_csv_paths]
+        except ImportError:
+            raise SystemExit("Gaia model zp=l21 (default) needs the gaiadr3-zeropoint package, a bp3m dependency: "
+                             "pip install gaiadr3-zeropoint (--gaia_model ...;zp=none reproduces legacy runs)")
+        _gm_set_files(_copies)
+    _gm_check_zp()
+    if _gaia_override():
+        gaia_csv_paths = [Path(p) for p in _gaia_override()]
+        print(f"  Gaia catalogue: override {[p.name for p in gaia_csv_paths]} (canonical sidecar left unchanged)")
+
     # For alignment etc., pass explicit list (avoids stale-file glob)
     # Single-pointing: pass the one path; multi-pointing: pass the list.
     gaia_csv_path: Path | list | None = (
@@ -1103,7 +1218,10 @@ def main():
     from bp3m.pipeline.qso_vetting import qso_anchors_path as _qap
     _qso_anchors_csvs: list[Path] = []
     _any_qso_new = False
-    for _ra_i, _dec_i, _sw_i, _sh_i in args.pointings:
+    from bp3m.gaia_model import model_copy as _gm_model_copy, model_anchor_files as _gm_model_anchors, \
+        check_anchor_files as _gm_check_anchors
+    _gm_mc = _gm_model_copy()        # pop_fit model copy: its own anchors file is used, never a canonical re-vetting
+    for _ra_i, _dec_i, _sw_i, _sh_i in ([] if _gm_mc else args.pointings):
         _qso_csv_i = _qap(_gaia_dir, field, _ra_i, _dec_i, _sw_i, _sh_i)
         if not args.no_qso_anchors and not _qso_csv_i.exists():
             if not _any_qso_new:
@@ -1133,6 +1251,19 @@ def main():
         else _qso_anchors_csvs if _qso_anchors_csvs
         else None
     )
+    if getattr(args, 'qso_anchors_csv', None):
+        _missing_q = [p for p in args.qso_anchors_csv if not Path(p).exists()]
+        if _missing_q:
+            raise SystemExit(f'--qso_anchors_csv: missing {_missing_q}')
+        _qso_anchors_csv = [Path(p) for p in args.qso_anchors_csv]
+        _qso_anchors_csv = _qso_anchors_csv[0] if len(_qso_anchors_csv) == 1 else _qso_anchors_csv
+        print(f'  QSO anchors: explicit {args.qso_anchors_csv}')
+    if _gm_mc and not args.no_qso_anchors:
+        if getattr(args, 'qso_anchors_csv', None):
+            _gm_check_anchors(args.qso_anchors_csv)
+        _qa = _gm_model_anchors()
+        _qso_anchors_csv = _qa[0] if len(_qa) == 1 else _qa
+        print(f'  QSO anchors: model copy {_gm_mc} -> {[p.name for p in _qa]}')
     # Helper: True when the qso anchors value is non-empty (Path or non-empty list)
     def _qso_exists(v):
         if v is None:
@@ -1406,6 +1537,47 @@ def main():
         else:
             print("  WARNING: --restrict_instdet specified but could not determine "
                   "instrument for any obsid — skipping filter for steps 3/4.")
+
+    # ── Step 2b: Gaia field modes (--gaia_field_modes; needs the images for their footprints) ──────────────
+    if getattr(args, 'gaia_field_modes', False):
+        # 10-29 (user): modes only for the Gaia sources inside the working images (+ padding), not the whole Gaia box: every
+        # star the solver can see (saturated / unmatched ones too), small files, ~20 s per field, cached and reused
+        import glob as _glob
+        from bp3m.gaia_modes import ensure_modes as _gc_modes
+        from bp3m.gaia_model import GaiaModel as _GMod, set_current as _gm_setc
+        _imgs = []
+        for _tel, _pat in (('HST', '_fl[ct].fits'), ('JWST', '_cal.fits')):
+            for _d in sorted(_glob.glob(str(output_dir / field / _tel / 'mastDownload' / _tel / '*'))):
+                _n = Path(_d).name
+                if _restrict is not None and _n not in set(_restrict):
+                    continue
+                _f = sorted(_glob.glob(f'{_d}/{_n}{_pat}'))
+                if _f:
+                    _imgs.append(_f[0])
+        if not _imgs:
+            raise SystemExit('--gaia_field_modes: no working images found for their footprints')
+        _cen = (float(np.mean([p[0] for p in args.pointings])), float(np.mean([p[1] for p in args.pointings])))
+        # 11-02: the field Gaia extent (half-diagonal about _cen, deg) that ensure_modes needs to drop stray footprints (b0ad81f);
+        # None here made every --gaia_field_modes run with images fail (TypeError).  Max over pointings of centre offset + box half-diagonal.
+        from astropy.coordinates import SkyCoord as _SC
+        import astropy.units as _u
+        _c0 = _SC(_cen[0] * _u.deg, _cen[1] * _u.deg)
+        _hd = max(float(_c0.separation(_SC(p[0] * _u.deg, p[1] * _u.deg)).deg) + 0.5 * float(np.hypot(p[2], p[3])) for p in args.pointings)
+        _modes = _gc_modes([_gaia_csv_path_for(*p) for p in args.pointings], _gc_copies, _cen, _hd, args.gaia_corrected,
+                           lib_dir=args.lib_dir, image_files=_imgs, pad_arcsec=args.gaia_modes_pad_arcsec)
+        if getattr(args, 'gaia_popfit_export', None):
+            # 11-07 (handoff M1-M6): the MASKED Gaia-only fit's export as the modes file (+ joint mu prior for the pop-fit stage)
+            from bp3m.gaia_popfit_prior import ensure_masked_export_modes as _pf_masked
+            _modes = _pf_masked(_modes, [_gaia_csv_path_for(*p) for p in args.pointings], args.gaia_popfit_export, args.gaia_corrected,
+                                inflate=args.gaia_popfit_inflate, terms=args.gaia_popfit_terms)
+        if getattr(args, 'gaia_popfit_prior', None):
+            # 11-07 (user): the Gaia-only pop_fit posterior (GP field, 6p offset, trends) as the modes file instead of the QSO-only conditioning
+            from bp3m.gaia_popfit_prior import ensure_popfit_modes as _pf_modes
+            _modes = _pf_modes(_modes, [_gaia_csv_path_for(*p) for p in args.pointings], args.gaia_popfit_prior, args.gaia_popfit_key,
+                               args.gaia_popfit_gp_inputs, args.gaia_corrected, inflate=args.gaia_popfit_inflate, terms=args.gaia_popfit_terms)
+        _m0 = _gm_cur()
+        _gm_setc(_GMod(cov=_m0.cov, floor='modes', modes=str(Path(_modes).resolve()), zp=_m0.zp))   # absolute: later stages may run elsewhere
+        print(f'  Gaia field modes ({len(_imgs)} images): {Path(_modes).name} -> model {_gm_cur().spec}')
 
     # ── Step 3: PSF fitting ───────────────────────────────────────────────────
     # One pass per telescope (same pypass engine; JWST io layer in pypass.io).  The
@@ -1755,13 +1927,21 @@ def main():
 
             _indv_root = output_dir / field / (args.indv_results_name or "BP3M_indv_results")
 
+            # Gaia provenance for the indv cache (2026-10-28): the Gaia file(s) actually used (md5) and the Gaia model
+            import hashlib as _hlg
+            _gaia_md5 = ','.join(_hlg.md5(Path(_p).read_bytes()).hexdigest()
+                                 for _p in (gaia_csv_path if isinstance(gaia_csv_path, (list, tuple)) else [gaia_csv_path])
+                                 if _p is not None and Path(_p).exists()) or None
+            from bp3m.gaia_model import current as _gaia_current, GaiaModel as _GaiaModel
+            _gaia_spec = _gaia_current().spec
+
             def _indv_extra_cfg(_img_name):
                 """Record exact match provenance in each indv run_config so
                 --use_indv_outputs can verify the joint fit sees the same
                 cross-match outputs (md5, not mtime heuristics)."""
                 import hashlib as _hl
                 _m = _find_dir_ix(output_dir / field, _img_name) / 'matched_gaia.csv'
-                _cfg = {'indv_fit_version': INDV_FIT_VERSION}
+                _cfg = {'indv_fit_version': INDV_FIT_VERSION, 'gaia_csv_md5': _gaia_md5}
                 if _m.exists():
                     _cfg['matched_gaia_md5'] = _hl.md5(_m.read_bytes()).hexdigest()
                     _cfg['matched_gaia_mtime'] = _m.stat().st_mtime
@@ -1869,6 +2049,13 @@ def main():
                     if _cfg['gdc_id'] != _cfg_map[_img].get('gdc_id'):
                         return False
                 elif 'OFFICIAL' in str(_cfg_map[_img].get('gdc_file') or ''):
+                    return False
+                # Gaia model / file (2026-10-28).  Caches written before these keys existed were default-model fits on
+                # the canonical file; a recorded md5 must match the file used now.
+                from bp3m.gaia_model import parse_recorded as _gm_rec
+                if _gm_rec(_cfg.get('gaia_model')).spec != _gaia_spec:
+                    return False
+                if _cfg.get('gaia_csv_md5') is not None and _cfg['gaia_csv_md5'] != _gaia_md5:
                     return False
                 return all(_cfg.get(_k) == _v
                            for _k, _v in _want_params.items())

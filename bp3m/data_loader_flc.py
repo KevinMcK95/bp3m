@@ -129,6 +129,15 @@ def resolve_gaia_csvs(field_path):
     fields, and can mix stale queries into the catalog). Falls back to the
     glob when the sidecar is missing, empty, or stale.
     """
+    # A Gaia-model arm's override files (bp3m.gaia_model.set_override_files) replace the canonical ones at every level;
+    # never mixed with the glob.  (2026-10-28)
+    from .gaia_model import override_files as _gaia_override
+    _ov = _gaia_override()
+    if _ov:
+        missing = [p for p in _ov if not Path(p).exists()]
+        if missing:
+            raise FileNotFoundError(f"Gaia override file(s) missing: {missing}")
+        return [Path(p) for p in _ov], False
     field_path = Path(field_path)
     gaia_dir = field_path / "Gaia"
     sidecar = gaia_dir / f"{field_path.name}_gaia_files.json"
@@ -197,7 +206,7 @@ def _in_sorted(sorted_ids: np.ndarray, values) -> np.ndarray:
 # gaia_catalog (column subset, dropna, sort, dedup, rename) is written once as parquet next to the CSVs and
 # reused while every input CSV keeps its size and mtime; parquet keeps the int64 ids and float64 columns
 # exactly.  Bump _GAIA_SLIM_VERSION whenever the processing below changes.
-_GAIA_SLIM_VERSION = 1
+_GAIA_SLIM_VERSION = 2   # 2: + astrometric_excess_noise_sig (gaia-model merge 11-10)
 
 
 def _gaia_slim_cache_path(paths, mode: str) -> "Path | None":
@@ -1015,7 +1024,7 @@ def load_image_data_flc(data_root, field_name: str,
         "parallax_pmdec_corr", "pmra", "pmra_error", "pmra_pmdec_corr",
         "pmdec", "pmdec_error", "ref_epoch", "ruwe", "pseudocolour",
         "gmag", "gmag_error", "bpmag", "bpmag_error", "rpmag", "rpmag_error",
-        "bp_rp", "bp_rp_error",
+        "bp_rp", "bp_rp_error", "astrometric_excess_noise_sig",
     }
 
     def _read_gaia_csv(path):
@@ -1070,6 +1079,7 @@ def load_image_data_flc(data_root, field_name: str,
             "pmra", "pmra_error", "pmra_pmdec_corr", "pmdec", "pmdec_error",
             "ref_epoch", "ruwe", "pseudocolour", "gmag", "gmag_error",
             "bpmag", "bpmag_error", "rpmag", "rpmag_error", "bp_rp", "bp_rp_error",
+            "astrometric_excess_noise_sig",
         ]
         gaia_catalog = (
             gaia_raw[[c for c in gaia_cols if c in gaia_raw.columns]]

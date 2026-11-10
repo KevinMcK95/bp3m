@@ -716,7 +716,7 @@ def _query_gaia_dr3_batch(dr2_ids: list[int]) -> dict[int, pd.Series]:
     FROM gaiaedr3.dr2_neighbourhood AS n
     JOIN gaiadr3.gaia_source AS g ON g.source_id = n.dr3_source_id
     WHERE n.dr2_source_id IN ({id_list})
-    ORDER BY n.angular_distance ASC
+    ORDER BY angular_distance ASC      -- unqualified: the Heidelberg ARI parser (default mirror since b13714b) rejects "n.angular_distance" here
     """
     try:
         job = Gaia.launch_job(adql)

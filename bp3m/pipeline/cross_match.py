@@ -676,6 +676,10 @@ def run_cross_match(
             if action == 'skip':
                 skipped.append(name)
                 continue
+            # BP3M_REQUIRE_CACHED=1 (2026-10-28): never silently rewrite an existing match during a re-alignment
+            if os.environ.get('BP3M_REQUIRE_CACHED') == '1' and (root / 'matched_gaia.csv').exists():
+                raise RuntimeError(f"BP3M_REQUIRE_CACHED: {name} would be re-matched ({reason}) -- refusing to rewrite "
+                                   f"matched_gaia.csv")
 
         # JWST non-science exposures (target acquisition, coronagraph / weak-lens / grism pupils): recorded as
         # skipped with the reason, as the download step's failed-observation manifest does
@@ -745,7 +749,7 @@ def run_cross_match(
         existing = [Path(f['root']) / "matched_gaia.csv" for f in folders]
         # Still run QSO vetting if the anchors file is missing
         if run_qso_vetting:
-            _anchor = Path(output_dir) / field_name / "Gaia" / f"{field_name}_qso_anchors.csv"
+            _anchor = Path(output_dir) / field_name / "Gaia" / f"{field_name}_qso_anchors{__import__('bp3m.pipeline.qso_vetting', fromlist=['anchors_tag']).anchors_tag()}.csv"
             if not _anchor.exists():
                 try:
                     from .qso_vetting import vet_qso_candidates

@@ -1,0 +1,419 @@
+{
+ "version": "hst_1109_real4c_geom",
+ "kernel": "real4c",
+ "g_edges": [
+  18.0,
+  19.0,
+  20.0
+ ],
+ "k_pos": {
+  "31": [
+   1.2334,
+   1.2072,
+   1.1928,
+   1.0041
+  ],
+  "95": [
+   1.1519,
+   1.0315,
+   1.3047,
+   1.1348
+  ]
+ },
+ "k_pos_16_84": {
+  "31": [
+   [
+    1.1859,
+    1.348
+   ],
+   [
+    1.1422,
+    1.2668
+   ],
+   [
+    1.0843,
+    1.1973
+   ],
+   [
+    1.004,
+    1.0042
+   ]
+  ],
+  "95": [
+   [
+    1.0542,
+    1.3052
+   ],
+   [
+    1.0025,
+    1.1385
+   ],
+   [
+    1.0622,
+    1.3356
+   ],
+   [
+    1.1234,
+    1.1846
+   ]
+  ]
+ },
+ "c_pos_mas": {
+  "31": 0.1558,
+  "95": 0.0
+ },
+ "floor_classes": {
+  "n10_edges": [
+   5.0,
+   15.0,
+   40.0
+  ],
+  "c_pos_mas": {
+   "31": [
+    0.1558,
+    0.116,
+    0.1202,
+    0.1666
+   ],
+   "95": [
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  "c_pos_mas_16_84": {
+   "31": [
+    [
+     0.1294,
+     0.1654
+    ],
+    [
+     0.0942,
+     0.1303
+    ],
+    [
+     0.1059,
+     0.125
+    ],
+    [
+     0.1266,
+     0.1986
+    ]
+   ],
+   "95": [
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ]
+   ]
+  },
+  "c_scan_mas": {
+   "31": [
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "95": [
+    0.301,
+    0.2639,
+    0.3909,
+    0.3669
+   ]
+  },
+  "c_scan_mas_16_84": {
+   "31": [
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ]
+   ],
+   "95": [
+    [
+     0.2833,
+     0.396
+    ],
+    [
+     0.2352,
+     0.3182
+    ],
+    [
+     0.3197,
+     0.466
+    ],
+    [
+     0.356,
+     0.4595
+    ]
+   ]
+  },
+  "scan_gamma": {
+   "31": 1.0,
+   "95": 1.0
+  },
+  "scan_s2_max": 0.95,
+  "meaning": "class of a 5p/6p row = np.digitize(all-source n10, n10_edges) (NaN -> 0).  Floor covariance in (RA*, Dec) = c_pos_mas[sol][class]^2 I + c_scan_mas[sol][class]^2 B^-scan_gamma, B = I + s2 [[-cos 2m, sin 2m], [sin 2m, cos 2m]] from the row's DR3 scan_direction_strength_k2 (s2, clipped at scan_s2_max) and scan_direction_mean_k2 (m) (bp3m.gaia_scan; NULL moments -> B = I).  5p: isotropic only; 6p: scan law only (per-transit along-scan noise, floor elongated across the dominant scan direction)."
+ },
+ "ruwe_nodes": [
+  1.0,
+  1.1,
+  1.2
+ ],
+ "ruwe_range": [
+  0.5,
+  1.4
+ ],
+ "log_k_ruwe": {
+  "31": [
+   0.0,
+   0.3448,
+   1.4404
+  ],
+  "95": [
+   0.0,
+   0.2452,
+   1.624
+  ]
+ },
+ "log_k_ruwe_16_84": {
+  "31": [
+   [
+    0.2975,
+    0.4079
+   ],
+   [
+    1.2326,
+    1.5616
+   ]
+  ],
+  "95": [
+   [
+    0.1413,
+    0.3514
+   ],
+   [
+    1.161,
+    1.759
+   ]
+  ]
+ },
+ "n_fitted_nodes": {
+  "31": 2,
+  "95": 2
+ },
+ "pull_sd": {
+  "31": [
+   [
+    1.1148,
+    1.0839
+   ],
+   [
+    1.0833,
+    1.1005
+   ],
+   [
+    1.0416,
+    1.038
+   ],
+   [
+    1.0067,
+    0.9824
+   ]
+  ],
+  "95": [
+   [
+    1.2152,
+    1.2633
+   ],
+   [
+    1.2005,
+    1.2475
+   ],
+   [
+    1.1305,
+    1.1722
+   ],
+   [
+    1.0109,
+    1.0338
+   ]
+  ]
+ },
+ "hst_s_E_mas_fitted": {
+  "note": "HST per-epoch excess fitted jointly per axis (ra, dec); NOT applied by gaia_corrected (HST side)",
+  "31": [
+   [
+    0.2244,
+    0.2342
+   ],
+   [
+    0.2305,
+    0.2127
+   ],
+   [
+    0.2381,
+    0.2364
+   ],
+   [
+    0.2676,
+    0.2318
+   ]
+  ],
+  "95": [
+   [
+    0.219,
+    0.2483
+   ],
+   [
+    0.2447,
+    0.2695
+   ],
+   [
+    0.2509,
+    0.2599
+   ],
+   [
+    0.2397,
+    0.2837
+   ]
+  ]
+ },
+ "block_2p": {
+  "g_nodes": [
+   19.0,
+   20.0,
+   21.0,
+   22.0
+  ],
+  "log_k": [
+   1.0194,
+   0.549,
+   0.0194,
+   0.4045
+  ],
+  "k_16_84": [
+   [
+    2.416,
+    2.91
+   ],
+   [
+    1.616,
+    1.815
+   ],
+   [
+    1.001,
+    1.035
+   ],
+   [
+    1.353,
+    1.595
+   ]
+  ],
+  "floor_classes": {
+   "n10_edges": [
+    5.0,
+    15.0,
+    40.0
+   ],
+   "c_ra_mas": [
+    0.448,
+    0.5016,
+    1.4218,
+    2.4698
+   ],
+   "c_dec_mas": [
+    0.5006,
+    0.4798,
+    1.1312,
+    1.917
+   ],
+   "rho": [
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "c_ra_mas_16_84": [
+    [
+     0.111,
+     0.65
+    ],
+    [
+     0.046,
+     0.667
+    ],
+    [
+     1.293,
+     1.623
+    ],
+    [
+     2.291,
+     2.741
+    ]
+   ],
+   "c_dec_mas_16_84": [
+    [
+     0.074,
+     0.654
+    ],
+    [
+     0.164,
+     0.6
+    ],
+    [
+     1.005,
+     1.272
+    ],
+    [
+     1.811,
+     2.115
+    ]
+   ],
+   "c_pos_mas": [
+    0.475,
+    0.4908,
+    1.2848,
+    2.2107
+   ],
+   "c_pos_mas_note": "isotropic equivalent sqrt((c_ra^2 + c_dec^2) / 2), for reference only: c_ra_mas / c_dec_mas / rho are applied"
+  },
+  "n_stars": 23433,
+  "n_fields": 328,
+  "pull_sd": [
+   0.974,
+   0.992
+  ],
+  "meaning": "2p rows (sol 3): published 2x2 position block x k(G)^2 (log k interpolated in G, clipped to g_nodes) + diag(c_ra^2, c_dec^2) of the row's all-source n10 class (rho = 0 measured: full-floor fit rho -0.03 / -0.05 in classes 2 / 3)"
+ },
+ "provenance": {
+  "measured": "science_census/gaia_model_dev/kpos_real4c_1107/stage3d_real4c_floorgeom.py (2026-11-09; KPOS_AXIS=s) -> kpos_real4c_floorgeom_iso_axiss_kmin1_nodes3_floorn10_d0_vis300_final.csv, 5 x kpos_real4c_floorgeom_scan_axiss_kmin1_nodes3_floorn10_d0_vis300_final_s20*_6p_boot.npz; 2p: kpos_2p_1107/fit_2p_n10_geom.py radec -> fit_2p_n10_geom.json",
+  "sample": "as hst_1108_real4c_n10 (fold 9 non-science, v7dX, RUWE < 1.4, visits with median >= 300 Gaia stars), minus stars whose DR3 scan moments are NULL (3,560 of 241,494; 5p 13,585 / 6p 50,423 stars fitted).  2p: census_2p v3 n10 sample (23,433) minus 264 with NULL scan moments (23,169)",
+  "model_selection": "LAB_NOTEBOOK 11-09 (\u0394AIC vs isotropic shared-k: 5p best isotropic; 6p scan -79, + per-axis s_E -103 more, + per-axis k only -7 more; 2p radec -68, full rho -65)",
+  "supersedes": "hst_1108_real4c_n10 (isotropic floors, kpos_hst_real4c_1108_n10vis300.json)"
+ }
+}
