@@ -34,6 +34,7 @@ import pandas as pd
 
 from .gaia_sys import prep as P
 from .gaia_sys import gaia_v3 as GV3
+from .gaia_sys import bright_frame as BF
 
 DATA = Path(__file__).resolve().parent / 'data' / 'gaia_sys'
 QSOSYS = DATA / 'qso_sys_model_dr3.npz'
@@ -43,7 +44,11 @@ QSOSYS = DATA / 'qso_sys_model_dr3.npz'
 KERNELS = {'real2p': dict(file='gaia_dr3_kernel_v3_real2p.json', n10='5p6p', kpos='kpos_hst.json',
                           sha256='30a5aa238a52c8f8e9e30716bc4229dd9c21c1013042b85b13fe233c0dd8b302'),
            'real3': dict(file='gaia_dr3_kernel_v3_real3.json', n10='all', kpos='kpos_hst_real3.json',
-                         sha256='ed7faf38cb8f3c912025cc695535e035dd98370137ba1f68cdb3c286b2dfaf33')}
+                         sha256='ed7faf38cb8f3c912025cc695535e035dd98370137ba1f68cdb3c286b2dfaf33'),
+           # 11-07: the FINAL DR3 model (pop_fit kernel_v3/joint_real4c, production r5): 6-term noise model (+ RUWE for stars,
+           # + bright G < 13), zp node at G = 11, Cantat-Gaudin & Brandt 2021 bright-frame correction of G < 13 PMs ('bright_frame')
+           'real4c': dict(file='gaia_dr3_kernel_v3_real4c.json', n10='all', kpos='kpos_hst_real4c.json',
+                          sha256='88a9e596cdf8c60758b6f0043f4694ad648755b1593de9d7b061b60fb126f522')}
 SHA256 = {**{k['file']: k['sha256'] for k in KERNELS.values()},
           QSOSYS.name: '5a6477c1e45c63e180feb1a896b0b3dcb6c09fab1e206475a437ed34f644c5ca'}
 MULT5, MULT6, FLOOR_PM, FLOOR_PLX, SIGMA_CUT = 1.05, 1.22, 0.026, 0.011, 3.0      # bp3m GAIA_SYS_DICT, qso_vetting
@@ -54,10 +59,16 @@ MODELS = {'v3real2p': ('mp', 'hst', 'v3_noise_cov', 'real2p'), 'v3real2p_gm': ('
           'v3real2p_fab': ('mp', 'fab', 'v3_noise_cov', 'real2p'), 'v3real2p_mc': ('mc', 'hst', 'v3_noise_cov', 'real2p'),
           'corrvals': ('mp', None, 'published', 'real2p'),
           'v3real3': ('mp', 'hst', 'v3_noise_cov', 'real3'), 'v3real3_fab': ('mp', 'fab', 'v3_noise_cov', 'real3'),
-          'v3real3_mc': ('mc', 'hst', 'v3_noise_cov', 'real3')}
+          'v3real3_mc': ('mc', 'hst', 'v3_noise_cov', 'real3'),
+          'v3real4c': ('mp', 'hst', 'v3_noise_cov', 'real4c'), 'v3real4c_fab': ('mp', 'fab', 'v3_noise_cov', 'real4c'),
+          'v3real4c_mc': ('mc', 'hst', 'v3_noise_cov', 'real4c')}
+# real4 kernels (6-term noise): the calibration range of the new covariates (handoff 8: all calibration stars have RUWE in [0.5, 1.40]
+# and G >= 9; "do not extrapolate the RUWE term beyond the RUWE < 1.4 production cut, and treat G < 9 as G = 9").  Rows outside it
+# (RUWE > 1.4 = never trusted as references: solver.gaia_trustworthy, pop_fit_v2, gxy cal) get the noise at the clipped value; counted.
+RUWE_RANGE, G_NOISE_MIN = (0.5, 1.4), 9.0
 OUT_DIR = 'corrected_bp3m'
 N10_DIR = 'n10all'      # all-source n10 counts: Gaia/corrected_bp3m/n10all/<stem>_n10all.parquet (outside every Gaia-CSV pattern)
-BUILD_VERSION = 4       # 2: C*-masked 6p rows restore the position block with the PM block; 3: positions 'hst' (measured k_pos +
+BUILD_VERSION = 5       # 5: n10 floor classes + 2p block (11-08); 2: C*-masked 6p rows restore the position block with the PM block; 3: positions 'hst' (measured k_pos +
                         # floor); 4: kernel per model (real3, all-source n10)
 P5, ASTRO = P.P5, P.ASTRO
 POS_COLS = ['ra_error', 'dec_error', 'ra_dec_corr', 'ra_parallax_corr', 'ra_pmra_corr', 'ra_pmdec_corr', 'dec_parallax_corr',
@@ -235,8 +246,11 @@ def download_conditioning_sample(gaia_dir, stem: str, ra: float, dec: float, rad
 
 
 def _code_hashes() -> dict:
+    # 11-07: + the vendored kernel JSONs and k_pos tables (data that changes the values: a new kpos table must rebuild the cached tables)
     return {p.name: _sha(p) for p in [Path(__file__), Path(P.__file__), Path(GV3.__file__), Path(P.__file__).parent / 'qso_sys.py',
-                                      Path(__file__).parent / 'gaia_n10.py']}
+                                      Path(__file__).parent / 'gaia_n10.py', Path(BF.__file__)]
+            + sorted(DATA.glob('gaia_dr3_kernel_v3_*.json')) + sorted(DATA.glob('kpos_hst*.json'))
+            + [Path(__file__).parent / 'gaia_scan.py']}
 
 
 def ensure_n10_counts(field_csv, sample_csv, verbose=True):
@@ -245,13 +259,32 @@ def ensure_n10_counts(field_csv, sample_csv, verbose=True):
     from . import gaia_n10
     field_csv = Path(field_csv)
     G = pd.read_csv(field_csv, usecols=['source_id', 'ra', 'dec', 'pmra', 'astrometric_params_solved'], dtype={'source_id': 'int64'})
-    G = G[G.astrometric_params_solved.isin([31, 95]) & G.pmra.notna()]
+    G = G[(G.astrometric_params_solved.isin([31, 95]) & G.pmra.notna()) | (G.astrometric_params_solved == 3)]   # 11-08: + 2p rows (block_2p floors)
     S = pd.read_csv(sample_csv, usecols=['source_id', 'ra', 'dec', 'astrometric_params_solved'], dtype={'source_id': 'int64'})
     S = S[S.astrometric_params_solved.isin([31, 95])]
     self_in = G.source_id.isin(S.source_id).to_numpy()
     return gaia_n10.ensure(field_csv.parent / OUT_DIR / N10_DIR, field_csv.name[:-4], G.source_id.to_numpy(np.int64),
                            G.ra.to_numpy(float), G.dec.to_numpy(float), ref=(S.ra.to_numpy(float), S.dec.to_numpy(float), self_in),
                            verbose=verbose)
+
+
+SCAN_DIR = 'scandir'    # 11-09: DR3 scan-direction moments: Gaia/corrected_bp3m/scandir/<stem>_scandir.parquet (outside every Gaia-CSV pattern)
+
+
+def scan_needed(kernel: str) -> bool:
+    """11-09: True when the kernel's k_pos table has a scan-law floor component (c_scan_mas) for 5p/6p or the 2p block."""
+    t = kpos_table(kernel)
+    return 'c_scan_mas' in (t.get('floor_classes') or {}) or 'c_scan_mas' in ((t.get('block_2p') or {}).get('floor_classes') or {})
+
+
+def ensure_scan_moments(field_csv, verbose=True):
+    """DR3 scan-direction moments (bp3m.gaia_scan) for every row the floor applies to: 5p/6p with a PM and 2p (cached in
+    Gaia/corrected_bp3m/scandir/).  Returns (DataFrame by source_id, path)."""
+    from . import gaia_scan
+    field_csv = Path(field_csv)
+    G = pd.read_csv(field_csv, usecols=['source_id', 'pmra', 'astrometric_params_solved'], dtype={'source_id': 'int64'})
+    G = G[(G.astrometric_params_solved.isin([31, 95]) & G.pmra.notna()) | (G.astrometric_params_solved == 3)]
+    return gaia_scan.ensure(field_csv.parent / OUT_DIR / SCAN_DIR, field_csv.name[:-4], G.source_id.to_numpy(np.int64), verbose=verbose)
 
 
 # -- builder -------------------------------------------------------------------------------------------------------------
@@ -270,20 +303,120 @@ def kpos_table(kernel: str = 'real2p') -> dict:
         raise SystemExit(f'{p.name}: malformed k_pos table')
     if t.get('kernel', 'real2p') != kernel:
         raise SystemExit(f'{p.name}: fitted with kernel {t.get("kernel", "real2p")}, not {kernel}')
+    fc = t.get('floor_classes')
+    if fc is not None:      # 11-08 (user): crowding classes keyed on GAIA's all-source n10 (never on HST neighbours); c_pos_mas = class 0
+        for k in ('31', '95'):
+            if len(fc['c_pos_mas'][k]) != len(fc['n10_edges']) + 1 or abs(fc['c_pos_mas'][k][0] - t['c_pos_mas'][k]) > 1e-9:
+                raise SystemExit(f'{p.name}: floor_classes[{k}] must have one floor per n10 class and start with c_pos_mas[{k}]')
+            _check_full_floor(p, fc, k, len(fc['n10_edges']) + 1)
+    if 'k_pos_dec' in t and (set(t['k_pos_dec']) != {'31', '95'} or any(len(v) != len(t['g_edges']) + 1 for v in t['k_pos_dec'].values())):
+        raise SystemExit(f'{p.name}: malformed k_pos_dec')
+    b2 = t.get('block_2p')
+    if b2 is not None:      # 11-08: 2p rows: k(G) at g_nodes (log-k interpolated) x the published position block + floor per n10 class
+        if len(b2['log_k']) != len(b2['g_nodes']) or len(b2['floor_classes']['c_pos_mas']) != len(b2['floor_classes']['n10_edges']) + 1:
+            raise SystemExit(f'{p.name}: malformed block_2p')
+        if 'log_k_dec' in b2 and len(b2['log_k_dec']) != len(b2['g_nodes']):
+            raise SystemExit(f'{p.name}: malformed block_2p log_k_dec')
+        _check_full_floor(p, b2['floor_classes'], None, len(b2['floor_classes']['n10_edges']) + 1)
     return t
 
 
-def _position_floor(kind: str, sol, kernel: str = 'real2p'):
-    """Additive position floor (mas) per row: 'hst' only."""
+def _check_full_floor(p, fc, key, n):
+    """11-09 (user: measure the RA-Dec correlation of the floor directly): optional FULL 2x2 floor per n10 class --
+    c_ra_mas, c_dec_mas, rho (per solution type key, or flat lists for block_2p); |rho| < 1, one value per class.
+    Optional SCAN-LAW component c_scan_mas (per class) with scan_gamma (scalar): + c_scan^2 B^-gamma per row (bp3m.gaia_scan)."""
+    g = (lambda c: fc[c][key]) if key is not None else (lambda c: fc[c])
+    if 'c_ra_mas' in fc:
+        v = [np.asarray(g(c), float) for c in ('c_ra_mas', 'c_dec_mas', 'rho')]
+        if any(len(x) != n for x in v) or not (np.abs(v[2]) < 1).all() or (v[0] < 0).any() or (v[1] < 0).any():
+            raise SystemExit(f'{p.name}: malformed full floor ({key})')
+    if 'c_scan_mas' in fc:
+        c = np.asarray(g('c_scan_mas'), float); gm = float(g('scan_gamma'))
+        if len(c) != n or (c < 0).any() or not (-3 <= gm <= 3):
+            raise SystemExit(f'{p.name}: malformed scan-law floor ({key})')
+
+
+def _full_floor(fc, key, cls, s2=None, m2=None):
+    """(m, 2, 2) floor covariance in (RA*, Dec) for rows of class cls: the frame part (full when the table carries c_ra_mas /
+    c_dec_mas / rho, else the isotropic c_pos_mas) + the optional scan-law part c_scan[cls]^2 B^-gamma (needs the rows' DR3
+    scan moments s2 = strength_k2, m2 = mean_k2 in deg; NULL moments -> B = I)."""
+    g = (lambda c: np.asarray(fc[c][key] if key is not None else fc[c], float)[cls])
+    F = np.zeros((len(cls), 2, 2))
+    if 'c_ra_mas' in fc:
+        cr, cd, rh = g('c_ra_mas'), g('c_dec_mas'), g('rho')
+        F[:, 0, 0] = cr ** 2; F[:, 1, 1] = cd ** 2; F[:, 0, 1] = F[:, 1, 0] = rh * cr * cd
+    else:
+        c = g('c_pos_mas'); F[:, 0, 0] = F[:, 1, 1] = c ** 2
+    if 'c_scan_mas' in fc:
+        if s2 is None or m2 is None:
+            raise SystemExit('scan-law floor in the k_pos table: the rows\' DR3 scan moments are required (bp3m.gaia_scan)')
+        from .gaia_scan import inv_info_power
+        gm = float(fc['scan_gamma'][key] if key is not None else fc['scan_gamma'])
+        F = F + g('c_scan_mas')[:, None, None] ** 2 * inv_info_power(s2, m2, gm, float(fc.get('scan_s2_max', 0.95)))
+    return F
+
+
+def n10_class(n10, edges):
+    """Crowding class of a row from its all-source n10: the number of edges its n10 is >= (np.digitize; NaN -> class 0)."""
+    n = np.asarray(n10, float)
+    return np.where(np.isfinite(n), np.digitize(np.nan_to_num(n), np.asarray(edges, float)), 0)
+
+
+def _position_floor(kind: str, sol, kernel: str = 'real2p', n10=None):
+    """Additive position floor (mas) per row: 'hst' only.  11-08 (user): with floor_classes in the table, one floor per class of the
+    row's all-source n10 (Gaia's own neighbours; the HST neighbour distance is never used: extractions may be redone, the Gaia
+    catalogue is fixed); else the single per-solution-type floor."""
     if kind != 'hst':
         return None
-    t = kpos_table(kernel); return np.where(sol == 95, t['c_pos_mas']['95'], t['c_pos_mas']['31'])
+    t = kpos_table(kernel); fc = t.get('floor_classes')
+    if fc is None:
+        return np.where(sol == 95, t['c_pos_mas']['95'], t['c_pos_mas']['31'])
+    if n10 is None:
+        raise SystemExit(f'{kpos_path(kernel).name} has n10 floor classes: the rows\' all-source n10 is required')
+    cls = n10_class(n10, fc['n10_edges'])
+    return np.where(sol == 95, np.asarray(fc['c_pos_mas']['95'], float)[cls], np.asarray(fc['c_pos_mas']['31'], float)[cls])
 
 
-def _position_factor(kind: str, C5c, S_new, sol, gmag=None, kernel: str = 'real2p'):
+def _position_floor_cov(kind: str, sol, kernel: str = 'real2p', n10=None, s2=None, m2=None):
+    """11-09: the floor as a (m, 2, 2) covariance in (RA*, Dec): full 2x2 per n10 class when the table carries c_ra_mas / c_dec_mas /
+    rho (measured RA-Dec correlation), + the scan-law part when it carries c_scan_mas (rows' DR3 scan moments s2, m2), else
+    diag(c^2, c^2) from _position_floor.  None for kinds without a floor."""
+    c = _position_floor(kind, sol, kernel, n10=n10)
+    if c is None:
+        return None
+    fc = kpos_table(kernel).get('floor_classes')
+    if fc is None or ('c_ra_mas' not in fc and 'c_scan_mas' not in fc):
+        F = np.zeros((len(c), 2, 2)); F[:, 0, 0] = F[:, 1, 1] = c ** 2; return F
+    cls = n10_class(n10, fc['n10_edges']); F = np.zeros((len(cls), 2, 2))
+    for key, sv in (('31', 31), ('95', 95)):
+        m = sol == sv
+        if m.any(): F[m] = _full_floor(fc, key, cls[m], None if s2 is None else s2[m], None if m2 is None else m2[m])
+    return F
+
+
+def _position_factor_axes(kind: str, C5c, S_new, sol, gmag=None, kernel: str = 'real2p', ruwe=None):
+    """11-09: (k_RA, k_Dec).  k_Dec from the table's optional k_pos_dec (same G bins, same RUWE term), else = k_RA."""
+    k = _position_factor(kind, C5c, S_new, sol, gmag, kernel, ruwe)
+    if kind != 'hst' or 'k_pos_dec' not in kpos_table(kernel):
+        return k, k
+    t = kpos_table(kernel); b = np.digitize(gmag, t['g_edges'])
+    k0 = np.where(sol == 95, np.asarray(t['k_pos']['95'])[b], np.asarray(t['k_pos']['31'])[b])
+    kd0 = np.where(sol == 95, np.asarray(t['k_pos_dec']['95'])[b], np.asarray(t['k_pos_dec']['31'])[b])
+    return k, k * kd0 / k0                        # the RUWE factor multiplies both axes
+
+
+def _position_factor(kind: str, C5c, S_new, sol, gmag=None, kernel: str = 'real2p', ruwe=None):
     if kind == 'hst':
         t = kpos_table(kernel); b = np.digitize(gmag, t['g_edges'])          # G bins: < e0, [e0, e1), ..., >= e_last
-        return np.where(sol == 95, np.asarray(t['k_pos']['95'])[b], np.asarray(t['k_pos']['31'])[b])
+        k = np.where(sol == 95, np.asarray(t['k_pos']['95'])[b], np.asarray(t['k_pos']['31'])[b])
+        if 'ruwe_nodes' in t:                                                # 11-07 (user): RUWE term of the position errors, measured on the
+            if ruwe is None or not np.isfinite(ruwe).all():                  # HST multi-epoch residuals: log k += piecewise-linear in RUWE
+                raise SystemExit(f'k_pos table {kpos_path(kernel).name} has a RUWE term: finite RUWE needed for every row')
+            r = np.clip(np.asarray(ruwe, float), *t['ruwe_range'])           # through the table's nodes (0 at RUWE <= first node), constant
+            lk = np.where(sol == 95, np.interp(r, t['ruwe_nodes'], t['log_k_ruwe']['95']),   # beyond the last node; RUWE clipped to
+                          np.interp(r, t['ruwe_nodes'], t['log_k_ruwe']['31']))              # the measured range
+            k = k * np.exp(lk)
+        return k
     if kind == 'fab':
         return np.where(sol == 95, MULT6, MULT5)
     if kind == 'gm':
@@ -293,11 +426,12 @@ def _position_factor(kind: str, C5c, S_new, sol, gmag=None, kernel: str = 'real2
 
 
 def build(field_csv, anchors_csv, sample_csv, out_dir=None, models=None, sample_meta: dict | None = None,
-          verbose: bool = True, n10_all: pd.Series | None = None, n10_file=None) -> dict:
+          verbose: bool = True, n10_all: pd.Series | None = None, n10_file=None, scan: pd.DataFrame | None = None, scan_file=None) -> dict:
     """Build the corrected tables for one field Gaia CSV.  Returns {model: (copy path, anchors path)}.
     models default: the real2p family (the models that need no all-source counts).  A model whose kernel counts all sources
     (real3) needs n10_all = the all-source counts by source_id for every non-QSO 5p/6p row (bp3m.gaia_n10; missing = hard error)
-    and n10_file = the counts file (provenance)."""
+    and n10_file = the counts file (provenance).  11-09: a k_pos table with a scan-law floor (scan_needed) needs scan = the DR3
+    scan moments by source_id (bp3m.gaia_scan; every 5p/6p/2p floor row, missing = hard error) and scan_file (provenance)."""
     check_inputs()
     field_csv, anchors_csv, sample_csv = Path(field_csv), Path(anchors_csv), Path(sample_csv)
     out_dir = Path(out_dir) if out_dir else field_csv.parent / OUT_DIR
@@ -403,12 +537,17 @@ def build(field_csv, anchors_csv, sample_csv, out_dir=None, models=None, sample_
         elif not np.allclose(Cm[has], C5c[has], rtol=1e-10, atol=1e-15):
             raise SystemExit(f'{field_csv.name}: conditioned covariance depends on the centring mode')
     # per kernel: stars' parallax offset, n10 in the kernel's convention, noise covariance
-    X, n10, S_new, L = {}, {}, {}, {}
+    X, n10, S_new, L, n_bf, clip_info = {}, {}, {}, {}, {}, {}
     for k in kernels:
         cal = cals[k]
         zp = np.zeros(len(G0)); zp[star] = GV3.zp_star(cal, Gm[star])
+        bf = np.zeros((len(G0), 2))                                # 11-07: CG&B 2021 bright frame (kernels that carry it: real4c)
+        if cal.get('bright_frame'):
+            dra, dde = BF.bright_frame_delta(G0.ra.to_numpy(float)[star], G0.dec.to_numpy(float)[star], Gm[star])
+            bf[star, 0], bf[star, 1] = dra, dde                    # zero for G >= 13; pop_fit: pm_ICRF = pm_DR3 - delta
+        n_bf[k] = int((bf != 0).any(axis=1).sum())
         for mode in modes:
-            X[mode, k] = X0[mode].copy(); X[mode, k][:, 4] -= zp
+            X[mode, k] = X0[mode].copy(); X[mode, k][:, 4] -= zp; X[mode, k][:, 2:4] -= bf
         n = np.zeros(len(G0))
         if KERNELS[k]['n10'] == 'all':
             if n10_all is None or n10_file is None:
@@ -417,13 +556,32 @@ def build(field_csv, anchors_csv, sample_csv, out_dir=None, models=None, sample_
             if miss.any():
                 raise SystemExit(f'{field_csv.name}: {int(miss.sum())} 5p/6p star rows have no all-source n10 count')
             n[star] = n10_all.loc[sid[star]].to_numpy(float)
+            is2 = sol == 3                                    # 11-08: 2p rows carry their all-source n10 too (block_2p floor classes)
+            if is2.any():
+                m2 = ~np.isin(sid[is2], n10_all.index.to_numpy(np.int64))
+                if m2.any():
+                    raise SystemExit(f'{field_csv.name}: {int(m2.sum())} 2p rows have no all-source n10 count (rebuild the n10 cache)')
+                n[is2] = n10_all.loc[sid[is2]].to_numpy(float)
         else:
             n[has] = GV3.count_n10(G0.ra.to_numpy(float)[has], G0.dec.to_numpy(float)[has], base_ra,
                                    base_dec, cal['n10_radius_arcsec'])
         n[is_q] = 0.0
         n10[k] = n
         S = np.full((len(G0), 3, 3), np.nan)
-        S[has] = GV3.noise_cov(cal, C5c[has, 2:, 2:], Gm[has], n[has], sol[has]); S_new[k] = S
+        ruwe = None                                                # 11-07: 6-term (real4) noise models need RUWE; QSOs := 1 when
+        if len(cal['k_pm']) == 6 or len(cal['k_plx']) == 6:        # the calibration's RUWE term is for stars only (as pop_fit)
+            ruwe = G0.ruwe.to_numpy(float).copy()
+            if cal.get('ruwe_term') == 'stars':
+                ruwe[is_q] = 1.0
+            if not np.isfinite(ruwe[has]).all():
+                raise SystemExit(f'{field_csv.name}: kernel {k}: {int((~np.isfinite(ruwe[has])).sum())} 5p/6p rows without RUWE')
+            ruwe = ruwe[has]; clip_info[k] = dict(n_ruwe_clipped=int(((ruwe < RUWE_RANGE[0]) | (ruwe > RUWE_RANGE[1])).sum()),
+                                                  n_g_clamped=int((Gm[has] < G_NOISE_MIN).sum()), ruwe_range=list(RUWE_RANGE), g_noise_min=G_NOISE_MIN)
+            ruwe = np.clip(ruwe, *RUWE_RANGE)
+            Gn = np.where(Gm[has] < G_NOISE_MIN, G_NOISE_MIN, Gm[has])
+        else:
+            Gn = Gm[has]
+        S[has] = GV3.noise_cov(cal, C5c[has, 2:, 2:], Gn, n[has], sol[has], ruwe); S_new[k] = S
         L[k] = np.linalg.cholesky(S[has]) @ np.linalg.inv(np.linalg.cholesky(C5c[has, 2:, 2:]))
     out_dir.mkdir(parents=True, exist_ok=True)
     stem = field_csv.name[:-4]
@@ -441,12 +599,25 @@ def build(field_csv, anchors_csv, sample_csv, out_dir=None, models=None, sample_
         out['value_source'] = src; out['n10'] = n10[kern]; out['gaia_model'] = model
         fpos = None
         if covname == 'v3_noise_cov':
-            fpos = _position_factor(pos, C5c[has], Sk[has], sol[has], Gm[has], kern)
-            B = np.zeros((has.sum(), 5, 5)); B[:, 0, 0] = B[:, 1, 1] = fpos; B[:, 2:, 2:] = Lk
+            ruwe_pos = np.where(is_q, 1.0, G0.ruwe.to_numpy(float))[has] if 'ruwe_nodes' in (kpos_table(kern) if pos == 'hst' else {}) else None
+            fpos, fpos_d = _position_factor_axes(pos, C5c[has], Sk[has], sol[has], Gm[has], kern, ruwe_pos)   # 11-07: + RUWE term (QSOs RUWE := 1); 11-09: per axis
+            B = np.zeros((has.sum(), 5, 5)); B[:, 0, 0] = fpos; B[:, 1, 1] = fpos_d; B[:, 2:, 2:] = Lk
             C5v3 = B @ C5c[has] @ np.transpose(B, (0, 2, 1))
-            cpos = _position_floor(pos, sol[has], kern)
-            if cpos is not None:                               # measured star-common position floor (RA*, Dec), mas
-                C5v3[:, 0, 0] += cpos ** 2; C5v3[:, 1, 1] += cpos ** 2
+            s2r = m2r = None
+            if pos == 'hst' and scan_needed(kern):             # 11-09: scan-law floor component -> the rows' DR3 scan moments
+                if scan is None or scan_file is None:
+                    raise SystemExit(f'{field_csv.name}: the k_pos table has a scan-law floor: DR3 scan moments needed (bp3m.gaia_scan)')
+                fl_rows = has | (sol == 3)
+                miss = ~np.isin(sid[fl_rows], scan.index.to_numpy(np.int64))
+                if miss.any():
+                    raise SystemExit(f'{field_csv.name}: {int(miss.sum())} floor rows have no scan-moment record (rebuild the scandir cache)')
+                s2r = np.full(len(G0), np.nan); m2r = np.full(len(G0), np.nan)
+                s2r[fl_rows] = scan.loc[sid[fl_rows], 'scan_direction_strength_k2'].to_numpy(float)
+                m2r[fl_rows] = scan.loc[sid[fl_rows], 'scan_direction_mean_k2'].to_numpy(float)
+            Fpos = _position_floor_cov(pos, sol[has], kern, n10=n10[kern][has], s2=None if s2r is None else s2r[has],
+                                       m2=None if m2r is None else m2r[has])   # 11-08: n10 classes (QSO rows n10 = 0 -> class 0); 11-09: full 2x2 + scan law
+            if Fpos is not None:                               # measured star-common position floor (RA*, Dec), mas
+                C5v3[:, :2, :2] += Fpos
             if not np.allclose(C5v3[:, 2:, 2:], Sk[has], rtol=1e-8, atol=1e-14):
                 raise SystemExit('v3 block not reproduced')
             if not (np.linalg.eigvalsh(C5v3).min(axis=1) > 0).all():
@@ -454,10 +625,30 @@ def build(field_csv, anchors_csv, sample_csv, out_dir=None, models=None, sample_
             for c in [f'{p}_error' for p in P5] + [P.corr_col(out, P5[i], P5[j]) for i in range(5) for j in range(i + 1, 5)]:
                 out[c] = out[c].astype('float64')
             P.put_cov(out, C5v3, P5, out.index[has])
+            b2 = kpos_table(kern).get('block_2p') if pos == 'hst' else None
+            if b2 is not None:                                 # 11-08: 2p rows (sol 3): published 2x2 position block x k(G)^2 + floor(n10 class)^2
+                is2 = (sol == 3) & np.isfinite(G0.ra_error.to_numpy(float)) & np.isfinite(G0.dec_error.to_numpy(float))
+                if not np.isfinite(n10[kern][is2]).all():
+                    raise SystemExit(f'{field_csv.name}: {int((~np.isfinite(n10[kern][is2])).sum())} 2p rows without an all-source n10 count')
+                g2 = np.clip(Gm[is2], b2['g_nodes'][0], b2['g_nodes'][-1])
+                k2 = np.exp(np.interp(g2, b2['g_nodes'], b2['log_k']))
+                k2d = np.exp(np.interp(g2, b2['g_nodes'], b2['log_k_dec'])) if 'log_k_dec' in b2 else k2      # 11-09: optional per axis
+                F2 = _full_floor(b2['floor_classes'], None, n10_class(n10[kern][is2], b2['floor_classes']['n10_edges']),
+                                 None if s2r is None else s2r[is2], None if m2r is None else m2r[is2])   # 11-09: full 2x2 + scan law
+                er, ed = G0.ra_error.to_numpy(float)[is2], G0.dec_error.to_numpy(float)[is2]; rho = np.nan_to_num(G0.ra_dec_corr.to_numpy(float)[is2])
+                vr, vd, cv = (k2 * er) ** 2 + F2[:, 0, 0], (k2d * ed) ** 2 + F2[:, 1, 1], k2 * k2d * rho * er * ed + F2[:, 0, 1]
+                if not ((vr > 0) & (vd > 0) & (cv ** 2 < vr * vd)).all():
+                    raise SystemExit(f'{field_csv.name}: non-PD 2p position block')
+                out.loc[is2, 'ra_error'] = np.sqrt(vr); out.loc[is2, 'dec_error'] = np.sqrt(vd); out.loc[is2, 'ra_dec_corr'] = cv / np.sqrt(vr * vd)
+                out['pos_2p_inflated'] = is2
         p = out_dir / f'{stem}_gaiacorr_{model}.csv'
         out.to_csv(p, index=False)
         meta = dict(model=model, builder='bp3m.gaia_corrected', build_version=BUILD_VERSION, corrections=(
-                        STAR_CORR if mode == 'mp' else ['l21_zp', '6p_pseudocolour_mc', 'qso_sys', 'v3_star_zp']),
+                        (STAR_CORR if mode == 'mp' else ['l21_zp', '6p_pseudocolour_mc', 'qso_sys', 'v3_star_zp'])
+                        + (['cgb21_bright_frame'] if cals[kern].get('bright_frame') else [])),
+                    n_bright_frame_corrected=n_bf[kern],
+                    kernel_terms=dict(ruwe_term=cals[kern].get('ruwe_term'), bright_frame=('cgb21' if cals[kern].get('bright_frame') else None),
+                                      n10_sources=cals[kern].get('n10_sources', '5p6p'), **clip_info.get(kern, {})),
                     corrections_qso_rows=QSO_CORR, covariance=covname, position_inflation=pos,
                     position_table=(dict(file=kpos_path(kern).name, sha256=_sha(kpos_path(kern)), **{k: v for k, v in kpos_table(kern).items() if k != 'provenance'})
                                     if pos == 'hst' else None),
@@ -467,6 +658,7 @@ def build(field_csv, anchors_csv, sample_csv, out_dir=None, models=None, sample_
                                                            'mc': 'median-centred (the 10-16 kernel-calibration inputs)'}[mode],
                     six_p_stats=stats[mode], kernel=kern, n10_convention=n10_convention(kern),
                     n10_counts=(None if KERNELS[kern]['n10'] != 'all' else dict(file=Path(n10_file).name, sha256=_sha(n10_file))),
+                    scan_moments=(dict(file=Path(scan_file).name, sha256=_sha(scan_file)) if scan_file is not None else None),
                     source_csv=field_csv.name, sha256_source_csv=_sha(field_csv),
                     conditioning_sample=sample_csv.name, sha256_conditioning_sample=_sha(sample_csv), conditioning_sample_meta=sample_meta,
                     calibration=kfile.name, sha256_calibration=SHA256[kfile.name], qso_sys=QSOSYS.name,
@@ -546,15 +738,17 @@ def ensure_field(field_csv, anchors_csv, ra: float, dec: float, width: float, he
     side = Path(str(out) + '.json')
     code = _code_hashes()
     n10, n10_file = (ensure_n10_counts(field_csv, sp) if KERNELS[kernel_name(model)]['n10'] == 'all' else (None, None))
+    scan, scan_file = (ensure_scan_moments(field_csv) if MODELS[model][1] == 'hst' and scan_needed(kernel_name(model)) else (None, None))
     if out.exists() and side.exists():
         m = json.loads(side.read_text())
         if (m.get('build_version') == BUILD_VERSION and m.get('sha256_source_csv') == _sha(field_csv)
                 and m.get('sha256_conditioning_sample') == _sha(sp) and m.get('code') == code
                 and (m.get('n10_counts') or {}).get('sha256') == (None if n10_file is None else _sha(n10_file))
+                and (m.get('scan_moments') or {}).get('sha256') == (None if scan_file is None else _sha(scan_file))
                 and json.loads(Path(str(gdir / OUT_DIR / f'{anchors_csv.name[:-4]}_{model}.csv') + '.json').read_text()).get(
                     'sha256_source_anchors') == _sha(anchors_csv)):
             return out
     meta = json.loads(Path(str(sp) + '.json').read_text())
     w = build(field_csv, anchors_csv, sp, models=[model], sample_meta={k: meta[k] for k in ('ra', 'dec', 'radius_deg', 'n_rows')},
-              n10_all=n10, n10_file=n10_file)
+              n10_all=n10, n10_file=n10_file, scan=scan, scan_file=scan_file)
     return w[model][0]

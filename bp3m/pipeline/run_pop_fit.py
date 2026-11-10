@@ -53,6 +53,11 @@ import pandas as pd
 # None = the legacy constant member mean (every code path below is then unchanged).  Set by run_pop_fit for one run:
 #   {'A': (n_stars, 2, 2), 'b': (n_stars, 2), 'mu_r': float [mas/yr], 'sigma_mu_r': float, 'meta': dict}
 _PERSP: "dict | None" = None
+_JPRIOR: "dict | None" = None   # 2026-11-07 (masked handoff M4.3): joint Gaussian prior over (mu_pop, z) from the modes file's popfit_mu_*
+                                 # (P_mm replaces C_pop_prior_inv; P_mz / P_zz enter the shared solve below); set by --mu_pop_prior_from_modes
+_MPRIOR: "dict | None" = None   # 2026-11-07 (user): per-star prior membership probability from the Gaia-only pop_fit (P_prior_dwarf =
+                                 # P(dwarf | position, CMD, flags) BEFORE kinematics: no Gaia astrometry in it, so no double counting);
+                                 # set once per run by --member_prior_csv; the selector fills 'p_post' (posterior P(member | PM)).
 _K_PM = 4.740470463533348          # km/s per (mas/yr × kpc)
 
 
@@ -240,6 +245,37 @@ def _select_members_from_a(
     well_constrained = sig_free < max_sigma_free_pm
 
     keep = np.isfinite(chi2) & (chi2 < sigma_clip ** 2) & well_constrained
+    if _MPRIOR is not None:
+        # --member_prior_csv: P(member | PM) = p N_mem / (p N_mem + (1 - p) N_bg) with p the pop_fit prior (position + CMD + flags),
+        # N_mem the member PM likelihood (the chi2 above with its normalisation) and N_bg a robust Gaussian of the non-member-like
+        # stars' free PMs (chi2 > sigma_clip^2) estimated here each call (floor sigma_bg).  Stars with a prior: member iff P > 0.5
+        # (and the free-PM constraint above); stars without one follow --member_prior_missing: 'seed' (the chi2 rule), 'bar', or a number.
+        p_all = _MPRIOR['p']; p = p_all[eidx].copy(); miss = ~np.isfinite(p)
+        if isinstance(_MPRIOR['missing'], float):
+            p[miss] = _MPRIOR['missing']; miss[:] = False
+        p = np.clip(p, _MPRIOR['clip'], 1.0 - _MPRIOR['clip'])
+        _nb = np.isfinite(chi2) & (chi2 > sigma_clip ** 2) & np.isfinite(pmra) & np.isfinite(pmdec)
+        if _nb.sum() < 10:
+            raise SystemExit(f'member prior: only {int(_nb.sum())} non-member-like stars to estimate the background PM density')
+        _bm = np.array([np.median(pmra[_nb]), np.median(pmdec[_nb])])
+        _bs = np.maximum(1.4826 * np.array([np.median(np.abs(pmra[_nb] - _bm[0])), np.median(np.abs(pmdec[_nb] - _bm[1]))]), _MPRIOR['bg_floor'])
+        C_bg = C_vT[eidx, 2:4, 2:4].copy(); C_bg[:, 0, 0] += _bs[0] ** 2; C_bg[:, 1, 1] += _bs[1] ** 2
+        d_bg = np.column_stack([pmra - _bm[0], pmdec - _bm[1]])
+        chi2_bg = np.einsum('ni,nij,nj->n', d_bg, np.linalg.inv(C_bg), d_bg)
+        logN_mem = -0.5 * chi2 - 0.5 * np.log(np.linalg.det(C_pm_sub))
+        logN_bg = -0.5 * chi2_bg - 0.5 * np.log(np.linalg.det(C_bg))
+        with np.errstate(divide='ignore', invalid='ignore', over='ignore'):
+            logit = np.log(p) - np.log1p(-p) + logN_mem - logN_bg
+            p_post = 1.0 / (1.0 + np.exp(-logit))
+        keep_p = np.isfinite(p_post) & (p_post > 0.5) & well_constrained
+        if _MPRIOR['missing'] == 'bar':
+            keep_p &= ~miss
+        elif _MPRIOR['missing'] == 'seed':
+            keep_p = np.where(miss, keep, keep_p)
+        keep = keep_p
+        pp = np.full(len(p_all), np.nan); pp[eidx] = np.where(miss & (_MPRIOR['missing'] != 'bar'), np.nan, p_post); _MPRIOR['p_post'] = pp
+        _MPRIOR['bg'] = dict(mean=[float(v) for v in _bm], sigma=[float(v) for v in _bs], n=int(_nb.sum()))
+        _MPRIOR['n_decided'] = int((~miss).sum()); _MPRIOR['n_kept_prior'] = int((keep_p & ~miss).sum())
     if keep.sum() < min_members:
         keep = np.isfinite(chi2) & well_constrained
 
@@ -758,6 +794,12 @@ def _joint_solve_pop(
             mz = (-sigma_pm_inv_sq * Cz[member_sidx, 2:4, :].sum(axis=0) if _PERSP is None
                   else -sigma_pm_inv_sq * np.einsum('nki,nkz->iz', _A_mem, Cz[member_sidx, 2:4, :]))
             Lambda[idx_mu, idx_z] += mz; Lambda[idx_z, idx_mu] += mz.T
+        if _JPRIOR is not None:                                                  # joint (mu, z) prior: N((m_mu, 0), [[C_mu, C_mz], [C_mz^T, I]])
+            _Pmz, _Pzz, _mmu = _JPRIOR['P_mz'], _JPRIOR['P_zz'], _JPRIOR['m_mu']      # precision blocks; P_mm is already C_pop_prior_inv
+            Lambda[idx_z, idx_z] += _Pzz - np.eye(n_gz)
+            rhs[idx_z] += (_Pzz - np.eye(n_gz)) @ (-z_cur) + _Pmz.T @ (_mmu - mu_pop_current)
+            Lambda[idx_mu, idx_z] += _Pmz; Lambda[idx_z, idx_mu] += _Pmz.T
+            rhs[idx_mu] += _Pmz @ (-z_cur)
 
     # ── Per-image Schur corrections (joint solve only) ────────────────────────
     if not fix_r:
@@ -2252,6 +2294,13 @@ def run_pop_fit(
     det_chi2_threshold_v2: float | None = None,
     members_hst_only: bool = False,
     members_5p_only: bool = False,
+    mu_pop_prior_from_modes: bool = False,
+    member_prior_csv: "str | None" = None,
+    member_prior_col: str = 'P_prior_dwarf',
+    member_prior_id_col: str = 'source_id',
+    member_prior_clip: float = 0.01,
+    member_prior_missing: str = 'seed',
+    member_prior_bg_floor: float = 1.0,
     keep_untrusted_members: bool = False,
     member_bp_rp_min: "float | None" = None,
     member_bp_rp_max: "float | None" = None,
@@ -2919,6 +2968,42 @@ def run_pop_fit(
         print(f"  members_hst_only: {len(_gaia_pos_sidx)} Gaia-matched stars "
               f"barred from membership")
 
+    # --member_prior_csv (2026-11-07, user): per-star prior membership probability from the Gaia-only pop_fit (membership.csv,
+    # column P_prior_dwarf = P(dwarf | position, CMD, flags) before kinematics) -> the selector's Bayesian decision (see _MPRIOR).
+    global _MPRIOR
+    _MPRIOR = None
+    if member_prior_csv is not None:
+        _mp0 = pd.read_csv(Path(member_prior_csv), dtype={member_prior_id_col: np.int64})
+        if member_prior_col not in _mp0.columns:
+            raise SystemExit(f'--member_prior_csv: no column {member_prior_col!r} in {Path(member_prior_csv).name}')
+        _n_unmasked = 0
+        if 'astrometry_masked' in _mp0.columns and member_prior_col != 'P_prior_dwarf':
+            # masked-fit membership.csv (handoff M4.5): P_dwarf is prior-only ONLY for astrometry_masked rows; an unmasked row's P_dwarf used
+            # that star's Gaia PM -> no prior for it here (it falls under --member_prior_missing)
+            _um = ~_mp0['astrometry_masked'].astype(bool).to_numpy(); _n_unmasked = int(_um.sum())
+            _mp0.loc[_um, member_prior_col] = np.nan
+        _mp = _mp0.drop_duplicates(member_prior_id_col).set_index(member_prior_id_col)[member_prior_col]
+        _gids_all = gaia_catalog['Gaia_id'].to_numpy(np.int64)
+        _pv = np.array(_mp.reindex(_gids_all).to_numpy(float), dtype=float, copy=True); _pv[_gids_all <= 0] = np.nan
+        if member_prior_missing not in ('seed', 'bar'):
+            try:
+                _miss_rule = float(member_prior_missing)
+            except ValueError:
+                raise SystemExit(f"--member_prior_missing: 'seed', 'bar' or a probability, not {member_prior_missing!r}")
+            if not 0.0 < _miss_rule < 1.0:
+                raise SystemExit('--member_prior_missing: a probability must be in (0, 1)')
+        else:
+            _miss_rule = member_prior_missing
+        if not 0.0 < member_prior_clip < 0.5:
+            raise SystemExit('--member_prior_clip must be in (0, 0.5)')
+        _MPRIOR = dict(p=_pv, missing=_miss_rule, clip=float(member_prior_clip), bg_floor=float(member_prior_bg_floor), p_post=None, bg=None,
+                       csv=str(Path(member_prior_csv).resolve()), col=member_prior_col, n_prior=int(np.isfinite(_pv).sum()))
+        _mi = np.asarray(member_sidx, int)
+        print(f"  Member prior ({Path(member_prior_csv).name}, {member_prior_col}): {int(np.isfinite(_pv).sum())} of {len(_pv)} stars have a prior "
+              f"({int(np.isfinite(_pv[_mi]).sum())} of the {len(_mi)} initial members; prior median there {np.nanmedian(_pv[_mi]):.3f}); "
+              f"stars without one: {member_prior_missing}; clip [{member_prior_clip:g}, {1 - member_prior_clip:g}]; background sigma floor {member_prior_bg_floor:g} mas/yr"
+              + (f"; {_n_unmasked} unmasked rows of the masked fit ignored (their {member_prior_col} is a posterior)" if _n_unmasked else ''))
+
     # --members_5p_only (TEST): bar stars WITHOUT a Gaia PM solution (2p
     # stars, and synthetic HST-only rows) from membership — their PMs are
     # frame-coupled, the ingredient of the mixed-membership mu<->r feedback.
@@ -3064,6 +3149,33 @@ def run_pop_fit(
         mu_pop_prior = _mu_boot.copy()
 
     C_pop_prior_inv = np.eye(2) / mu_pop_prior_sigma ** 2
+    global _JPRIOR
+    _JPRIOR = None
+    if mu_pop_prior_from_modes:
+        # 2026-11-07 (handoff GAIA_MASKED_POPFIT_BP3M_HANDOFF.md M4.3): the masked Gaia-only fit's JOINT posterior over (mu_dwarf, field)
+        # as the prior over (mu_pop, z): the modes file carries popfit_mu_mean / popfit_mu_cov / popfit_mu_z_cov (mu vs the whitened modes).
+        # Replaces the LVD / v1-member prior (M4.4: the LVD priors are inside the export).
+        _gm = getattr(solver, 'gaia_modes', None)
+        if _gm is None or not getattr(solver, 'n_gz', 0):
+            raise SystemExit('--mu_pop_prior_from_modes needs Gaia field modes (--gaia_field_modes with a pop_fit / masked export modes file)')
+        _mz = np.load(_gm.path, allow_pickle=True)
+        if 'popfit_mu_mean' not in _mz.files:
+            raise SystemExit(f'--mu_pop_prior_from_modes: {Path(_gm.path).name} carries no popfit_mu_* arrays (not a masked-export modes file)')
+        _mmu = np.asarray(_mz['popfit_mu_mean'], float); _Cmu = np.asarray(_mz['popfit_mu_cov'], float); _Cmz = np.asarray(_mz['popfit_mu_z_cov'], float)
+        _K = int(solver.n_gz)
+        if _Cmz.shape != (2, _K):
+            raise SystemExit(f'--mu_pop_prior_from_modes: popfit_mu_z_cov is {_Cmz.shape}, (2, {_K}) expected')
+        _Sig = np.block([[_Cmu, _Cmz], [_Cmz.T, np.eye(_K)]]); _Sig = 0.5 * (_Sig + _Sig.T)
+        _ev = np.linalg.eigvalsh(_Sig)
+        if _ev.min() <= 0:
+            raise SystemExit(f'--mu_pop_prior_from_modes: the joint (mu, z) covariance is not positive definite (min eigenvalue {_ev.min():.2e})')
+        _P = np.linalg.inv(_Sig)
+        mu_pop_prior = _mmu.copy(); C_pop_prior_inv = _P[:2, :2].copy()
+        _JPRIOR = dict(m_mu=_mmu, P_mz=_P[:2, 2:].copy(), P_zz=_P[2:, 2:].copy())
+        _sd_c = np.sqrt(np.diag(_Cmu)); _sd_m = np.sqrt(np.diag(np.linalg.inv(C_pop_prior_inv)))
+        print(f"  μ_pop prior JOINT with the field modes ({Path(_gm.path).name}): mean ({_mmu[0]:+.4f}, {_mmu[1]:+.4f}) mas/yr, "
+              f"marginal sd ({_sd_c[0]:.4f}, {_sd_c[1]:.4f}), conditional on z ({_sd_m[0]:.4f}, {_sd_m[1]:.4f}); "
+              f"|corr(mu, z)| max {np.abs(_Cmz / _sd_c[:, None]).max():.2f}  [handoff M4.3; LVD / v1-member prior replaced]")
     mu_pop_current  = mu_pop_prior.copy()
 
     # ── Nσ reference: the initial μ_pop, with its provenance ─────────────────
@@ -3811,6 +3923,9 @@ def run_pop_fit(
     if member_sidx is not None and len(member_sidx) > 0:
         _is_member_arr[member_sidx] = True
     g['is_member']               = _is_member_arr
+    if _MPRIOR is not None:
+        g['p_member_prior']      = _MPRIOR['p']
+        g['p_member']            = _MPRIOR['p_post'] if _MPRIOR.get('p_post') is not None else np.full(solver.n_stars, np.nan)
 
     g.to_csv(output_pfr / 'stellar_astrometry.csv', index=False)
     print(f"  Saved: stellar_astrometry.csv  "
@@ -3982,6 +4097,37 @@ def run_pop_fit(
             'z_sd': [float(v) for v in np.sqrt(np.clip(np.diag(_Cz_f), 0, None))],
             'modes_file': solver.gaia_modes.path, 'modes_md5': solver.gaia_modes.md5, 'modes_meta': solver.gaia_modes.meta,
             'note': 'sigma_mu_pop and the per-star covariances are marginalised over z; prior N(0, I)'}
+    if _MPRIOR is not None:
+        mu_result['member_prior'] = {k: _MPRIOR[k] for k in ('csv', 'col', 'n_prior', 'missing', 'clip', 'bg_floor', 'bg', 'n_decided', 'n_kept_prior') if k in _MPRIOR}
+    if _JPRIOR is not None:
+        # 11-07: prior-vs-data consistency.  With the joint prior the posterior mu marginal is N(mu_post, C_post); removing the prior's
+        # marginal N(m_mu, C_mu) gives the data-only estimate (C_data^-1 = C_post^-1 - C_mu^-1, valid when C_post < C_mu) and the
+        # Mahalanobis distance of the data from the prior, chi2(2) ~ 2 when the HST frame and the Gaia-only field agree.  Sculptor 11-07:
+        # the two were ~5 sigma apart while the combined error was 0.008 mas/yr -- the combined error is meaningless then.
+        _mz = np.load(solver.gaia_modes.path, allow_pickle=True); _Cmu = np.asarray(_mz['popfit_mu_cov'], float); _mmu = np.asarray(_mz['popfit_mu_mean'], float)
+        _Cpost = np.array([[float(mu_result['sigma_mu_pop_ra']) ** 2, 0.0], [0.0, float(mu_result['sigma_mu_pop_dec']) ** 2]])
+        _mupost = np.array([float(mu_result['mu_pop_ra_masyr']), float(mu_result['mu_pop_dec_masyr'])])
+        _pull = _mupost - _mmu; _chi2_pull = float(_pull @ np.linalg.inv(_Cmu) @ _pull)      # posterior vs the prior, in prior sigmas (always defined)
+        _cons = {'m_mu': [float(v) for v in _mmu], 'sd_mu_prior': [float(v) for v in np.sqrt(np.diag(_Cmu))], 'posterior_minus_prior': [float(v) for v in _pull],
+                 'chi2_posterior_vs_prior_2dof': _chi2_pull}
+        print(f"  prior pull: posterior - prior = ({_pull[0]:+.4f}, {_pull[1]:+.4f}) mas/yr = chi2(2) {_chi2_pull:.1f} in prior sigmas"
+              + ('  ** the data moved mu far outside the Gaia-only prior: HST frame tie vs Gaia-only field inconsistent **' if _chi2_pull > 9.21 else ''))
+        try:
+            _Pd = np.linalg.inv(_Cpost) - np.linalg.inv(_Cmu)
+            if np.all(np.linalg.eigvalsh(_Pd) > 0):
+                _Cd = np.linalg.inv(_Pd); _mud = _Cd @ (np.linalg.inv(_Cpost) @ _mupost - np.linalg.inv(_Cmu) @ _mmu)
+                _d = _mud - _mmu; _chi2 = float(_d @ np.linalg.inv(_Cd + _Cmu) @ _d)
+                _cons.update(mu_data=[float(v) for v in _mud], sd_mu_data=[float(v) for v in np.sqrt(np.diag(_Cd))], delta_data_minus_prior=[float(v) for v in _d],
+                             chi2_2dof=_chi2, note='data-only mu = posterior with the prior marginal removed; chi2 of (data - prior) with both covariances')
+                print(f"  prior-vs-data consistency: data-only mu ({_mud[0]:+.4f} ± {np.sqrt(_Cd[0, 0]):.4f}, {_mud[1]:+.4f} ± {np.sqrt(_Cd[1, 1]):.4f}) vs prior "
+                      f"({_mmu[0]:+.4f} ± {np.sqrt(_Cmu[0, 0]):.4f}, {_mmu[1]:+.4f} ± {np.sqrt(_Cmu[1, 1]):.4f}): chi2(2) = {_chi2:.1f}"
+                      + ('  ** INCONSISTENT (> 9.2, p < 0.01): the combined error is not credible **' if _chi2 > 9.21 else ''))
+            else:
+                _cons['note'] = 'posterior not tighter than the prior in every direction: data-only estimate undefined'
+        except np.linalg.LinAlgError as _e:
+            _cons['note'] = f'consistency check failed: {_e}'
+        mu_result['mu_pop_prior_joint'] = {'m_mu': [float(v) for v in _JPRIOR['m_mu']], 'modes_file': solver.gaia_modes.path, 'consistency': _cons,
+                                           'note': 'joint (mu, z) prior from the masked Gaia-only export (handoff M4.3); P_mm replaced the LVD prior'}
     with open(output_pfr / 'mu_pop.json', 'w') as _f:
         json.dump(mu_result, _f, indent=2)
 
@@ -4473,6 +4619,20 @@ def main(argv=None):
                         help='master_v2: per-image cap on HST-only sources, '
                              'ranked by PM precision (default 1000; raise to '
                              'use more faint stars)')
+    parser.add_argument('--mu_pop_prior_from_modes', action='store_true',
+                        help='2026-11-07 (masked handoff M4.3): take the JOINT (mu_dwarf, field) posterior of the masked Gaia-only fit as the prior '
+                             'over (mu_pop, z) from the modes file built by bp3m_run --gaia_popfit_export (replaces --mu_pop_prior_sigma / LVD)')
+    parser.add_argument('--member_prior_csv', type=str, default=None,
+                        help='2026-11-07: per-star PRIOR membership probability from the Gaia-only pop_fit (gal_fitting_results/<key>/'
+                             'membership.csv, column P_prior_dwarf = P(dwarf | position, CMD, flags) before kinematics, no Gaia astrometry). '
+                             'Membership then = P(member | PM) > 0.5 with the member PM likelihood vs a robust Gaussian of the non-member-like '
+                             "stars' free PMs; stars without a prior follow --member_prior_missing.  Outputs p_member_prior / p_member.")
+    parser.add_argument('--member_prior_col', type=str, default='P_prior_dwarf', help='column of --member_prior_csv (default P_prior_dwarf)')
+    parser.add_argument('--member_prior_id_col', type=str, default='source_id', help='Gaia id column of --member_prior_csv (default source_id)')
+    parser.add_argument('--member_prior_clip', type=float, default=0.01, help='priors clipped to [clip, 1 - clip] (default 0.01)')
+    parser.add_argument('--member_prior_missing', type=str, default='seed',
+                        help="stars without a prior (not in the pop_fit sample, HST-only): 'seed' = the usual chi2 rule (default), 'bar', or a probability")
+    parser.add_argument('--member_prior_bg_floor', type=float, default=1.0, help='floor on the background PM sigma per axis (mas/yr, default 1)')
     parser.add_argument('--members_5p_only', action='store_true',
                         help='TEST: bar stars without Gaia PM solutions (2p, '
                              'HST-only) from membership')
@@ -4706,6 +4866,9 @@ def main(argv=None):
         det_chi2_threshold_v2=args.det_chi2_threshold_v2,
         members_hst_only=args.members_hst_only,
         members_5p_only=args.members_5p_only,
+        mu_pop_prior_from_modes=args.mu_pop_prior_from_modes,
+        member_prior_csv=args.member_prior_csv, member_prior_col=args.member_prior_col, member_prior_id_col=args.member_prior_id_col,
+        member_prior_clip=args.member_prior_clip, member_prior_missing=args.member_prior_missing, member_prior_bg_floor=args.member_prior_bg_floor,
         keep_untrusted_members=args.keep_untrusted_members,
         member_bp_rp_min=args.member_bp_rp_min,
         member_bp_rp_max=args.member_bp_rp_max,

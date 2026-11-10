@@ -1,6 +1,7 @@
 # Vendored VERBATIM from the pop_fit session (owner of the Gaia model inputs; handoff GAIA_SYSTEMATICS_BP3M_HANDOFF.md 3.4)
-# source: pop_fit_dev/gaia_v3.py  sha256 bae58041c75cb2e51e8ce3cd1bf39d9063510375a9131518146bfed8f20d6ca0  (copied 2026-10-29)
-# Only change: see the VENDOR NOTE lines (if any).  Re-vendor, never edit, when pop_fit announces a new version.
+# source: pop_fit_review/prod_r5/src/gaia_v3.py (frozen pop_fit_dev snapshot of production round r5, real4c)
+#         sha256 3291af509ffd3a3def1730aa3453d9a321ccc2849b656d2a24fe4665a4d2dbfd  (re-vendored 2026-11-07; was bae58041.. of 10-29)
+# Only change: see the VENDOR NOTE lines.  Re-vendor, never edit, when pop_fit announces a new version.
 """
 Kernel v3 Gaia DR3 error / systematics model for pop_fit (LAB_NOTEBOOK 2.38): the joint star + QSO calibration
 (pop_fit_review/kernel_v3/joint, fit real2) applied exactly as it was trained.
@@ -8,7 +9,8 @@ Kernel v3 Gaia DR3 error / systematics model for pop_fit (LAB_NOTEBOOK 2.38): th
 Per source (production-corrected astrometry: L21, 6p conditioning, qso_sys; pop_fit order pmra, pmdec, plx):
   noise   S_tot = D S D + diag(floor²) + diag(σ_crowd²) + a aᵀ ∘ B_short d²
           D = diag(k_pm, k_pm, k_plx), log k = k0 + k1 (G − 19) + k2 dens + k3 [6p],  dens = log(1 + n10/10),
-          n10 = Gaia sources within 10″ in the field's own (full) download,
+          real4 calibrations (6 coefficients, 11-04): + k4 (RUWE − 1) + k5 min(G − G_bright, 0), G_bright = 13 (RUWE needed),
+          n10 = Gaia 5p/6p sources within 10″ in the field's own (full) download (pop_fit downloads hold no 2p sources),
           σ_crowd = exp(c0 + c1 (G − 19)) dens,  a_c = exp(β_c (G − 19)) × a6 [6p],  d = exp(γ dens).
           The ~3″ short-range term enters as per-source variance (its correlation between distinct members is
           dropped; pairs closer than ~10″ are rare outside crowded cores — report_close_pairs()).
@@ -23,7 +25,7 @@ Per source (production-corrected astrometry: L21, 6p conditioning, qso_sys; pop_
 import json
 import numpy as np
 
-DEFAULT_PATH = None    # VENDOR NOTE: pop_fit's default pointed at the superseded real2 file; bp3m always passes the vendored real2p path
+DEFAULT_PATH = None    # VENDOR NOTE: pop_fit's default pointed at the superseded real2 file; bp3m always passes the vendored kernel path
 PERM = [1, 2, 0]           # pop_fit component j = calibration component PERM[j]  (calibration order plx, pmra, pmdec)
 DEG = np.pi / 180
 
@@ -35,6 +37,10 @@ def load(path=None):
     for k in ('B_short', 'B_mid', 'B_large'):
         c[k + '_pop'] = np.asarray(c[k], float)[np.ix_(PERM, PERM)]
     c['path'] = path or DEFAULT_PATH
+    # 6-coefficient noise models (real4+) must say which sources the RUWE term applies to (real4b: 'stars' - QSOs get
+    # RUWE := 1, as in the calibration's build_patch; kernel_v3/joint_real4b, LAB_NOTEBOOK 11-04)
+    if any(len(c[k]) == 6 for k in ('k_plx', 'k_pm')) and c.get('ruwe_term') not in ('stars', 'all'):
+        raise ValueError(f"{c['path']}: 6-term noise model without 'ruwe_term' ('stars' or 'all')")
     return c
 
 
@@ -59,12 +65,29 @@ def amplitude(cal, G, sol):
     return a * np.where(six, cal['a6'], 1.0)[:, None]
 
 
-def noise_cov(cal, S, G, n10, sol):
+def log_k(cal, v, G, n10, sol, ruwe=None):
+    """log error-inflation factor for coefficient list v (k_plx or k_pm): 4 terms (real2/real3) or 6 (real4: + RUWE, G < 13)."""
+    Gf = np.where(np.isfinite(G), np.asarray(G, float), cal['G_ref'])
+    g = Gf - cal['G_ref']; six = (np.asarray(sol) == 95).astype(float); dens = dens_from_n10(n10)
+    out = v[0] + v[1] * g + v[2] * dens + v[3] * six
+    if len(v) == 6:
+        if ruwe is None:
+            raise ValueError(f"{cal.get('path', 'calibration')}: RUWE / bright noise terms need the sources' RUWE")
+        r = np.asarray(ruwe, float)
+        if not np.isfinite(r).all():
+            raise ValueError('noise model: non-finite RUWE')
+        out = out + v[4] * (r - 1.0) + v[5] * np.minimum(Gf - cal.get('G_bright', 13.0), 0.0)
+    elif len(v) != 4:
+        raise ValueError(f'noise model: {len(v)} k coefficients (expected 4 or 6)')
+    return out
+
+
+def noise_cov(cal, S, G, n10, sol, ruwe=None):
     """(N, 3, 3) total per-source noise covariance (pop order), excluding the member intrinsic dispersion."""
     S = np.asarray(S, float); N = len(S)
     g = np.where(np.isfinite(G), np.asarray(G, float), cal['G_ref']) - cal['G_ref']
-    six = (np.asarray(sol) == 95).astype(float); dens = dens_from_n10(n10)
-    lk = lambda v: v[0] + v[1] * g + v[2] * dens + v[3] * six
+    dens = dens_from_n10(n10)
+    lk = lambda v: log_k(cal, v, G, n10, sol, ruwe)
     kpm, kplx = np.exp(lk(cal['k_pm'])), np.exp(lk(cal['k_plx']))
     D = np.stack([kpm, kpm, kplx], 1)
     out = S * D[:, :, None] * D[:, None, :]
@@ -105,7 +128,7 @@ def smooth_cov(cal, u1, u2):
 
 
 def build_gp_v3(cal, center, extent_deg, star_ra, star_dec, star_G, star_sol, q_ra, q_dec, q_resid, q_S, q_G, q_sol,
-                n_rings=3, max_qso=1500, jitter=1e-12, z_points=None):
+                n_rings=3, max_qso=1500, jitter=1e-12, q_ruwe=None, z_points=None):
     """
     QSO-conditioned smooth field at inducing points and the projection to the sources.
     q_resid (M, 3): QSO pmra − drift, pmdec − drift, plx (pop order); q_S (M, 3, 3) their raw Gaia covariances
@@ -120,9 +143,12 @@ def build_gp_v3(cal, center, extent_deg, star_ra, star_dec, star_G, star_sol, q_
         dq = _theta(_unit([center[0]], [center[1]]), uq)[0]
         keep = np.argsort(dq)[:max_qso]
         uq, q_resid, q_S, q_G, q_sol = uq[keep], q_resid[keep], q_S[keep], q_G[keep], np.asarray(q_sol)[keep]
+        q_ruwe = None if q_ruwe is None else np.asarray(q_ruwe)[keep]
     M = len(uq)
+    if cal.get('ruwe_term') == 'stars':                          # the calibration's RUWE term is for stars only
+        q_ruwe = np.ones(M)
     aq = amplitude(cal, q_G, q_sol)
-    Nq = noise_cov(cal, q_S, q_G, np.zeros(M), q_sol)
+    Nq = noise_cov(cal, q_S, q_G, np.zeros(M), q_sol, q_ruwe)
     Kqq = smooth_cov(cal, uq, uq) * aq[:, :, None, None] * aq[None, None, :, :]
     Kqq = Kqq.reshape(3 * M, 3 * M)
     Nblk = np.zeros((M, 3, M, 3)); Nblk[np.arange(M), :, np.arange(M), :] = Nq

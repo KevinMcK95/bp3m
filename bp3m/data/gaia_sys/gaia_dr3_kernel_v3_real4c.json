@@ -1,0 +1,123 @@
+{
+ "provenance": "kernel_v3 joint fit real4c (tag real4c) = real4b model (real3 inputs + HR24 tier-1 open clusters with free per-cluster sigma_int + CG&B bright-frame correction + RUWE (stars only) / G<13 noise terms + zp node G=11) with the stable kernel parametrisation (log-sd + correlation t, N(0,1) priors) and the large-scale parallax amplitude fixed at 4 uas; started from real4br (verified optimum of real4b, Newton Delta 0.09) mapped exactly, preconditioned by the transformed real4br Hessian; objective = sharded single-device workers (shard_objective.py); sandwich --fix=log_theta_s,Ll[0]",
+ "order": "plx, pmra, pmdec",
+ "G_ref": 19.0,
+ "n10_radius_arcsec": 10.0,
+ "dens": "log(1 + n10/10)",
+ "B_short": [
+  [
+   1.504334219304937e-05,
+   -2.028157254447871e-06,
+   -5.651545953914518e-07
+  ],
+  [
+   -2.028157254447871e-06,
+   5.406300633852479e-06,
+   7.833978314924085e-07
+  ],
+  [
+   -5.651545953914518e-07,
+   7.833978314924085e-07,
+   1.1266674809617532e-05
+  ]
+ ],
+ "B_mid": [
+  [
+   0.0001674031833409431,
+   1.2959718549234228e-06,
+   -2.0575044425664565e-05
+  ],
+  [
+   1.2959718549234228e-06,
+   0.00042028562124533995,
+   -8.215645620542872e-05
+  ],
+  [
+   -2.0575044425664565e-05,
+   -8.215645620542872e-05,
+   0.0004333858013629829
+  ]
+ ],
+ "B_large": [
+  [
+   1.6000000000000016e-05,
+   -1.5932156007755806e-05,
+   -7.065123097428334e-06
+  ],
+  [
+   -1.5932156007755806e-05,
+   8.602456121455159e-05,
+   6.110091162167468e-06
+  ],
+  [
+   -7.065123097428334e-06,
+   6.110091162167468e-06,
+   0.00017802531010592038
+  ]
+ ],
+ "theta_short_deg": 0.0005555883578115058,
+ "theta_mid_deg": 0.1935818007867809,
+ "theta_large_deg": 12.0,
+ "gamma_short": 1.6013651423638817,
+ "beta_plx": 0.25564267313866795,
+ "beta_pm": 0.08308203117804153,
+ "a6": 1.7688585339880352,
+ "k_plx": [
+  0.03895521363201903,
+  -0.00958323461522253,
+  0.10943119230548842,
+  0.04646962238703423,
+  0.5805027021883877,
+  -0.5123534876392282
+ ],
+ "k_pm": [
+  0.04361827825368782,
+  -0.00993914886469169,
+  0.07335631453505352,
+  0.03149626378236023,
+  0.6006938774611811,
+  -0.23575690505773603
+ ],
+ "G_bright": 13.0,
+ "floor_plx": 0.00639731015435308,
+ "floor_pm": 0.014698074188614619,
+ "crowd_plx": [
+  -10.611511684945624,
+  -0.5588272135811798
+ ],
+ "crowd_pm": [
+  -2.40242508987691,
+  0.24254725327952711
+ ],
+ "zp_nodes": [
+  11.0,
+  13.0,
+  16.0,
+  18.0,
+  19.5,
+  21.0
+ ],
+ "zp": [
+  -0.0007943643178998866,
+  0.011135534871482111,
+  0.007827366512522223,
+  0.005336835025941758,
+  0.011891486777544188,
+  0.004587421081601878
+ ],
+ "kernel_forms": {
+  "short": "B_short exp(-\u03b8/\u03b8_short) d_i d_j, d = exp(\u03b3 dens)",
+  "mid": "B_mid / (1 + \u03b8/\u03b8_mid)",
+  "large": "B_large exp(-\u03b8/\u03b8_large)",
+  "amplitude": "a_c(G) = exp(\u03b2_c (G \u2212 19)) \u00d7 a6 [6p]",
+  "k": "log k = k0 + k1 (G\u221219) + k2 dens + k3 [6p] + k4 (RUWE \u2212 1) + k5 min(G \u2212 G_bright, 0)",
+  "zp": "zp(G) for all stars (subtract), nodes zp_nodes",
+  "crowd": "\u03c3 = exp(c0 + c1 (G\u221219)) dens"
+ },
+ "n10_sources": "all",
+ "n10_definition": "other gaiadr3.gaia_source entries (any astrometric solution, any G) within 10 arcsec, server-side count (pop_fit_dev/n10_all.py); QSOs n10 = 0",
+ "bright_frame": "Cantat-Gaudin & Brandt 2021 correction applied to G < 13 proper motions of all calibration stars (pm_ICRF = pm_DR3 - delta)",
+ "noise_terms": "log k = k0 + k1 (G-19) + k2 dens + k3 [6p] + k4 (RUWE-1) + k5 min(G-13, 0); the k4 RUWE term applies to STARS only (QSOs: RUWE := 1); zp(G) applies to all stars",
+ "ruwe_term": "stars",
+ "kernel_parametrisation": "B = D R D: log sd per component + normalised-Cholesky correlation parameters t (rho = t/sqrt(1+t^2)) with N(0,1) priors on t; B_large[plx,plx] = (4 uas)^2 FIXED from the cross-patch covariance of patch-mean parallax residuals (checks_1104/real4_val/plx_large_scale.py: QSO-QSO 4.1 uas, 2-sigma upper 7.1)"
+}

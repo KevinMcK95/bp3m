@@ -382,7 +382,10 @@ def ensure_modes(field_csvs, model_copies, centre, half_diag_deg, model, lib_dir
                              qso_table=ensure_table(lib_dir, gaia_tap_server))   # local selection from the all-sky table (10-29)
     import hashlib
     fp_key = (hashlib.sha256(np.round(np.concatenate([p.ravel() for p in polys]), 7).tobytes()).hexdigest()[:16] if polys else 'full-table')
-    out = model_copies[0].parent / f'{stem}_gaia_field_modes_{model}.npz'
+    # 11-07: the footprint key is part of the NAME, not only of the sidecar check: image-subset runs of the same field (single filter /
+    # pointing tests) used to rebuild and overwrite one file, and a later pop fit on the full set then failed in gaia_modes.align
+    # ('N Gaia sources with a PM are not in the mode file'); the masked-export file derives its name from this one and inherits the key.
+    out = model_copies[0].parent / f'{stem}_gaia_field_modes_{model}_fp{fp_key[:8]}.npz'
     side = Path(str(out) + '.json')
     if out.exists() and side.exists():
         m = json.loads(side.read_text())

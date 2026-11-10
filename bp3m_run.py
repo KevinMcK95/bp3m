@@ -466,7 +466,7 @@ def _parse_args():
                          'bp3m-v2 and the pop fits inherit it.  The field sidecar keeps the canonical list.')
     bp.add_argument('--gaia_corrected', type=str, default=None,
                     help='Build (or reuse) and use the BP3M-native corrected Gaia table of this model for every stage '
-                         '(bp3m/gaia_corrected.py, handoff 3.4 / 7): v3real3 (kernel-v3 real3 values + covariance AS GIVEN, all-source '
+                         '(bp3m/gaia_corrected.py, handoff 3.4 / 7): v3real4c (the FINAL DR3 model: real4c kernel, 6-term noise incl. RUWE / G < 13, CG&B 2021 bright frame; 11-07), v3real3 (kernel-v3 real3 values + covariance AS GIVEN, all-source '
                          'n10 counted server-side, positions x measured k_pos), v3real3_fab (positions x Fabricius), v3real3_mc '
                          '(median-centred 6p conditioning); the real2p family v3real2p / _gm / _fab / _mc and corrvals '
                          '(corrected values, published errors) for A/B.  Downloads a conditioning sample around the field '
@@ -477,6 +477,24 @@ def _parse_args():
                          '(spec floor=modes;modes=<npz>, the per-star VB21 floor off).  Later stages inherit it.')
     bp.add_argument('--gaia_modes_pad_arcsec', type=float, default=20.0,
                     help='Padding around the image footprints for the Gaia sources that get field modes (default 20 arcsec)')
+    bp.add_argument('--gaia_popfit_prior', type=str, default=None, metavar='RUN_DIR',
+                    help='With --gaia_field_modes (2026-11-07, user): replace the QSO-only conditioning of the field modes by the Gaia-only '
+                         'pop_fit posterior of this run directory (gal_fitting_results/<key>/<key>_trace.nc): its GP field, free 6p PM offset and '
+                         'magnitude / colour trends, with their joint posterior covariance, as the modes file (bp3m/gaia_popfit_prior.py; '
+                         'no solver change).  Needs --gaia_popfit_key and --gaia_popfit_gp_inputs.  Later stages inherit the file.')
+    bp.add_argument('--gaia_popfit_export', type=str, default=None, metavar='NPZ',
+                    help='2026-11-07 (handoff GAIA_MASKED_POPFIT_BP3M_HANDOFF.md): the MASKED Gaia-only fit\'s masked_astrometry_export.npz as the '
+                         'field-modes file (field at its inducing points, 6p offset, trends, with the joint posterior; no QSO conditioning of '
+                         'BP3M\'s own, M4.2) and the joint (mu_dwarf, field) prior for the pop-fit stage (popfit_mu_* arrays, M4.3).  With '
+                         '--gaia_field_modes; exclusive with --gaia_popfit_prior.  --gaia_popfit_inflate / --gaia_popfit_terms apply.')
+    bp.add_argument('--gaia_popfit_key', type=str, default=None, help='pop_fit run key of the field (e.g. leo_1)')
+    bp.add_argument('--gaia_popfit_gp_inputs', type=str, default=None, metavar='NPZ',
+                    help="pop_fit's `fit.py --dump-gp-inputs` file of that run (its conditioning QSOs, centre, extent, n_rings, calibration): "
+                         'the GP is rebuilt from it and must reproduce the stored gp_sys_center draws (hard error otherwise)')
+    bp.add_argument('--gaia_popfit_inflate', type=float, default=1.0,
+                    help='Factor on the imported posterior covariance (>= 1; the same Gaia stars entered the pop_fit: double counting)')
+    bp.add_argument('--gaia_popfit_terms', type=str, default='gp,6p,trends',
+                    help="Which pop_fit terms enter: comma list of gp, 6p, trends (default all three)")
     bp.add_argument('--qso_anchors_csv', type=str, nargs='+', default=None,
                     help='QSO anchor CSV(s) to use instead of the vetted canonical ones (a Gaia-model arm builds its own from '
                          'the corrected copy).  Hard error if missing.')
@@ -865,6 +883,29 @@ def main():
         from bp3m.gaia_corrected import MODELS as _gc_models
         if _gc_models.get(getattr(args, 'gaia_corrected', None) or '', (None,) * 4)[2] != 'v3_noise_cov':
             raise SystemExit('--gaia_field_modes needs --gaia_corrected v3real3* / v3real2p* (the modes are conditioned in the v3 convention)')
+    if getattr(args, 'gaia_popfit_export', None):
+        if getattr(args, 'gaia_popfit_prior', None):
+            raise SystemExit('--gaia_popfit_export and --gaia_popfit_prior are exclusive')
+        if not getattr(args, 'gaia_field_modes', False):
+            raise SystemExit('--gaia_popfit_export needs --gaia_field_modes (it replaces the modes file)')
+        if not Path(args.gaia_popfit_export).exists():
+            raise SystemExit(f'--gaia_popfit_export {args.gaia_popfit_export}: no such file')
+        if args.gaia_popfit_inflate < 1.0:
+            raise SystemExit('--gaia_popfit_inflate must be >= 1')
+        args.gaia_popfit_terms = tuple(t.strip() for t in args.gaia_popfit_terms.split(',') if t.strip())
+    if getattr(args, 'gaia_popfit_prior', None):
+        if not getattr(args, 'gaia_field_modes', False):
+            raise SystemExit('--gaia_popfit_prior needs --gaia_field_modes (it replaces the modes file)')
+        if not (args.gaia_popfit_key and args.gaia_popfit_gp_inputs):
+            raise SystemExit('--gaia_popfit_prior needs --gaia_popfit_key and --gaia_popfit_gp_inputs')
+        if not Path(args.gaia_popfit_gp_inputs).exists():
+            raise SystemExit(f'--gaia_popfit_gp_inputs {args.gaia_popfit_gp_inputs}: no such file')
+        _pt = Path(args.gaia_popfit_prior) / 'gal_fitting_results' / args.gaia_popfit_key / f'{args.gaia_popfit_key}_trace.nc'
+        if not _pt.exists():
+            raise SystemExit(f'--gaia_popfit_prior: no trace {_pt}')
+        if args.gaia_popfit_inflate < 1.0:
+            raise SystemExit('--gaia_popfit_inflate must be >= 1')
+        args.gaia_popfit_terms = tuple(t.strip() for t in args.gaia_popfit_terms.split(',') if t.strip())
     if getattr(args, 'gaia_model', None) is not None:
         from bp3m.gaia_model import GaiaModel, set_current
         _gm = GaiaModel.parse(args.gaia_model)
@@ -1343,6 +1384,16 @@ def main():
         _hd = max(float(_c0.separation(_SC(p[0] * _u.deg, p[1] * _u.deg)).deg) + 0.5 * float(np.hypot(p[2], p[3])) for p in args.pointings)
         _modes = _gc_modes([_gaia_csv_path_for(*p) for p in args.pointings], _gc_copies, _cen, _hd, args.gaia_corrected,
                            lib_dir=args.lib_dir, image_files=_imgs, pad_arcsec=args.gaia_modes_pad_arcsec)
+        if getattr(args, 'gaia_popfit_export', None):
+            # 11-07 (handoff M1-M6): the MASKED Gaia-only fit's export as the modes file (+ joint mu prior for the pop-fit stage)
+            from bp3m.gaia_popfit_prior import ensure_masked_export_modes as _pf_masked
+            _modes = _pf_masked(_modes, [_gaia_csv_path_for(*p) for p in args.pointings], args.gaia_popfit_export, args.gaia_corrected,
+                                inflate=args.gaia_popfit_inflate, terms=args.gaia_popfit_terms)
+        if getattr(args, 'gaia_popfit_prior', None):
+            # 11-07 (user): the Gaia-only pop_fit posterior (GP field, 6p offset, trends) as the modes file instead of the QSO-only conditioning
+            from bp3m.gaia_popfit_prior import ensure_popfit_modes as _pf_modes
+            _modes = _pf_modes(_modes, [_gaia_csv_path_for(*p) for p in args.pointings], args.gaia_popfit_prior, args.gaia_popfit_key,
+                               args.gaia_popfit_gp_inputs, args.gaia_corrected, inflate=args.gaia_popfit_inflate, terms=args.gaia_popfit_terms)
         _m0 = _gm_cur()
         _gm_setc(_GMod(cov=_m0.cov, floor='modes', modes=str(Path(_modes).resolve()), zp=_m0.zp))   # absolute: later stages may run elsewhere
         print(f'  Gaia field modes ({len(_imgs)} images): {Path(_modes).name} -> model {_gm_cur().spec}')
