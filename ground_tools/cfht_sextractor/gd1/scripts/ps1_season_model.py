@@ -5,7 +5,8 @@ trend); rho_season(m) and rho_night(m) = the same-season (other night) and same-
 Writes calib_ps1/season_model.json (used by build_full_v2.py GD1_PS1_EPOCH=1; G bin centres serve as PS1 detection-mag knots)."""
 import json, numpy as np, pandas as pd
 from pathlib import Path
-Q = Path(__file__).resolve().parents[1] / 'calib_ps1'; T = pd.read_csv(Q / 'season_cov.csv')
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+Q = GD1_DIR / 'calib_ps1'; T = pd.read_csv(Q / 'season_cov.csv')
 d = T[T.cls == 'diff_season']; ro = float(np.average(d.rho, weights=d.n_stars))
 out = dict(rho_obj=ro, knots_m=[], rho_season=[], rho_night=[], source='season_cov.csv (held-out Gaia stars, PS1 pilot)')
 for (lo, hi), g in T.groupby(['G_lo', 'G_hi']):

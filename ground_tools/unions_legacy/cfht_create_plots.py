@@ -15,6 +15,7 @@ Usage
 """
 
 import argparse
+import os
 import sys
 from pathlib import Path
 import numpy as np
@@ -22,9 +23,10 @@ import pandas as pd
 from multiprocessing import Pool
 import logging
 
-XMATCH_ROOT  = Path('/home/jupyter-kmckinnon/data_bootes/bp3m/CFHT/UNIONS/Gaia_xmatch')
-RESULTS_ROOT = Path('/home/jupyter-kmckinnon/data_bootes/bp3m/CFHT/UNIONS/bp3m_results')
-SCRIPT_DIR   = Path('/home/jupyter-kmckinnon/data_bootes/bp3m/CFHT/UNIONS')
+from gt_paths import data_root, work_root   # ground_tools/common/paths.py: raw inputs $GROUND_DATA_ROOT, products $GROUND_WORK_ROOT
+XMATCH_ROOT  = work_root('CFHT', 'UNIONS') / 'Gaia_xmatch'
+RESULTS_ROOT = work_root('CFHT', 'UNIONS') / 'bp3m_results'
+SCRIPT_DIR   = Path(__file__).resolve().parent   # this code dir (cwd of the cfht_align_detectors.py subprocesses)
 
 logging.basicConfig(level=logging.INFO, format='[%(asctime)s] %(message)s', datefmt='%H:%M:%S')
 logger = logging.getLogger(__name__)
@@ -74,7 +76,7 @@ def create_plots_for_expnum(expnum, run_if_missing=False):
                 log_file.parent.mkdir(parents=True, exist_ok=True)
                 with open(log_file, 'w') as logf:
                     result = subprocess.run(
-                        ['conda', 'run', '-n', 'bp3m-test', 'python', 'cfht_align_detectors.py',
+                        ['conda', 'run', '-n', os.environ.get('BP3M_ENV', 'bp3m-test'), 'python', 'cfht_align_detectors.py',
                          '--expnum', str(expnum)],
                         cwd=SCRIPT_DIR,
                         stdout=logf,
@@ -100,7 +102,7 @@ def create_plots_for_expnum(expnum, run_if_missing=False):
         log_file.parent.mkdir(parents=True, exist_ok=True)
         with open(log_file, 'w') as logf:
             result = subprocess.run(
-                ['conda', 'run', '-n', 'bp3m-test', 'python', 'cfht_align_detectors.py',
+                ['conda', 'run', '-n', os.environ.get('BP3M_ENV', 'bp3m-test'), 'python', 'cfht_align_detectors.py',
                  '--expnum', str(expnum), '--plot'],
                 cwd=SCRIPT_DIR,
                 stdout=logf,

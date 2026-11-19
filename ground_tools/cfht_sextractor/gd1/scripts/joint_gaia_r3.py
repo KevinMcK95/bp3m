@@ -31,12 +31,13 @@ from bp3m import gaia_corrected as GC, gaia_modes as GM
 from bp3m.pipeline import qso_vetting as QV
 from bp3m.pipeline.secular_aberration import secular_aberration_pm
 
-G = Path(__file__).resolve().parents[1]
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+G = GD1_DIR
 TAG = sys.argv[1]
 STEPS = sys.argv[2:] or ['sample', 'field', 'qso', 'n10', 'build', 'modes']
 D = G / 'joint' / TAG; OUT = D / 'gaia_r3'; OUT.mkdir(parents=True, exist_ok=True)
 MODEL = 'v3real3'
-LIB = Path('/bootes_raid6/users/kmckinnon/bp3m_lib')
+from gt_paths import lib_dir; LIB = lib_dir()   # $BP3M_HOME/config.toml lib_dir, else $GROUND_DATA_ROOT/../bp3m_lib (read only)
 log = lambda *a: print(time.strftime('%F %T'), *a, flush=True)
 
 

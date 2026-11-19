@@ -20,7 +20,8 @@ from concurrent.futures import ProcessPoolExecutor
 sys.path.insert(0, str(Path(__file__).parent))
 import calib_frame_v2 as C2, calib_full_v2 as F2, gaia5d
 from calib_frame import fit_half
-G = Path(__file__).resolve().parents[1]; MAS = 3.6e6
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+G = GD1_DIR; MAS = 3.6e6
 AST = Path(os.environ.get('GD1_ASTROM_DIR', G / 'astrom_v2'))          # 11-02: v3 test = calib_sdss/v3test
 OD = G / os.environ.get('GD1_ERRDIAG_BASE', 'calib_sdss') / ('errdiag' + os.environ.get('GD1_ERRDIAG_SFX', '')); OD.mkdir(parents=True, exist_ok=True)
 if gaia5d.mode() == '5d' and OD.resolve().parent == (G / 'calib_sdss').resolve(): raise SystemExit('cfht_err_diag 5D into calib_sdss/ (PM-only v3): set GD1_ERRDIAG_BASE')

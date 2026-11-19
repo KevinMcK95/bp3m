@@ -5,8 +5,9 @@
 # catalogue whose owner pid is gone is stale and is re-claimed; a frame whose download is logged FAIL is skipped.
 # Usage: run_lanes_locked.sh <dir> <list> <NL> <NJ> '<download-log glob>'   (dir = the data/ out/ parent; list lines "<g> <expnum>")
 D=$1; LIST=$2; NL=${3:-2}; NJ=${4:-8}; DLG=$5
-cd "$D" || exit 1; S=$(cd "$(dirname "$0")" 2>/dev/null; pwd); R=/home/jupyter-kmckinnon/data_bootes/bp3m/cfht_sextractor/scripts
-export PATH=/home/jupyter-kmckinnon/.conda/envs/sextr_cfht/bin:$PATH
+S=$(cd "$(dirname "$0")" 2>/dev/null; pwd); R=$S          # R = this scripts/ dir (run_frame.sh next to this script)
+. "$S/../../common/paths.sh"; gt_guard_output "$D"; gt_sextr_path   # <dir> is written (out/, claims); sex / psfex from $SEXTR_BIN
+cd "$D" || exit 1
 n=$(grep -c . "$LIST")
 claim() {    # $1 = g, $2 = e; 0 = claimed by this lane
   local c=out/$1/.claim_$2; mkdir -p "out/$1"

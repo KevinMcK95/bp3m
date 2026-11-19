@@ -15,7 +15,8 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 sys.path.insert(0, str(Path(__file__).parent))
 from ps1_casjobs import session, _Scrubbed
-G = Path(__file__).resolve().parents[1]; OUT = G / 'external/ps1_dr2'; OUT.mkdir(parents=True, exist_ok=True)
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+G = GD1_DIR; OUT = G / 'external/ps1_dr2'; OUT.mkdir(parents=True, exist_ok=True)
 DCOLS = ('objID detectID imageID filterID obsTime xPos yPos xPosErr yPosErr ra dec raErr decErr pltScale posAngle airMass expTime zp '
          'psfFlux psfFluxErr psfQfPerfect psfChiSq psfMajorFWHM psfMinorFWHM psfTheta extNSigma sky infoFlag infoFlag2 infoFlag3').split()
 OCOLS = ('o.objID o.raMean o.decMean o.raMeanErr o.decMeanErr o.epochMean o.nDetections o.qualityFlag o.objInfoFlag ' +

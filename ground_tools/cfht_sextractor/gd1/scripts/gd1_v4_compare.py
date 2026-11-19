@@ -10,7 +10,8 @@ matplotlib.use('Agg'); import matplotlib.pyplot as plt
 from pathlib import Path
 from astropy.table import Table
 from concurrent.futures import ProcessPoolExecutor
-G = Path(__file__).resolve().parents[1]; F = G / 'full'; OUT = F / 'compare_v4_v3'; OUT.mkdir(exist_ok=True); MAS = 3.6e6
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+G = GD1_DIR; F = G / 'full'; OUT = F / 'compare_v4_v3'; OUT.mkdir(exist_ok=True); MAS = 3.6e6
 NPROC = int(sys.argv[1]) if len(sys.argv) > 1 else 4
 rs = lambda z: 1.4826 * np.median(np.abs(z - np.median(z))) if len(z) else np.nan
 S = {}

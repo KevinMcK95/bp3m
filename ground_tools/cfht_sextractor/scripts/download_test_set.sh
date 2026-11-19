@@ -1,6 +1,6 @@
 #!/bin/bash
-# The prototype test set (see README). Run from cfht_sextractor/. Groups download in parallel (~1 MB/s per stream from CADC).
-S=scripts/download_cadc.sh
+# The prototype test set (see README). Run from your work dir ($GROUND_WORK_ROOT/cfht_sextractor). Groups download in parallel (~1 MB/s per stream from CADC).
+S=$(cd "$(dirname "$0")" && pwd)/download_cadc.sh; . "$(dirname "$S")/../../common/paths.sh"; gt_guard_output "$PWD"
 $S data/AndXII_Ibata2005 810404p 810405p 810406p 810410p 810411p 810412p &
 $S data/AndXIV_PAndAS2010 1235141p 1235142p 1235325p 1235326p &
 $S data/AndXII_CFIS 2161592p 2161757p &

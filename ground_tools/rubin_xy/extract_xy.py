@@ -25,9 +25,10 @@ from scipy.spatial import cKDTree
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 
-R = Path('/home/jupyter-kmckinnon/data_bootes/bp3m/Rubin/LSST'); FD = R / 'full_det'; OUT = R / 'full_xy'
-CAL = R / 'calib_explore'; LIB = Path('/bootes_raid6/users/kmckinnon/bp3m_lib')
-sys.path.insert(0, str(CAL)); sys.path.insert(0, str(CAL / 'cal1102'))
+sys.path.insert(0, str(Path(__file__).resolve().parent))          # ground_tools/rubin_xy (rubin_resid, gt_paths)
+from gt_paths import data_root, lib_dir, guard_output
+R = data_root('Rubin', 'LSST'); FD = R / 'full_det'; OUT = R / 'full_xy'   # read-only inputs ($GROUND_DATA_ROOT); writes are guarded
+CAL = R / 'calib_explore'; LIB = lib_dir()
 import rubin_resid as RR
 MAS = 3.6e6; T2016 = 57388.5; MATCH = 0.25
 PAT = re.compile(r'_ra(?P<ra>-?[\d.]+)_dec(?P<dec>[+-]?[\d.]+)_w(?P<w>[\d.]+)_h(?P<h>[\d.]+)_G0\.0_gaia\.csv$')
@@ -124,7 +125,7 @@ def colours(D):
 
 
 def run(f):
-    t0 = time.time(); od = OUT / f; od.mkdir(parents=True, exist_ok=True)
+    t0 = time.time(); od = guard_output(OUT / f); od.mkdir(parents=True, exist_ok=True)
     if not (FD / f / 'query.json').exists() or not (FD / f / 'Gaia' / '.done').exists():
         raise SystemExit(f'{f}: complete-detector sources or Gaia not finished')
     G, cp, npz = gaia_model(f)

@@ -84,7 +84,8 @@ if CALIB == 'v4':
     for _v in (PS1_CAL, PS1_SEASON, os.environ.get('GD1_ERRMODEL_DIR', 'calib_sdss_v4/errmodel'), os.environ.get('GD1_SDIR', SDIR)):
         if '_v4' not in _v: raise ValueError(f'GD1_CALIB=v4 but input / output {_v!r} is not a v4 product')
 # v3 (11-02): per-detection CFHT error model (astrom_v3 components, a(SNR) on the centroid term, shared per-star-night term)
-EMD = Path(os.environ.get('GD1_ERRMODEL_DIR', str(Path(__file__).resolve().parents[1] / ('calib_sdss_v4/errmodel' if CALIB == 'v4' else 'calib_sdss/errmodel'))))
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+EMD = Path(os.environ.get('GD1_ERRMODEL_DIR', str(GD1_DIR / ('calib_sdss_v4/errmodel' if CALIB == 'v4' else 'calib_sdss/errmodel'))))
 _SC = json.load(open(EMD / 'scale_model.json')); _NM = json.load(open(EMD / 'night_model.json'))     # hard error if absent
 def a_of_snr(snr): return np.interp(np.log10(np.clip(snr, 1, None)), _SC['log_snr_knots'], _SC['a'])
 def rho_n_of_snr(snr, ax): return np.interp(np.log10(np.clip(snr, 1, None)), _NM['log_snr_knots'], _NM[f'rho_n_{ax}'])   # per star-night (corr.)
@@ -94,12 +95,12 @@ def rho_s_of_snr(snr, ax): return np.interp(np.log10(np.clip(snr, 1, None)), _NM
 PHOTCAL = os.environ.get('GD1_PHOTCAL', '1') == '1'
 SDIR = os.environ.get('GD1_SDIR', SDIR)   # 10-29: release rebuild with provenance columns -> strips_v2p (PMs must equal strips_v2)
 AST_BANDS = ['r', 'i', 'g'] if G_ASTROM else ['r', 'i']
-G = Path(__file__).resolve().parents[1]; OUT = G / 'full'; (OUT / SDIR).mkdir(parents=True, exist_ok=True)
+G = GD1_DIR; OUT = G / 'full'; (OUT / SDIR).mkdir(parents=True, exist_ok=True)
 MAS = 3.6e6; MARGIN = 11 / 3600
 T_LS, T_SDSS = 2017.0, 2003.0
 T_PS1 = 2012.0   # 11-02: PS1 DR2 mean-photometry epoch (objects' epochMean 2010-2014; a 1-yr offset moves a 10 mas/yr star 0.01")
 PS1_TILES = {(round(float(l.split()[0]), 2), round(float(l.split()[1]), 2)) for fn in ('full_tiles.txt', 'pilot_tiles.txt')
-             for l in open(Path(__file__).resolve().parents[1] / 'external/ps1_dr2' / fn) if l.strip()}   # the fetched footprint
+             for l in open(GD1_DIR / 'external/ps1_dr2' / fn) if l.strip()}   # the fetched footprint
 PS1_MISSING = {(132.0, 14.5), (147.0, 31.5), (175.5, 49.5), (178.5, 51.5), (198.5, 57.5)}   # fetch failures (MAST 500): coverage gap, never filled
 def load_ps1_obj(ra_lo, ra_hi, de_lo, de_hi):
     """PS1 DR2 ObjectThin + MeanObject rows (external/ps1_dr2/obj_<tile>, 0.5-deg tiles, nDetections >= 3) over the region; the

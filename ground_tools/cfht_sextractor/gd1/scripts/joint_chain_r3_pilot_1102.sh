@@ -1,4 +1,7 @@
 #!/bin/bash
+# kmckinnon-specific, reference only: gates on kmckinnon's ssh_jobs GDC training job (186_v7dR_train_retry2) and his live
+# bp3m checkout; paths are NOT made configurable.  Use joint_chain_1105.sh as the template for new joint chains.
+[ "$(id -un)" = jupyter-kmckinnon ] || { echo "$0: kmckinnon-specific, reference only (see header)" >&2; exit 1; }
 # GD-1 joint solve, kernel-v3 real3 Gaia prior: pilot arms (11-02; LAB draft LAB_drafts/gd1_joint_r3_1102.md, status gd1/joint/JOINT_R3_STATUS.md).
 # ONE sequential chain with internal gates (ssh runner 11-02 pitfall): small steps wait for slice anon + peak <= 45 GB; full-domain solves
 # (~34-38 GB) wait for the GDC training 186_v7dR_train_retry2 to have ended (done/ or failed/ .end) AND slice anon < 20 GB.

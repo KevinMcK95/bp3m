@@ -12,7 +12,8 @@ For the v3ps1 arms the selection columns come from pm_rows.parquet and the Gaia 
 every candidate must match exactly once, and the member count must equal the selection's members.csv)."""
 import os, numpy as np, pandas as pd, pyarrow.dataset as ds, pyarrow.parquet as pq
 from pathlib import Path
-G = Path('/home/jupyter-kmckinnon/data_bootes/bp3m/cfht_sextractor/gd1'); O = G / 'full'
+from gd1_common import GD1_DIR as G   # $GROUND_WORK_ROOT/cfht_sextractor/gd1
+G = Path(G); O = G / 'full'
 INPUTS = {'r1': dict(sel='select_final_v2p', release=G / 'release/r1/gd1_megacam_r1.parquet', sfx='', n=(7520, 2296), label='release r1'),
           'v3ps1': dict(sel='select_final_v3ps1', strips='strips_v3ps1', sfx='_v3ps1', label='v3ps1 build, p0 arm'),
           'v3ps1p2': dict(sel='select_final_v3ps1_ps1p2', strips='strips_v3ps1', sfx='_v3ps1p2', label='v3ps1 build, p2 arm'),

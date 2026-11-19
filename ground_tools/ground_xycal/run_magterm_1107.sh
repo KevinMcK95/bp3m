@@ -1,4 +1,8 @@
 #!/bin/bash
+# kmckinnon-specific, reference only: dated orchestration of kmckinnon's runs (his cgroup memory gates, BP3M_HOME, frozen
+# src_c0c1eb7 snapshot / live checkout, ssh_jobs runner, live MegaCam lanes); paths are NOT made configurable.  Run the gxy
+# steps directly instead (see ground_tools/HANDOFF_CODE_NOTES.md).
+[ "$(id -un)" = jupyter-kmckinnon ] || { echo "$0: kmckinnon-specific, reference only (see header)" >&2; exit 1; }
 # 11-07: (1) Rubin stage B regression with the 9th change (term OFF): p2b_pool.py vs stage_b.py on current data, then test_regress_rubin.py b;
 # (2) PS1 sigma_M scan for the per-VD magnitude term (P2B_MAG_TERM), z band, fold 0, es1, validate_cov (held-out Gaia).
 G=/home/jupyter-kmckinnon/data_bootes/bp3m/ground_xycal; X=/home/jupyter-kmckinnon/data_bootes/bp3m/Rubin/LSST/calib_explore/xy

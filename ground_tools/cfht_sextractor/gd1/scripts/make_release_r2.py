@@ -14,7 +14,8 @@ import sys, json, time, numpy as np, pandas as pd, pyarrow as pa, pyarrow.parque
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 from gd1_common import to_gd1
-G = Path(__file__).resolve().parents[1]; F = G / 'full'; TAG = sys.argv[1] if len(sys.argv) > 1 else 'r2'
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+G = GD1_DIR; F = G / 'full'; TAG = sys.argv[1] if len(sys.argv) > 1 else 'r2'
 SRC = F / 'strips_joint_r3'; PH = F / 'strips_v2p'; SEL = F / 'select_final_joint_r3'; OUT = G / 'release' / TAG
 if (OUT / f'gd1_megacam_pm_{TAG}.parquet').exists(): raise SystemExit(f'{OUT} already has the catalogue (not overwritten)')
 OUT.mkdir(parents=True, exist_ok=True)

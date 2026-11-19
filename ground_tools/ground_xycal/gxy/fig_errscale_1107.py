@@ -4,7 +4,8 @@
 (c) per (visit, detector) shift of bright (<16) minus faint (18.5-20) calibrators: total and detector-persistent rms (vd_struct, arm without es1)."""
 import re, numpy as np, pandas as pd, matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt
 from pathlib import Path
-R = Path(__file__).resolve().parents[1]; E = R / 'errscale'; L = R / 'logs'
+import sys; sys.path.insert(0, str(Path(__file__).resolve().parents[1])); from gxy.gt_paths import work_root
+R = work_root('ground_xycal'); E = R / 'errscale'; L = R / 'logs'
 C1, C2, INK, MUT = '#2a78d6', '#eb6834', '#0b0b0b', '#52514e'
 fig, ax = plt.subplots(1, 3, figsize=(16, 4.8))
 gb = [(0, 17), (17, 18), (18, 19), (19, 20), (20, 21)]; gx = [16.5, 17.5, 18.5, 19.5, 20.5]  # G < 17 plotted at 16.5

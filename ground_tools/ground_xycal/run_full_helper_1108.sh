@@ -1,4 +1,8 @@
 #!/bin/bash
+# kmckinnon-specific, reference only: dated orchestration of kmckinnon's runs (his cgroup memory gates, BP3M_HOME, frozen
+# src_c0c1eb7 snapshot / live checkout, ssh_jobs runner, live MegaCam lanes); paths are NOT made configurable.  Run the gxy
+# steps directly instead (see ground_tools/HANDOFF_CODE_NOTES.md).
+[ "$(id -un)" = jupyter-kmckinnon ] || { echo "$0: kmckinnon-specific, reference only (see header)" >&2; exit 1; }
 # 11-08 helper lanes for run_full_1108.sh phase 1: the SAME steps / markers (logs/full_1108/), but taking the largest unstarted fields
 # first (the main lanes go smallest-first), so the dense bulge fields' Gaia builds overlap the main lanes instead of trailing them.
 # A field counts as started when its <F>.gaia_base.log or <F>.gaia_r4c.log exists; the helper keeps a buffer: it never takes one of the

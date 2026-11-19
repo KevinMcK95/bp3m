@@ -9,7 +9,8 @@ import sys, time, numpy as np, pandas as pd
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from astroquery.sdss import SDSS
-G = Path(__file__).resolve().parents[1]; OUT = G / 'external/sdss_dr17_astrom'; OUT.mkdir(parents=True, exist_ok=True)
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+G = GD1_DIR; OUT = G / 'external/sdss_dr17_astrom'; OUT.mkdir(parents=True, exist_ok=True)
 tiles = [tuple(r) for r in pd.read_csv(G / 'external/ls_dr10/tiles.csv')[['ra0', 'dec0']].itertuples(index=False)]; T = 0.5
 PC = ('objID, fieldID, run, rerun, camcol, field, mode, type, clean, flags, flags_r, resolveStatus, ra, dec, raErr, decErr, '
       'rowc_r, colc_r, rowcErr_r, colcErr_r, offsetRa_r, offsetDec_r, offsetRa_g, offsetDec_g, '

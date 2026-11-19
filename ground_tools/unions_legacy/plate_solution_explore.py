@@ -16,8 +16,9 @@ import matplotlib.pyplot as plt
 import matplotlib.gridspec as gridspec
 from pathlib import Path
 
-CAT  = Path('/home/jupyter-kmckinnon/data_bootes/bp3m/CFHT/UNIONS/cat_files/1796233p.photcal.cat')
-OUT  = Path('/home/jupyter-kmckinnon/data_bootes/bp3m/CFHT/UNIONS')
+from gt_paths import data_root, work_root   # ground_tools/common/paths.py: raw inputs $GROUND_DATA_ROOT, products $GROUND_WORK_ROOT
+CAT  = data_root('CFHT', 'UNIONS', 'cat_files', '1796233p.photcal.cat')   # read only
+OUT  = work_root('CFHT', 'UNIONS')
 
 # ── 1. Load catalog ───────────────────────────────────────────────────────────
 

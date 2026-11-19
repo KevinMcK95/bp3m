@@ -2,7 +2,7 @@
 Each frame is approximated as a 1x1 deg square centred on its plane centre in (phi1, phi2)."""
 import numpy as np, pandas as pd
 import matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt
-B = '/home/jupyter-kmckinnon/data_bootes/bp3m/cfht_sextractor/gd1/coverage'
+from gd1_common import G1; B = f'{G1}/coverage'   # $GROUND_WORK_ROOT/cfht_sextractor/gd1/coverage
 d = pd.read_csv(f'{B}/gd1_wide_planes.csv')
 d['band'] = d.energy_bandpassName.astype(str).str.split('.').str[0]
 d['year'] = 2000 + (d.time_bounds_lower - 51544.5) / 365.25

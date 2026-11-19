@@ -1,4 +1,8 @@
 #!/bin/bash
+# kmckinnon-specific, reference only: dated orchestration of kmckinnon's runs (his cgroup memory gates, BP3M_HOME, frozen
+# src_c0c1eb7 snapshot / live checkout, ssh_jobs runner, live MegaCam lanes); paths are NOT made configurable.  Run the gxy
+# steps directly instead (see ground_tools/HANDOFF_CODE_NOTES.md).
+[ "$(id -un)" = jupyter-kmckinnon ] || { echo "$0: kmckinnon-specific, reference only (see header)" >&2; exit 1; }
 # 11-10: resume the Jupyter-side ground jobs after a server / Jupyter-service restart, in the order that keeps the claim dirs right
 # (memory project_ground_xycal "Restart recipe").  Each driver is started only if its pid file does not point at a live process.
 #   1 run_full_1110.sh            (rm -rf's claim_p1 / claim_sa at its start -> must come first)

@@ -33,7 +33,8 @@ from scipy.optimize import brentq
 sys.path.insert(0, str(Path(__file__).parent))
 import calib_frame_v2 as C2, calib_full_v2 as F2, gaia5d
 from calib_frame import fit_half
-G = Path(__file__).resolve().parents[1]; MAS = 3.6e6
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+G = GD1_DIR; MAS = 3.6e6
 AST = Path(os.environ.get('GD1_ASTROM_DIR', G / 'astrom_v3')); OD = Path(os.environ.get('GD1_ERRMODEL_DIR', G / 'calib_sdss/errmodel'))
 if gaia5d.mode() == '5d' and OD.resolve() == (G / 'calib_sdss/errmodel').resolve(): raise SystemExit('cfht_err_model 5D into calib_sdss/errmodel (PM-only v3): set GD1_ERRMODEL_DIR')
 OD.mkdir(parents=True, exist_ok=True); NPROC = int(os.environ.get('GD1_NPROC', '8'))

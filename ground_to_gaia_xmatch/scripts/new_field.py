@@ -23,12 +23,16 @@ adapter's non-recursive glob would miss — this script flattens it.
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
 from pathlib import Path
 
 import numpy as np
 
-DEFAULT_ROOT = Path('/home/jupyter-kmckinnon/data_bootes/bp3m/Rubin/LSST')
+# Output root for new LSST fields: $GROUND_WORK_ROOT/Rubin/LSST when set, else kmckinnon's historical default (refused for
+# other users by the guard below).
+DEFAULT_ROOT = (Path(os.environ['GROUND_WORK_ROOT']) / 'Rubin' / 'LSST' if os.environ.get('GROUND_WORK_ROOT')
+                else Path('/home/jupyter-kmckinnon/data_bootes/bp3m/Rubin/LSST'))
 
 # Padding beyond the LSST footprint for the Gaia box, in degrees.  One LSST
 # detector is ~0.23 deg across, so half a detector plus slack.
@@ -154,6 +158,8 @@ def main(argv=None):
     args = p.parse_args(argv)
 
     field_root = args.root / args.name
+    from ..layout import guard_field_root          # never kmckinnon's tree for other users
+    guard_field_root(field_root)
     field_root.mkdir(parents=True, exist_ok=True)
     print(f'field root: {field_root}')
 

@@ -7,10 +7,11 @@ from scipy.spatial import cKDTree
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 
-ROOT = Path('/home/jupyter-kmckinnon/data_bootes/bp3m/ground_xycal'); FIELDS = ROOT / 'fields'
-RUBIN = Path('/home/jupyter-kmckinnon/data_bootes/bp3m/Rubin/LSST'); FULL_XY = RUBIN / 'full_xy'; FULL_DET = RUBIN / 'full_det'
+from .gt_paths import data_root, work_root, lib_dir   # ground_tools/common/paths.py
+ROOT = work_root('ground_xycal'); FIELDS = ROOT / 'fields'          # outputs: $GROUND_WORK_ROOT/ground_xycal (was kmckinnon's ground_xycal)
+RUBIN = data_root('Rubin', 'LSST'); FULL_XY = RUBIN / 'full_xy'; FULL_DET = RUBIN / 'full_det'
 GS = RUBIN / 'ground_surveys'
-sys.path.insert(0, str(RUBIN / 'calib_explore' / 'xy')); sys.path.insert(0, str(RUBIN / 'calib_explore'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'rubin_xy'))   # ground_tools/rubin_xy: extract_xy, p2a_vd_cv, rubin_resid, make_tiles (copies of the Rubin calib_explore code)
 import extract_xy as EX                                    # propagate (5D), MAS, T2016 -- imported, never copied
 MAS = EX.MAS
 log = lambda *a: print(time.strftime('%m-%d %H:%M:%S'), *a, flush=True)
@@ -125,7 +126,7 @@ def in_box(ra, dec, box, inset_deg=0.01):
 
 
 def tiles_for(ra, de, r, T):
-    sys.path.insert(0, str(GS / 'scripts')); from make_tiles import tiles_for as tf
+    from make_tiles import tiles_for as tf                 # ground_tools/rubin_xy/make_tiles.py (on sys.path above)
     return tf(ra, de, r, T)
 
 

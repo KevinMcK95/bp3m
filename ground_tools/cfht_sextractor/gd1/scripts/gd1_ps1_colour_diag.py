@@ -8,7 +8,8 @@ Outputs full/diag_ps1_colours_1102/ (diag.json, csv tables, figures)."""
 import sys, glob, json, os, numpy as np, pandas as pd, matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt
 from pathlib import Path
 import pyarrow.parquet as pq
-G = Path(__file__).resolve().parents[1]; O = G / 'full'; P1 = O / 'select_final_v3ps1_ps1p'; P0 = O / 'select_final_v3ps1'
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+G = GD1_DIR; O = G / 'full'; P1 = O / 'select_final_v3ps1_ps1p'; P0 = O / 'select_final_v3ps1'
 OUT = O / 'diag_ps1_colours_1102'; OUT.mkdir(exist_ok=True)
 sys.path.insert(0, str(Path(__file__).parent)); from gd1_common import RCOEF
 TR = json.load(open(O / 'gd1_track_full.json')); P1RANGE = TR['phi1_range']

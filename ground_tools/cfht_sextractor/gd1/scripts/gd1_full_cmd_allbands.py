@@ -39,7 +39,8 @@ from pathlib import Path
 import astropy.units as u
 from astropy.coordinates import SkyCoord, Galactocentric, Galactic, CartesianRepresentation
 sys.path.insert(0, str(Path(__file__).parent)); from gd1_common import to_gd1, RCOEF, iso_mask
-G = Path(__file__).resolve().parents[1]; O = G / 'full'; S_ = O / 'select_allbands'; S_.mkdir(exist_ok=True)
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+G = GD1_DIR; O = G / 'full'; S_ = O / 'select_allbands'; S_.mkdir(exist_ok=True)
 TR = json.load(open(O / 'gd1_track_full.json')); P = {k: np.array(TR[k]) for k in ('phi2_poly', 'mu1_poly', 'mu2_poly', 'dm_poly')}
 SC = pd.read_csv(O / 'pm_scale.csv'); P1RANGE = TR['phi1_range']
 ON, OFF, SIGMAX, CELL, NSIG, W0 = 0.25, (0.75, 3.0), 2.5, 0.05, 3.0, 0.06

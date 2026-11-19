@@ -14,7 +14,8 @@ import sys, glob, json, numpy as np, pandas as pd, matplotlib; matplotlib.use('A
 from pathlib import Path
 from scipy.ndimage import gaussian_filter
 sys.path.insert(0, str(Path(__file__).parent)); from gd1_common import to_gd1, ebv_sfd, RCOEF, load_iso
-G = Path(__file__).resolve().parents[1]; O = G / 'full'
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+G = GD1_DIR; O = G / 'full'
 g = pd.concat([pd.read_parquet(f) for f in sorted(glob.glob(str(G / 'gaia_tiles/tile_*.parquet')))], ignore_index=True).drop_duplicates('source_id')
 g = g[(g.astrometric_params_solved >= 31) & (g.ruwe < 1.4) & np.isfinite(g.pmra)].reset_index(drop=True)
 C = np.stack([np.stack([g.pmra_error ** 2, g.pmra_pmdec_corr * g.pmra_error * g.pmdec_error], -1),

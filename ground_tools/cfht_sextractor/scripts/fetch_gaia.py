@@ -1,9 +1,12 @@
 """Fetch Gaia DR3 sources (with full 5p covariance terms) in a box around a frame centre; cache as CSV.
 Usage: python -I fetch_gaia.py <name> <ra> <dec> <half_width_deg>"""
 import sys, os
+sys.path.append(os.path.dirname(os.path.abspath(__file__)))   # run with python -I: script dir is not on sys.path
+from gt_paths import work_root
 from astroquery.gaia import Gaia
 name, ra, dec, hw = sys.argv[1], *map(float, sys.argv[2:5])
-out = f'/home/jupyter-kmckinnon/data_bootes/bp3m/cfht_sextractor/validation/gaia/{name}.csv'
+out = f'{work_root("cfht_sextractor", "validation", "gaia")}/{name}.csv'
+os.makedirs(os.path.dirname(out), exist_ok=True)
 if os.path.exists(out):
     sys.exit(0)
 Gaia.ROW_LIMIT = -1

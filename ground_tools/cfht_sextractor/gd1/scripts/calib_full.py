@@ -7,7 +7,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 import calib_frame
 from ldac import read_ldac
-G = Path(__file__).resolve().parents[1]; OUT = G / 'astrom_full'; OUT.mkdir(exist_ok=True)
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+G = GD1_DIR; OUT = G / 'astrom_full'; OUT.mkdir(exist_ok=True)
 
 def gaia_near(ra0, dec0, r=1.3):
     hw = r / np.cos(np.radians(dec0)); parts = []

@@ -9,7 +9,8 @@ Reads full/strips, full/select/*, full/gd1_track_full.json, full/pm_scale.csv.""
 import sys, glob, json, numpy as np, pandas as pd, matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent)); from gd1_common import RCOEF, load_iso
-G = Path(__file__).resolve().parents[1]; O = G / 'full'; S_ = O / 'select'
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+G = GD1_DIR; O = G / 'full'; S_ = O / 'select'
 TR = json.load(open(O / 'gd1_track_full.json')); P = {k: np.array(TR[k]) for k in ('phi2_poly', 'mu1_poly', 'mu2_poly', 'dm_poly')}
 LOC = json.load(open(S_ / 'locus.json')); SC = pd.read_csv(O / 'pm_scale.csv'); CN = pd.read_csv(S_ / 'counts.csv')
 X = pd.read_parquet(S_ / 'candidates.parquet'); GA = pd.read_parquet(S_ / 'gaia_only_candidates.parquet')

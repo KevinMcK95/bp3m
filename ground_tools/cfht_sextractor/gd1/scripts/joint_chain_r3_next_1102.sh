@@ -1,4 +1,7 @@
 #!/bin/bash
+# kmckinnon-specific, reference only: gates on kmckinnon's ssh_jobs GDC training job (186_v7dR_train_retry2) and his live
+# bp3m checkout; paths are NOT made configurable.  Use joint_chain_1105.sh as the template for new joint chains.
+[ "$(id -un)" = jupyter-kmckinnon ] || { echo "$0: kmckinnon-specific, reference only (see header)" >&2; exit 1; }
 # GD-1 joint solve, stage after the real3 pilot (exec'd by joint_chain_r3_pilot_1102.sh when it finishes; same ssh job 188).
 # Spur tiles first; the pilot arm C1 (PS1 stage C, ~43 GB) + eval of all pilot arms LAST (cores phi1 -40..-22 in 3-deg cores, domain = r/i exposures within core half-width + 0.7 deg, as the pilot),
 # then (if gd1/joint/TILES_STREAM exists) the listed stream tiles.  Per tile: joint_prep (sextr_cfht, ~18 GB) -> joint_prep_sdss ->

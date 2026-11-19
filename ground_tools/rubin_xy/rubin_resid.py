@@ -20,7 +20,8 @@ from astropy.time import Time
 from astropy.coordinates import get_body_barycentric
 from scipy.spatial import cKDTree
 
-R = Path('/home/jupyter-kmckinnon/data_bootes/bp3m/Rubin/LSST'); OUT = R / 'calib_explore'
+sys.path.insert(0, str(Path(__file__).resolve().parent)); from gt_paths import data_root, guard_output
+R = data_root('Rubin', 'LSST'); OUT = R / 'calib_explore'   # read-only inputs ($GROUND_DATA_ROOT); writes are guarded
 LAT, LON = np.radians(-30.2446), -70.7494                        # Rubin (Cerro Pachon), deg east
 MAS = 3.6e6
 log = lambda *a: print(time.strftime('%F %T'), *a, flush=True)
@@ -98,7 +99,7 @@ def wls_affine(xs, ys, xg, yg, w):
 
 
 def run(f):
-    t0 = time.time(); od = OUT / f; od.mkdir(parents=True, exist_ok=True)
+    t0 = time.time(); od = guard_output(OUT / f); od.mkdir(parents=True, exist_ok=True)
     S = load_sources(f); V = load_vd(f); G = load_gaia(f)
     log(f'{f}: {len(S)} clean sources ({int(S.point.sum())} point), {len(V)} visit-detectors, {len(G)} Gaia calibrators')
     S = S.merge(V[['visit', 'detector', 'ra', 'dec', 'zenithDistance', 'skyRotation', 'seeing', 'expMidptMJD']].rename(columns={'ra': 'ra_c', 'dec': 'dec_c'}),

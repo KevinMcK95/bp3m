@@ -4,7 +4,8 @@ significance Z (unchanged by dividing by S), (2) the smoothed selection function
 Reads full/diag_faint_track_1102/arm_sf/maps.npz (gd1_faint_track_arm.py); writes arm_sf/fig_sf_spur_snr.png.  No new fitting."""
 import numpy as np, matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt
 from pathlib import Path
-import os; D = Path(__file__).resolve().parents[1] / 'full' / {'v3ps1': 'diag_faint_track_1102', 'v4ps1': 'diag_faint_track_v4ps1'}[os.environ.get('GD1_FT_BUILD', 'v3ps1')] / 'arm_sf'; z = np.load(D / 'maps.npz'); ext = z['ext']   # 11-03 build setting (GD1_FT_BUILD)
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+import os; D = GD1_DIR / 'full' / {'v3ps1': 'diag_faint_track_1102', 'v4ps1': 'diag_faint_track_v4ps1'}[os.environ.get('GD1_FT_BUILD', 'v3ps1')] / 'arm_sf'; z = np.load(D / 'maps.npz'); ext = z['ext']   # 11-03 build setting (GD1_FT_BUILD)
 fig, ax = plt.subplots(3, 2, figsize=(16, 9.5), sharex=True, sharey=True, layout='constrained')
 for j, (c, lab) in enumerate((('gaia_pm', 'With Gaia DR3 PMs (r$_0$ < 21)'), ('new', 'No Gaia PM (new, r$_0$ < 23)'))):
     k = f'lspsf_{c}_Csd_sel'; d, Z, S = z[k + '_dens'], z[k + '_Z'], z[k + '_Sbar']

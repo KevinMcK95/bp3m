@@ -11,7 +11,8 @@ one CFHT season).  Outputs carry the suffix _sdss; pm_scale_sdss.csv is per (src
 import numpy as np, pandas as pd, matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt
 from pathlib import Path
 import os
-G = Path(__file__).resolve().parents[1]; O = G / 'full'
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+G = GD1_DIR; O = G / 'full'
 BUILD = os.environ.get('GD1_BUILD', 'v1')                      # v2 (10-27): build_full_v2 strips (SDSS epochs always on; v2g = + g astrometry)
 SD = os.environ.get('GD1_SDSS_EPOCH', '0') == '1' or BUILD in ('v2', 'v2g', 'v2p', 'v3', 'v3ps1', 'v4', 'v4ps1')
 SDIR, SFX = {'v2': ('strips_v2', '_v2'), 'v2g': ('strips_v2g', '_v2g'), 'v2p': ('strips_v2p', '_v2p'), 'v3': ('strips_v3', '_v3'), 'v3ps1': ('strips_v3ps1', '_v3ps1'), 'v4': ('strips_v4', '_v4'), 'v4ps1': ('strips_v4ps1', '_v4ps1')}.get(BUILD, ('strips_sdss', '_sdss') if SD else ('strips', ''))   # 11-02 v3: per-detection error model

@@ -1,4 +1,8 @@
 #!/bin/bash
+# kmckinnon-specific, reference only: dated orchestration of kmckinnon's runs (his cgroup memory gates, BP3M_HOME, frozen
+# src_c0c1eb7 snapshot / live checkout, ssh_jobs runner, live MegaCam lanes); paths are NOT made configurable.  Run the gxy
+# steps directly instead (see ground_tools/HANDOFF_CODE_NOTES.md).
+[ "$(id -un)" = jupyter-kmckinnon ] || { echo "$0: kmckinnon-specific, reference only (see header)" >&2; exit 1; }
 # 11-07 05:40: full cross-telescope spot set on the FINAL posterior code (QR elimination per visit, exact Ni, gap-checked gauge cut).
 # param_var now = the dense J H+ J^T, SDSS COSMOS median 1.0001).  Supersedes the base (02:20) and the stopped g4c chain.
 G=/home/jupyter-kmckinnon/data_bootes/bp3m/ground_xycal; cd $G; ts() { date '+%m-%d %H:%M:%S'; }

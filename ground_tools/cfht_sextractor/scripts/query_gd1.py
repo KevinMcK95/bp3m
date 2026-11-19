@@ -1,6 +1,7 @@
 """Find public/proprietary CFHT MegaPrime calibrated (p) planes intersecting the GD-1 stream (|phi2|<1.5 deg, -65<phi1<5)
 in the Koposov+2010 frame (rotation matrix hard-coded, as in gala GD1Koposov10)."""
 import numpy as np, pandas as pd, pyvo
+from gt_paths import work_root
 R = np.array([[-0.4776303088, -0.1738432154, 0.8611897727],
               [0.510844589, -0.8524449229, 0.111245042],
               [0.7147776536, 0.4930681392, 0.4959603976]])
@@ -41,5 +42,5 @@ c = np.array([cen(p) for p in df.position_bounds])
 df['ra_c'], df['dec_c'] = c[:, 0], c[:, 1]
 df['phi1'], df['phi2'] = to_gd1(df.ra_c.values, df.dec_c.values)
 df = df.drop(columns='position_bounds')
-df.to_csv('/home/jupyter-kmckinnon/data_bootes/bp3m/cfht_sextractor/gd1_megaprime_planes.csv', index=False)
+work_root('cfht_sextractor').mkdir(parents=True, exist_ok=True); df.to_csv(work_root('cfht_sextractor') / 'gd1_megaprime_planes.csv', index=False)
 print(len(df))

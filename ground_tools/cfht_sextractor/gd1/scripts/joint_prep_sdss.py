@@ -13,7 +13,8 @@ from pathlib import Path
 from astropy.time import Time
 from astropy.coordinates import get_body_barycentric
 from scipy.spatial import cKDTree
-G = Path(__file__).resolve().parents[1]
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+G = GD1_DIR
 TAG = sys.argv[1] if len(sys.argv) > 1 else 'pilot_m18'
 D = G / 'joint' / TAG
 MAS = 3.6e6

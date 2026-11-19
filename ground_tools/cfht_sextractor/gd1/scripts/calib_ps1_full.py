@@ -39,7 +39,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 import calib_ps1 as CP
 from calib_sdss import fit_errors
 
-G = Path(__file__).resolve().parents[1]; IN = CP.IN
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+G = GD1_DIR; IN = CP.IN
 RUN = Path(os.environ.get('PS1F_RUN', G / 'calib_ps1_full')); OUT = Path(os.environ.get('PS1F_OUT', G / 'external/ps1_dr2_cal_full'))
 import gaia5d
 if gaia5d.mode() == '5d' and (RUN.resolve() == (G / 'calib_ps1_full').resolve() or OUT.resolve() == (G / 'external/ps1_dr2_cal_full').resolve()):
@@ -374,7 +375,7 @@ def stage_season():
     """ps1_season_cov.py and ps1_season_model.py, unchanged except their directory (calib_ps1 -> RUN)."""
     for s in ('ps1_season_cov.py', 'ps1_season_model.py'):
         src = open(Path(__file__).parent / s).read()
-        old = "Q = Path(__file__).resolve().parents[1] / 'calib_ps1'"
+        old = "Q = GD1_DIR / 'calib_ps1'"
         if src.count(old) != 1: raise RuntimeError(f'{s}: directory line not found exactly once')
         src = src.replace(old, f"Q = Path({str(RUN)!r})")
         exec(compile(src, s, 'exec'), {'__name__': '__main__', '__file__': str(Path(__file__).parent / s)})

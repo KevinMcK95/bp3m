@@ -6,7 +6,8 @@ fig_ps1_halfwidth.png  per PS1 colour: (1) residual from the held-out locus vs r
 fig_ps1_arm_scores.png held-out scores p0 / p1 / p2 (if select_final_v3ps1_ps1p2 exists): tbox + all (area norm) and tboxe + tol1u (ctrl)."""
 import numpy as np, pandas as pd, matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt
 from pathlib import Path
-G = Path(__file__).resolve().parents[1]; O = G / 'full'; D = O / 'diag_ps1_colours_1102'
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+G = GD1_DIR; O = G / 'full'; D = O / 'diag_ps1_colours_1102'
 R = pd.read_parquet(D / 'rows_diag.parquet')
 PSK = ['ps_gr', 'ps_ri', 'ps_iz', 'ps_zy']; RED = dict(ps_gr='r', ps_ri='i', ps_iz='z', ps_zy='y'); LAB = dict(ps_gr='g−r', ps_ri='r−i', ps_iz='i−z', ps_zy='z−y')
 NON = ['ls_gr', 'ls_rz', 'ls_ri', 'ls_iz', 'sd_ug', 'sd_gr', 'sd_ri', 'ga_bprp']

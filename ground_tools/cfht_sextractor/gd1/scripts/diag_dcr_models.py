@@ -20,7 +20,8 @@ from val_common import tangent, gaia_match, fit_poly, DEG2MAS2
 from ldac import read_ldac, ccd_headers
 from diag_turbulence import gaia_near
 from diag_colour import par_angle
-G = Path(__file__).resolve().parents[1]; Q = G / 'calib_sdss'; MAS = 3.6e6
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+G = GD1_DIR; Q = G / 'calib_sdss'; MAS = 3.6e6
 QK = [2, 15, 35, 50, 65, 85, 98]
 mad = lambda x: 1.4826 * np.median(np.abs(x - np.median(x)))
 

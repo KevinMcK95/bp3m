@@ -1,4 +1,8 @@
 #!/bin/bash
+# kmckinnon-specific, reference only: dated orchestration of kmckinnon's runs (his cgroup memory gates, BP3M_HOME, frozen
+# src_c0c1eb7 snapshot / live checkout, ssh_jobs runner, live MegaCam lanes); paths are NOT made configurable.  Run the gxy
+# steps directly instead (see ground_tools/HANDOFF_CODE_NOTES.md).
+[ "$(id -un)" = jupyter-kmckinnon ] || { echo "$0: kmckinnon-specific, reference only (see header)" >&2; exit 1; }
 # 11-07 08:55: ground side of the RUWE-node position table (bp3m/data/gaia_sys/kpos_hst_real4c.json, Leo I validated 08:47).
 # Waits for the qpost chain (SPOT FIXPOST DONE) and the PS1 qes1_g4cfm validate re-run (pid 646332) -- they read the current g4c
 # tables -- then rebuilds every gaia_big v3real4c variant (gaia_big.variant: bp3m's cache key forces the corrected table rebuild; the

@@ -7,7 +7,8 @@ for reference, and A0 vs v2p on stars without SDSS epochs (reproduction check).
 Output gd1/joint/<TAG>/eval.csv, eval_repro.json, fig_joint_eval.png.  Usage: joint_eval.py <TAG> [arms...]"""
 import sys, json, numpy as np, pandas as pd, matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt
 from pathlib import Path
-G = Path(__file__).resolve().parents[1]
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+G = GD1_DIR
 TAG = sys.argv[1]; ARMS = sys.argv[2:] or ['A0', 'A1', 'A1np', 'B0', 'B1']
 OUTSFX = __import__('os').environ.get('JOINT_EVAL_SUFFIX', '')          # 11-02: write eval<sfx>.csv / fig_joint_eval<sfx>.png (keep the 10-30 files)
 D = G / 'joint' / TAG

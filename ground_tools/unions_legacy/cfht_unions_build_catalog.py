@@ -27,9 +27,11 @@ import time
 
 # ── Paths ─────────────────────────────────────────────────────────────────────
 
-BASE     = Path('/home/jupyter-kmckinnon/data_bootes/bp3m/CFHT/UNIONS')
-CAT_DIR  = BASE / 'cat_files'
-SUM_FILE = BASE / 'cfis.r.sum'
+from gt_paths import data_root, work_root   # ground_tools/common/paths.py: raw inputs $GROUND_DATA_ROOT, products $GROUND_WORK_ROOT
+SRC      = data_root('CFHT', 'UNIONS')   # raw inputs, read only
+BASE     = work_root('CFHT', 'UNIONS')   # outputs
+CAT_DIR  = SRC / 'cat_files'
+SUM_FILE = SRC / 'cfis.r.sum'
 
 OUT_DETECTORS = BASE / 'cfht_unions_detectors.csv'
 OUT_SOURCES   = BASE / 'cfht_unions_sources.csv'

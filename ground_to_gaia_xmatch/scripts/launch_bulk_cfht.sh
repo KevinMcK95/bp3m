@@ -1,7 +1,7 @@
 #!/bin/bash
 # Launch N detached bulk workers over the CFHT/UNIONS archive.
 #
-#   bash launch_bulk_cfht.sh [n_workers]      # default 4
+#   FIELD_ROOT=<your field root> bash launch_bulk_cfht.sh [n_workers]      # default 4
 #
 # Notes on the launch mechanism, learned the hard way:
 #   * `conda run` CAPTURES stdout by default and only emits it on exit, so a
@@ -15,8 +15,14 @@
 # any time to restart dead workers.
 set -u
 
-REPO=/bootes_raid6/users/kmckinnon/claude/bp3m
-FIELD_ROOT=/home/jupyter-kmckinnon/data_bootes/bp3m/CFHT/UNIONS
+# REPO: the checkout this script lives in (override with env REPO).  FIELD_ROOT: REQUIRED env var, the CFHT field root
+# that every worker WRITES into (xmatch/, align/, bulk_logs/); e.g. $GROUND_WORK_ROOT/UNIONS_g2g with read-only links to
+# the UNIONS inputs.  BP3M_ENV: conda env name (default bp3m-test).
+REPO=${REPO:-$(readlink -f "$(dirname "$(readlink -f "$0")")/../..")}
+FIELD_ROOT=${FIELD_ROOT:?set FIELD_ROOT to your own CFHT field root (it is written to)}
+. "$REPO/ground_tools/common/paths.sh"
+gt_guard_output "$FIELD_ROOT"
+BP3M_ENV=${BP3M_ENV:-bp3m-test}
 LOGDIR="$FIELD_ROOT/bulk_logs"
 NW=${1:-4}
 
@@ -24,7 +30,7 @@ mkdir -p "$LOGDIR"
 
 for i in $(seq 0 $((NW - 1))); do
     LOG="$LOGDIR/worker_$(printf '%03d' "$i").log"
-    PYTHONPATH="$REPO" setsid nohup conda run --no-capture-output -n bp3m-test \
+    PYTHONPATH="$REPO" setsid nohup conda run --no-capture-output -n "$BP3M_ENV" \
         python -u -m ground_to_gaia_xmatch.scripts.run_bulk \
         --instrument cfht --field-root "$FIELD_ROOT" \
         --n-workers "$NW" --worker-id "$i" --no-plots \

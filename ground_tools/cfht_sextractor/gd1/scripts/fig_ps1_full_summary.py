@@ -8,7 +8,8 @@ matplotlib.use('Agg'); import matplotlib.pyplot as plt
 from pathlib import Path
 import sys; sys.path.insert(0, str(Path(__file__).parent))
 from gd1_common import to_gd1
-G = Path('/home/jupyter-kmckinnon/data_bootes/bp3m/cfht_sextractor/gd1'); F = G / 'calib_ps1_full'; P = G / 'calib_ps1'
+from gd1_common import GD1_DIR as G   # $GROUND_WORK_ROOT/cfht_sextractor/gd1
+G = Path(G); F = G / 'calib_ps1_full'; P = G / 'calib_ps1'
 OUT = G / 'external/ps1_dr2_cal_full'
 VF, VP = pd.read_csv(F / 'validation.csv'), pd.read_csv(P / 'validation.csv')
 E = np.arange(-80, 21, 1.0); H = {fl: np.zeros(len(E) - 1) for fl in 'grizy'}; Hall = np.zeros(len(E) - 1)

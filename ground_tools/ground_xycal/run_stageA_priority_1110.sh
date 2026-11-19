@@ -1,4 +1,8 @@
 #!/bin/bash
+# kmckinnon-specific, reference only: dated orchestration of kmckinnon's runs (his cgroup memory gates, BP3M_HOME, frozen
+# src_c0c1eb7 snapshot / live checkout, ssh_jobs runner, live MegaCam lanes); paths are NOT made configurable.  Run the gxy
+# steps directly instead (see ground_tools/HANDOFF_CODE_NOTES.md).
+[ "$(id -un)" = jupyter-kmckinnon ] || { echo "$0: kmckinnon-specific, reference only (see header)" >&2; exit 1; }
 # 11-10 (user: "the most important telescope/dataset to calibrate first is Rubin, then CFHT, then ps1, then SDSS").  Stage A + the
 # model-independent census survey by survey in that order, on every field ON DISK (user: "use the currently on-disk fields ... adding in
 # observations when we have them downloaded and processed").  Replaces run_full_1110.sh's stage-A lanes, which interleave Rubin and PS1

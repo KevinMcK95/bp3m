@@ -10,7 +10,8 @@ import os, json, numpy as np, pandas as pd, matplotlib; matplotlib.use('Agg'); i
 from pathlib import Path
 from scipy.ndimage import gaussian_filter
 BSFX = {'v2': '_v2', 'v2g': '_v2g', 'v2p': '_v2p', 'v3': '_v3', 'v3ps1': '_v3ps1', 'v4': '_v4', 'v4ps1': '_v4ps1'}.get(os.environ.get('GD1_BUILD', 'v1'), '')     # 10-27: v2 build -> select_final_v2/
-G = Path(__file__).resolve().parents[1]; O = G / 'full'; S_ = O / ('select_final' + BSFX + {'1': '_ps1p', '2': '_ps1p2'}.get(os.environ.get('GD1_PS1_PHOT', '0'), '') + ('_smoke' if os.environ.get('GD1_SMOKE') else ''))
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+G = GD1_DIR; O = G / 'full'; S_ = O / ('select_final' + BSFX + {'1': '_ps1p', '2': '_ps1p2'}.get(os.environ.get('GD1_PS1_PHOT', '0'), '') + ('_smoke' if os.environ.get('GD1_SMOKE') else ''))
 TR = json.load(open(O / 'gd1_track_full.json')); PHI2 = np.array(TR['phi2_poly'])
 MBE = np.array([16, 18, 19, 20, 20.5, 21, 21.5, 22, 23, 24.5]); CELL = 0.05; ON, OFF, SKY = 0.25, (0.75, 3.0), 3.0
 B1, B2 = 0.5, 0.1     # map bins in phi1, dphi2 (deg)

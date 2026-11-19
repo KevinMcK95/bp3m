@@ -44,6 +44,8 @@ def main(argv=None):
     p.add_argument('--field-root', required=True, type=Path, nargs='+')
     p.add_argument('--dry-run', action='store_true')
     args = p.parse_args(argv)
+    from ..layout import guard_field_root          # outputs hang off --field-root: never kmckinnon's tree for others
+    guard_field_root(args.field_root)
 
     total = 0
     for fr in args.field_root:

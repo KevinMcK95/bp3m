@@ -14,7 +14,8 @@ from pathlib import Path
 from scipy.spatial import cKDTree
 sys.path.insert(0, str(Path(__file__).parent))
 import calib_frame_v4, gaia5d
-G = Path(__file__).resolve().parents[1]; OUT = Path(os.environ.get('GD1_ASTROM_OUT', G / 'astrom_v4')); OUT.mkdir(exist_ok=True)
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+G = GD1_DIR; OUT = Path(os.environ.get('GD1_ASTROM_OUT', G / 'astrom_v4')); OUT.mkdir(exist_ok=True)
 LST = pd.read_csv(G / 'external/ls_dr10/tiles.csv')
 
 def gaia_near(ra0, dec0, r=1.3):

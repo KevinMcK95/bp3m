@@ -1,6 +1,7 @@
 """MegaPrime g/r/i planes in the box RA 205-225, Dec 50-62 (CFHTLS-Wide W3 and the GD-1 track north of it), with
 GD-1 (Koposov+10) coordinates of each plane centre and public status."""
 import numpy as np, pandas as pd, pyvo
+from gt_paths import work_root
 R = np.array([[-0.4776303088, -0.1738432154, 0.8611897727], [0.510844589, -0.8524449229, 0.111245042],
               [0.7147776536, 0.4930681392, 0.4959603976]])
 def to_gd1(ra, dec):
@@ -28,7 +29,7 @@ t['band'] = t.energy_bandpassName.astype(str).str.split('.').str[0]
 t = t[t.band.isin(['g', 'r', 'i'])]
 t['phi1'], t['phi2'] = to_gd1(t.ra.values, t.dec.values)
 t['year'] = 2000 + (t.time_bounds_lower - 51544.5) / 365.25
-t.to_csv('/home/jupyter-kmckinnon/data_bootes/bp3m/cfht_sextractor/w3_planes.csv', index=False)
+work_root('cfht_sextractor').mkdir(parents=True, exist_ok=True); t.to_csv(work_root('cfht_sextractor') / 'w3_planes.csv', index=False)
 pd.set_option('display.width', 250); print(len(t)); print(t.groupby('proposal_id').agg(title=('proposal_title', lambda x: str(x.iloc[0])[:30]), n=('productID', 'size'), bands=('band', lambda x: ''.join(sorted(set(x)))), dmax=('dec', 'max'), p2min=('phi2', 'min'), p2max=('phi2', 'max'), y0=('year', 'min'), y1=('year', 'max')).to_string())
 print('max Dec', t.dec.max(), 'max phi2', t.phi2.max())
 print(t.sort_values('phi2', ascending=False).head(15)[['target_name', 'productID', 'energy_bandpassName', 'year', 'ra', 'dec', 'phi1', 'phi2', 'dataRelease']].to_string())

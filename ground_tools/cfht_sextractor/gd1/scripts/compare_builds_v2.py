@@ -5,7 +5,8 @@ robust pull sd per build (quoted errors, no pm_scale).  Class = v1 span class fo
 Output calib_sdss/v2test/compare_builds.csv + fig_compare_builds.png."""
 import glob, numpy as np, pandas as pd, pyarrow.parquet as pq, matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt
 from pathlib import Path
-G = Path(__file__).resolve().parents[1]; O = G / 'full'; OUT = G / 'calib_sdss/v2test'
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+G = GD1_DIR; O = G / 'full'; OUT = G / 'calib_sdss/v2test'
 C = ['gaia_id', 'r_new', 'r_old', 'i_new', 'i_old', 'pmra', 'pmdec', 'pm_cxx', 'pm_cyy', 'span', 'n_clipped', 'gaia_fit_half', 'gaia_pmra', 'gaia_pmdec',
      'gaia_pmra_error', 'gaia_pmdec_error', 'gaia_astrometric_params_solved', 'gaia_ruwe', 'gaia_astrometric_excess_noise_sig', 'n_det_sdss', 'n_det_g_astrom']
 def load(d, strips=None):

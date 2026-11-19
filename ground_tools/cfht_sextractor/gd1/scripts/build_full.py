@@ -35,7 +35,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 from gd1_common import to_gd1, ebv_sfd
 from calib_frame import fit_half
 SDSS_EP = os.environ.get('GD1_SDSS_EPOCH', '0') == '1'; SDIR = 'strips_sdss' if SDSS_EP else 'strips'
-G = Path(__file__).resolve().parents[1]; OUT = G / 'full'; (OUT / SDIR).mkdir(parents=True, exist_ok=True)
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+G = GD1_DIR; OUT = G / 'full'; (OUT / SDIR).mkdir(parents=True, exist_ok=True)
 MAS = 3.6e6; MARGIN = 11 / 3600
 T_LS, T_SDSS = 2017.0, 2003.0
 if SDSS_EP and os.environ.get('GD1_SDSS_DEV') != '1':

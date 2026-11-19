@@ -11,15 +11,16 @@ first within a field (longest baselines first).
 Outputs dp2_megacam_frames.csv, dp2_dl_order.txt ("<field> <productID>" per line, for scripts/download_cadc2.sh)."""
 import sys, glob, json, time, numpy as np, pandas as pd
 from pathlib import Path
-H = Path(__file__).resolve().parent; C = H.parent
-sys.path.insert(0, '/home/jupyter-kmckinnon/data_bootes/bp3m/ground_xycal')
+from gt_paths import data_root, work_root
+H = work_root('cfht_sextractor', 'dp2'); H.mkdir(parents=True, exist_ok=True); C = H.parent      # outputs (was the script dir in kmckinnon's cfht_sextractor/dp2)
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'ground_xycal'))   # ground_tools/ground_xycal (gxy)
 from gxy import gaia_big as GB, common as CM
 PILOT = ['Virgo_III', 'NGC_6981', 'Aquarius_II', 'Aquarius_IV', 'NGC_7099', 'NGC_6121', 'Rubin_GC1', 'COSMOS_field']
 BROAD = {'u', 'g', 'r', 'i', 'z', 'gri'}
 
 
 def main():
-    P = pd.read_parquet('/home/jupyter-kmckinnon/data_bootes/bp3m/science_census/oc_megacam_1105/megaprime_planes.parquet')
+    P = pd.read_parquet(data_root('science_census/oc_megacam_1105/megaprime_planes.parquet'))   # read-only input
     now = pd.Timestamp(time.strftime('%Y-%m-%d'))
     P = P[P.productID.str.endswith('p') & (P.time_exposure >= 30) & np.isfinite(P.ra_c) & np.isfinite(P.dec_c)
           & (pd.to_datetime(P.dataRelease, errors='coerce') <= now)].reset_index(drop=True)

@@ -58,7 +58,8 @@ if PS1_EP: SDIR = 'strips_v2ps1'
 PHOTCAL = os.environ.get('GD1_PHOTCAL', '1') == '1'
 SDIR = os.environ.get('GD1_SDIR', SDIR)   # 10-29: release rebuild with provenance columns -> strips_v2p (PMs must equal strips_v2)
 AST_BANDS = ['r', 'i', 'g'] if G_ASTROM else ['r', 'i']
-G = Path(__file__).resolve().parents[1]; OUT = G / 'full'; (OUT / SDIR).mkdir(parents=True, exist_ok=True)
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+G = GD1_DIR; OUT = G / 'full'; (OUT / SDIR).mkdir(parents=True, exist_ok=True)
 MAS = 3.6e6; MARGIN = 11 / 3600
 T_LS, T_SDSS = 2017.0, 2003.0
 if os.environ.get('GD1_SDSS_DEV') != '1':

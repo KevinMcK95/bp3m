@@ -1,4 +1,8 @@
 #!/bin/bash
+# kmckinnon-specific, reference only: dated orchestration of kmckinnon's runs (his cgroup memory gates, BP3M_HOME, frozen
+# src_c0c1eb7 snapshot / live checkout, ssh_jobs runner, live MegaCam lanes); paths are NOT made configurable.  Run the gxy
+# steps directly instead (see ground_tools/HANDOFF_CODE_NOTES.md).
+[ "$(id -un)" = jupyter-kmckinnon ] || { echo "$0: kmckinnon-specific, reference only (see header)" >&2; exit 1; }
 # 11-08 PS1 watcher (user: "PS1 could start with the on-disk data and then incorporate the new images as they come in").
 # Every 30 min: a PS1 field whose tiles are now all on disk and whose big Gaia table exists gets the adapter (fields/ps1/<F>) and,
 # once $G/KPOS_FROZEN exists, its stage A (same arm as run_full_1108.sh).  When no PS1 fetcher runs any more and every complete field

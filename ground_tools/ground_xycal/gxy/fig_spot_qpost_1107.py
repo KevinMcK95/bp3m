@@ -2,7 +2,8 @@
 model arm (base = v3real3; g4c = v3real4c; g4cfm = v3real4c + field modes; PS1 with the seeing error scale es1).  Bands pooled by n."""
 import pandas as pd, numpy as np, glob, re, matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt
 from pathlib import Path
-H = Path('/home/jupyter-kmckinnon/data_bootes/bp3m/ground_xycal'); C = {'(base)': '#2a78d6', '_g4c': '#eb6834', '_g4cfm': '#1baf7a', '_ps1_es1': '#eb6834', '_ps1_es1_g4cfm': '#1baf7a'}; MUT = '#52514e'
+import sys; sys.path.insert(0, str(Path(__file__).resolve().parents[1])); from gxy.gt_paths import work_root
+H = work_root('ground_xycal'); C = {'(base)': '#2a78d6', '_g4c': '#eb6834', '_g4cfm': '#1baf7a', '_ps1_es1': '#eb6834', '_ps1_es1_g4cfm': '#1baf7a'}; MUT = '#52514e'
 GB = ['G0_17', 'G17_18', 'G18_19', 'G19_20', 'G20_21']; lab = ['< 17', '17-18', '18-19', '19-20', '20-21']
 rows = []
 for f in sorted(glob.glob(str(H / 'errscale' / 'validate_cov_*_h0.csv'))):

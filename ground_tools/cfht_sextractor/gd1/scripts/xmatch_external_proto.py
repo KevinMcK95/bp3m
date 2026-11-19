@@ -8,7 +8,8 @@ from pathlib import Path
 from astropy.table import Table
 from scipy.spatial import cKDTree
 sys.path.insert(0, str(Path(__file__).parent)); from gd1_common import ebv_sfd
-G = Path(__file__).resolve().parents[1]
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+G = GD1_DIR
 m = Table.read(G / 'analysis/master.fits').to_pandas(); m = m[np.isfinite(m.ra) & np.isfinite(m.dec)].reset_index(drop=True)
 ra0, ra1, de0, de1 = m.ra.min(), m.ra.max(), m.dec.min(), m.dec.max()
 def load(sub):

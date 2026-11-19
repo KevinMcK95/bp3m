@@ -22,7 +22,8 @@ from astropy.table import Table
 from astropy.io import fits
 from scipy.spatial import cKDTree
 from concurrent.futures import ProcessPoolExecutor
-G = Path(__file__).resolve().parents[1]; O = G / 'photcal'; MO = O / 'match'; MO.mkdir(parents=True, exist_ok=True)
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+G = GD1_DIR; O = G / 'photcal'; MO = O / 'match'; MO.mkdir(parents=True, exist_ok=True)
 NMIN = 10; PIV = {'g': 0.6, 'r': 0.6, 'i': 0.3}; REF = {'g': ('g', 'g', 'r'), 'r': ('r', 'g', 'r'), 'i': ('r', 'r', 'z')}
 
 def unit(ra, dec):

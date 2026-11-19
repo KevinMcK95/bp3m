@@ -80,6 +80,8 @@ def main(argv=None):
                         'instead of redoing finished work.')
     p.add_argument('--quiet', action='store_true')
     args = p.parse_args(argv)
+    from ..layout import guard_field_root          # outputs hang off --field-root: never kmckinnon's tree for others
+    guard_field_root(args.field_root)
 
     inst = build_instrument(args.instrument, args.field_root,
                             exposures=args.exposure,

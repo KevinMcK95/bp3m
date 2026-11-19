@@ -5,7 +5,8 @@ component (FWHM ~2.9 deg in phi2) over -30 < phi1 < 2, possibly to -38.  Output 
 import numpy as np, pandas as pd, matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt
 from matplotlib.patches import Rectangle, Ellipse
 from pathlib import Path
-G = Path(__file__).resolve().parents[1]; g = pd.read_csv(G / 'analysis/gd1_megacam_baseline_grid.csv').sort_values('baseline_yr')
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+G = GD1_DIR; g = pd.read_csv(G / 'analysis/gd1_megacam_baseline_grid.csv').sort_values('baseline_yr')
 mem = pd.read_csv(G / 'analysis/gd1_members_pwb18box_footprint_DM14.5.csv')
 fig, ax = plt.subplots(figsize=(16, 5.2))
 sc = ax.scatter(g.phi1, g.phi2, c=g.baseline_yr, s=2.2, marker='s', cmap='viridis', vmin=0, vmax=19, lw=0, rasterized=True)

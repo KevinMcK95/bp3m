@@ -17,7 +17,7 @@ from pathlib import Path
 os.environ.setdefault('BP3M_GAIA_SYNC', '1')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from gxy import common as CM
-BIG = CM.ROOT / 'gaia_big'; LIB = Path('/bootes_raid6/users/kmckinnon/bp3m_lib'); PAD = 0.02
+BIG = CM.ROOT / 'gaia_big'; LIB = CM.lib_dir(); PAD = 0.02   # LIB = bp3m lib_dir ($BP3M_HOME/config.toml, else $GROUND_DATA_ROOT/../bp3m_lib), read only
 
 
 def box(f):

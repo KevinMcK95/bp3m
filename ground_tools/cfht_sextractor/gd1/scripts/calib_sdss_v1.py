@@ -27,7 +27,8 @@ from pathlib import Path
 from scipy.spatial import cKDTree
 sys.path.insert(0, str(Path(__file__).parent))
 from calib_frame import fit_half
-G = Path(__file__).resolve().parents[1]; IN = G / 'external/sdss_dr17_astrom'; OUTC = G / 'external/sdss_dr17_astrom_cal'
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+G = GD1_DIR; IN = G / 'external/sdss_dr17_astrom'; OUTC = G / 'external/sdss_dr17_astrom_cal'
 Q = G / 'calib_sdss'; Q.mkdir(exist_ok=True)
 MAS = 3.6e6; PIX = 396.0; S0 = 25.0
 DEV = os.environ.get('SDSS_DEV') == '1'

@@ -467,6 +467,8 @@ def main(argv=None):
                    help='Restrict to these exposure ids')
     p.add_argument('--out', type=Path, default=None, help='Write the full table to CSV')
     args = p.parse_args(argv)
+    from ..layout import guard_field_root          # outputs hang off --field-root: never kmckinnon's tree for others
+    guard_field_root(args.field_root)
 
     t = build_table(args.field_root, args.reference_root, args.instrument, args.exposure)
     if t.empty:

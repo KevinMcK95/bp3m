@@ -7,7 +7,8 @@ Run the two codes first (stage_a.py rubin <F>; p2b_pool.py and stage_b.py rubin 
 Usage: test_regress_rubin.py a <field> | b <arm>   e.g. b I3E2_A10_S300_gxyregress"""
 import sys, glob, numpy as np, pandas as pd
 from pathlib import Path
-X = Path('/home/jupyter-kmckinnon/data_bootes/bp3m/Rubin/LSST/full_xy'); TOL = 1e-9
+sys.path.insert(0, str(Path(__file__).resolve().parents[1])); from gxy.gt_paths import data_root
+X = data_root('Rubin', 'LSST', 'full_xy'); TOL = 1e-9
 
 
 def cmp_summary(a, b, keys):

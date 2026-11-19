@@ -30,10 +30,11 @@ sys.path.insert(0, str(Path(__file__).parent))
 from gd1_common import to_gd1
 from calib_frame import fit_half
 import calib_frame_v2 as C2
-sys.path.insert(0, '/home/jupyter-kmckinnon/data_bootes/bp3m/cfht_sextractor/scripts')
+import os; sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', '..', 'scripts'))   # cfht_sextractor/scripts of this checkout
 from val_common import tangent
 
-G = Path(__file__).resolve().parents[1]
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+G = GD1_DIR
 TAG = sys.argv[1] if len(sys.argv) > 1 else 'pilot_m18'
 P1C = float(sys.argv[2]) if len(sys.argv) > 2 else -16.5
 CORE_LO, CORE_HI = (float(sys.argv[3]), float(sys.argv[4])) if len(sys.argv) > 4 else (-18.0, -15.0)

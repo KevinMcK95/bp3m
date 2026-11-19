@@ -13,10 +13,11 @@ from datetime import datetime
 from multiprocessing import Pool
 import os
 
-XMATCH_ROOT  = Path('/home/jupyter-kmckinnon/data_bootes/bp3m/CFHT/UNIONS/Gaia_xmatch')
-RESULTS_ROOT = Path('/home/jupyter-kmckinnon/data_bootes/bp3m/CFHT/UNIONS/bp3m_results')
-ANALYSIS_DIR = Path('/home/jupyter-kmckinnon/data_bootes/bp3m/CFHT/UNIONS/analysis')
-ANALYSIS_DIR.mkdir(exist_ok=True)
+from gt_paths import data_root, work_root   # ground_tools/common/paths.py: raw inputs $GROUND_DATA_ROOT, products $GROUND_WORK_ROOT
+XMATCH_ROOT  = work_root('CFHT', 'UNIONS') / 'Gaia_xmatch'
+RESULTS_ROOT = work_root('CFHT', 'UNIONS') / 'bp3m_results'
+ANALYSIS_DIR = work_root('CFHT', 'UNIONS') / 'analysis'
+ANALYSIS_DIR.mkdir(parents=True, exist_ok=True)
 
 def process_exposure(expnum):
     """Process one exposure, return list of detector comparison rows."""

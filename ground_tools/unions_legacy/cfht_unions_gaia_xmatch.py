@@ -46,8 +46,10 @@ from gaia_cross_match.catalog_matcher import (
 from bp3m.instrument_config import SIGMA_ROT_DEG, SIGMA_SCALE, SIGMA_SKEW
 
 # ── Paths ─────────────────────────────────────────────────────────────────────
-BASE         = Path('/home/jupyter-kmckinnon/data_bootes/bp3m/CFHT/UNIONS')
-CAT_DIR      = BASE / 'cat_files'
+from gt_paths import data_root, work_root   # ground_tools/common/paths.py: raw inputs $GROUND_DATA_ROOT, products $GROUND_WORK_ROOT
+SRC          = data_root('CFHT', 'UNIONS')   # raw inputs (cat_files), read only
+BASE         = work_root('CFHT', 'UNIONS')   # products: detector table (cfht_unions_build_catalog.py), Gaia_xmatch/
+CAT_DIR      = SRC / 'cat_files'
 DET_CSV      = BASE / 'cfht_unions_detectors.csv'
 GAIA_XMATCH_ROOT = BASE / 'Gaia_xmatch'
 # Structure: Gaia_xmatch/cfht_{expnum}/Gaia/         ← Gaia download cache

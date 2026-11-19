@@ -2,7 +2,8 @@
 calibrated detection (joined on detectID).  Prints max differences; writes calib_ps1_full_regress/regress_compare.csv."""
 import json, glob, numpy as np, pandas as pd
 from pathlib import Path
-G = Path('/home/jupyter-kmckinnon/data_bootes/bp3m/cfht_sextractor/gd1'); A = G / 'calib_ps1'; B = G / 'calib_ps1_full_regress'
+from gd1_common import GD1_DIR as G   # $GROUND_WORK_ROOT/cfht_sextractor/gd1
+G = Path(G); A = G / 'calib_ps1'; B = G / 'calib_ps1_full_regress'
 rows = []
 def cmp(name, a, b, keys, cols):
     m = a.merge(b, on=keys, how='outer', suffixes=('_p', '_f'), indicator=True)

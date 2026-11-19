@@ -4,7 +4,8 @@ Writes full/compare_members_v2p.csv, fig_compare_members_v2p.png."""
 import numpy as np, pandas as pd, matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt
 from pathlib import Path
 from scipy.spatial import cKDTree
-F = Path(__file__).resolve().parents[1] / 'full'
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+F = GD1_DIR / 'full'
 A = pd.read_csv(F / 'select_final_v2/members.csv'); B = pd.read_csv(F / 'select_final_v2p/members.csv')
 u = lambda d: np.c_[np.cos(np.radians(d.dec)) * np.cos(np.radians(d.ra)), np.cos(np.radians(d.dec)) * np.sin(np.radians(d.ra)), np.sin(np.radians(d.dec))]
 r = 2 * np.sin(np.radians(0.2 / 3600) / 2)

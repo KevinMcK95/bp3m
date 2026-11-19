@@ -24,6 +24,7 @@ Usage
 """
 
 import argparse
+import os
 import logging
 import subprocess
 import sys
@@ -33,9 +34,10 @@ from datetime import datetime
 import pandas as pd
 
 # ── Paths ────────────────────────────────────────────────────────────────────
-XMATCH_ROOT  = Path('/home/jupyter-kmckinnon/data_bootes/bp3m/CFHT/UNIONS/Gaia_xmatch')
-RESULTS_ROOT = Path('/home/jupyter-kmckinnon/data_bootes/bp3m/CFHT/UNIONS/bp3m_results')
-SCRIPT_DIR   = Path('/home/jupyter-kmckinnon/data_bootes/bp3m/CFHT/UNIONS')
+from gt_paths import data_root, work_root   # ground_tools/common/paths.py: raw inputs $GROUND_DATA_ROOT, products $GROUND_WORK_ROOT
+XMATCH_ROOT  = work_root('CFHT', 'UNIONS') / 'Gaia_xmatch'
+RESULTS_ROOT = work_root('CFHT', 'UNIONS') / 'bp3m_results'
+SCRIPT_DIR   = Path(__file__).resolve().parent   # this code dir (cwd of the cfht_align_detectors.py subprocesses)
 
 # ── Logging ──────────────────────────────────────────────────────────────────
 logging.basicConfig(
@@ -87,7 +89,7 @@ def process_expnum(expnum, script_dir=SCRIPT_DIR, results_root=RESULTS_ROOT,
 
         with open(log_file, 'w') as logf:
             result = subprocess.run(
-                ['conda', 'run', '-n', 'bp3m-test',
+                ['conda', 'run', '-n', os.environ.get('BP3M_ENV', 'bp3m-test'),
                  'python', 'cfht_align_detectors.py', '--expnum', str(expnum)],
                 cwd=script_dir,
                 stdout=logf,

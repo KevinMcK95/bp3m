@@ -41,7 +41,8 @@ if code:
     sys.modules['joint'] = J; spec.loader.exec_module(J)                       # registered: numba's cache unpickles by module name
 else:
     from bp3m.ground import joint as J
-G = Path(__file__).resolve().parents[1]; D = G / 'joint' / TAG; OUT = D / ARM; OUT.mkdir(parents=True, exist_ok=True)
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+G = GD1_DIR; D = G / 'joint' / TAG; OUT = D / ARM; OUT.mkdir(parents=True, exist_ok=True)
 MAS = 3.6e6
 SIG_CUBIC, SIG_DCR_RIDGE, SIG_D2 = 50.0, 50.0, 3.0
 PLX_SIG, MU_SIG = 1.0, 1000.0

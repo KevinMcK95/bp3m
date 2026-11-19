@@ -1,6 +1,6 @@
 """Candidate frames in the GD-1 test region phi1 in [-46, -33], |phi2| < 5.5."""
 import numpy as np, pandas as pd
-B = '/home/jupyter-kmckinnon/data_bootes/bp3m/cfht_sextractor/gd1/coverage'
+from gd1_common import G1; B = f'{G1}/coverage'   # $GROUND_WORK_ROOT/cfht_sextractor/gd1/coverage
 d = pd.read_csv(f'{B}/gd1_wide_planes_flagged.csv')
 R = d[d.phi1.between(-46, -33) & (np.abs(d.phi2) < 5.5)].copy()
 R['prog'] = R.proposal_id

@@ -39,7 +39,8 @@ MAS2RAD = np.pi / 180 / MAS
 GAIA_REF_MJD = 57388.5          # J2016.0 = JD 2457389.0
 JYEAR = 365.25
 TAG = '5d_l21'                  # header value of the propagation (GAIAPROP)
-G1 = Path(__file__).resolve().parents[1]
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+G1 = GD1_DIR
 ZP_DIR = G1 / 'gaia_tiles_zp'
 CORR = [('ra', 'dec'), ('ra', 'parallax'), ('ra', 'pmra'), ('ra', 'pmdec'), ('dec', 'parallax'), ('dec', 'pmra'), ('dec', 'pmdec'),
         ('parallax', 'pmra'), ('parallax', 'pmdec'), ('pmra', 'pmdec')]

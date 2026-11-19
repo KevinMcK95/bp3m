@@ -17,7 +17,8 @@ from astropy.io import fits
 from scipy.spatial import cKDTree
 sys.path.insert(0, str(Path(__file__).parent))
 from calib_frame import fit_half
-G = Path(__file__).resolve().parents[1]; Q = G / 'calib_sdss'; MAS = 3.6e6
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+G = GD1_DIR; Q = G / 'calib_sdss'; MAS = 3.6e6
 
 def gaia_near(ra0, dec0, r=1.3):
     """Gaia tiles around a frame (copy of calib_full.gaia_near; calib_full runs its loop at import)."""

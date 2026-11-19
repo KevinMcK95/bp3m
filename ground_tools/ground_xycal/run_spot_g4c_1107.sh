@@ -1,4 +1,8 @@
 #!/bin/bash
+# kmckinnon-specific, reference only: dated orchestration of kmckinnon's runs (his cgroup memory gates, BP3M_HOME, frozen
+# src_c0c1eb7 snapshot / live checkout, ssh_jobs runner, live MegaCam lanes); paths are NOT made configurable.  Run the gxy
+# steps directly instead (see ground_tools/HANDOFF_CODE_NOTES.md).
+[ "$(id -un)" = jupyter-kmckinnon ] || { echo "$0: kmckinnon-specific, reference only (see header)" >&2; exit 1; }
 # 11-07: cross-telescope spot tests of the Gaia-model change (v3real4c) and the stage B field modes (GXY_GAIA_MODES=1).
 # Rubin (rubin_g) / SDSS (sdss_k1): arms g4c (real4c) and g4cfm (+ field modes) vs the real3 'base' spot runs of 02:20.
 # PS1: es1 (seeing scale) in both arms: es1 (real3, no modes) and es1_g4cfm, sequential (memory).

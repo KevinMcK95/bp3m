@@ -74,8 +74,9 @@ _DEFAULT_SIGMA_POINTING = 1e6     # pointing offset (mas)
 
 _INIT_RESID_CLIP_MAS = 5000.0  # hard initial rejection: ~1/4 MegaCam pixel = 47 mas; use 5 arcsec
 
-XMATCH_ROOT  = Path('/home/jupyter-kmckinnon/data_bootes/bp3m/CFHT/UNIONS/Gaia_xmatch')
-RESULTS_ROOT = Path('/home/jupyter-kmckinnon/data_bootes/bp3m/CFHT/UNIONS/bp3m_results')
+from gt_paths import data_root, work_root   # ground_tools/common/paths.py: raw inputs $GROUND_DATA_ROOT, products $GROUND_WORK_ROOT
+XMATCH_ROOT  = work_root('CFHT', 'UNIONS') / 'Gaia_xmatch'
+RESULTS_ROOT = work_root('CFHT', 'UNIONS') / 'bp3m_results'
 
 
 # ── Helper: build prior (mirrors bp3m solver._make_image_prior) ────────────

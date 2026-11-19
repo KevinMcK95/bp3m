@@ -39,6 +39,7 @@ dSph, Virgo III, M49 or COSMOS.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import numpy as np
@@ -46,7 +47,9 @@ import pandas as pd
 
 from . import layout
 
-DEFAULT_DELVE_DIR = '/bootes_raid6/users/kmckinnon/bp3m/DELVE_ProperMotion/PMCatalog'
+# read-only input; $GROUND_DATA_ROOT (ground_tools/common/paths.py), unset = kmckinnon's data tree
+DEFAULT_DELVE_DIR = os.path.join(os.environ.get('GROUND_DATA_ROOT') or '/bootes_raid6/users/kmckinnon/bp3m',
+                                 'DELVE_ProperMotion/PMCatalog')
 
 DELVE_DIR = 'DELVE'
 MATCHED_DELVE_CSV = 'matched_delve.csv'

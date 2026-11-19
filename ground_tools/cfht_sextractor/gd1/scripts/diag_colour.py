@@ -15,7 +15,8 @@ from astropy.io import fits
 sys.path.insert(0, str(Path(__file__).parent))
 from calib_frame import fit_half
 from diag_turbulence import gaia_near
-G = Path(__file__).resolve().parents[1]; Q = G / 'calib_sdss'; MAS = 3.6e6
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+G = GD1_DIR; Q = G / 'calib_sdss'; MAS = 3.6e6
 LAT, LON = np.radians(19.8255), -155.4690      # CFHT
 mad = lambda x: 1.4826 * np.median(np.abs(x - np.median(x)))
 

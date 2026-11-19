@@ -13,7 +13,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 from gd1_common import to_gd1, RCOEF
 RCOEF_R = RCOEF['r']
-G = Path(__file__).resolve().parents[1]; F = G / 'full'; TAG = sys.argv[1] if len(sys.argv) > 1 else 'r1'
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+G = GD1_DIR; F = G / 'full'; TAG = sys.argv[1] if len(sys.argv) > 1 else 'r1'
 SRC = F / 'strips_v2p'; SEL = F / 'select_final_v2p'; OUT = G / 'release' / TAG; OUT.mkdir(parents=True, exist_ok=True)
 PHOT = [f'{b}_{g}{s}' for b in 'gri' for g in ('new', 'old') for s in ('', '_err')] + [f'n_{b}_{g}' for b in 'gri' for g in ('new', 'old')]
 COUNTS = ['n_det_ri', 'n_det_sdss', 'n_det_ps1', 'n_det_early', 'n_det_mid', 'n_det_cfis', 'n_det_r', 'n_det_i', 'n_det_g_astrom', 'n_season',

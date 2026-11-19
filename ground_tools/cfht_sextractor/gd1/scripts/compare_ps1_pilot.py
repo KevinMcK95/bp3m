@@ -4,7 +4,8 @@
 Writes full/compare_ps1_pilot.csv and fig_compare_ps1_pilot.png.  Usage: compare_ps1_pilot.py -18 -17 -16"""
 import sys, numpy as np, pandas as pd, matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt
 from pathlib import Path
-F = Path(__file__).resolve().parents[1] / 'full'; S = [int(s) for s in sys.argv[1:]]
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+F = GD1_DIR / 'full'; S = [int(s) for s in sys.argv[1:]]
 ld = lambda d: pd.concat([pd.read_parquet(F / d / f'strip_{s:+04d}.parquet') for s in S], ignore_index=True)
 import os; B_DIR = os.environ.get('PS1_DIR', 'strips_pilot_PS1'); TAGO = os.environ.get('PS1_TAG', '')
 A, B = ld('strips_pilot_noPS1'), ld(B_DIR)

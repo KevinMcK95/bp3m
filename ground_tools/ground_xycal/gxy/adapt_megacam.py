@@ -29,13 +29,13 @@ Output fields/megacam/<F>/{det, img, obj, gaia}.parquet + meta.json.  Usage: ada
 import sys, os, glob, json, time, math, numpy as np, pandas as pd
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-sys.path.insert(0, '/home/jupyter-kmckinnon/data_bootes/bp3m/cfht_sextractor/scripts')
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'cfht_sextractor' / 'scripts'))   # ground_tools/cfht_sextractor/scripts (ldac, val_common)
 from gxy import common as CM
 from gxy.specs import SPECS
 from astropy.io import fits
 from ldac import ccd_headers
 import val_common as VC
-SP = SPECS['megacam']; CS = Path('/home/jupyter-kmckinnon/data_bootes/bp3m/cfht_sextractor')
+SP = SPECS['megacam']; CS = Path(os.environ.get('GXY_MEGACAM_SRC') or CM.data_root('cfht_sextractor'))   # MegaCam LDAC catalogues, read only (default $GROUND_DATA_ROOT/cfht_sextractor)
 SRC = [CS / 'dp2' / 'out', CS / 'cosmos' / 'out', CS / 'gd1' / 'out', CS / 'gd1' / 'out_w4']
 IDX = SP['root'] / 'megacam_index.parquet'; BROAD = ('u', 'g', 'r', 'i', 'z'); PIX = 0.187
 COLS = ['XWIN_IMAGE', 'YWIN_IMAGE', 'ERRX2WIN_IMAGE', 'ERRY2WIN_IMAGE', 'ERRXYWIN_IMAGE', 'ALPHAWIN_J2000', 'DELTAWIN_J2000',

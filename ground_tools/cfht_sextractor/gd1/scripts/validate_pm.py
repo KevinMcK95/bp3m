@@ -3,14 +3,14 @@ the per-CCD astrometric maps (calib_frame.fit_half). Pull = (mu_CFHT - mu_Gaia) 
 import glob, sys, numpy as np, pandas as pd
 import matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt
 from astropy.table import Table
-sys.path.insert(0, '/home/jupyter-kmckinnon/data_bootes/bp3m/cfht_sextractor/scripts')
+import os; sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', '..', 'scripts'))   # cfht_sextractor/scripts of this checkout
 from val_common import whiten, robust
-G1 = '/home/jupyter-kmckinnon/data_bootes/bp3m/cfht_sextractor/gd1'
+from gd1_common import G1      # $GROUND_WORK_ROOT/cfht_sextractor/gd1
 M = Table.read(f'{G1}/analysis/master.fits').to_pandas()
 g = pd.concat([pd.read_csv(f) for f in glob.glob(f'{G1}/gaia/p*.csv')]).drop_duplicates('source_id')
 g = g[(g.astrometric_params_solved >= 31)]
 X = M[(M.gaia_id > 0) & np.isfinite(M.pmra)].merge(g, left_on='gaia_id', right_on='source_id', suffixes=('', '_g'))
-sys.path.insert(0, G1 + '/scripts'); from calib_frame import fit_half
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__))); from calib_frame import fit_half
 X['half'] = np.where(fit_half(X.source_id.values), 'fit', 'val')
 X['mag'] = X.r
 cg_xx = X.pmra_error ** 2; cg_yy = X.pmdec_error ** 2; cg_xy = X.pmra_pmdec_corr * X.pmra_error * X.pmdec_error

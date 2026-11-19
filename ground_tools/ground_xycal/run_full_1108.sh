@@ -1,4 +1,8 @@
 #!/bin/bash
+# kmckinnon-specific, reference only: dated orchestration of kmckinnon's runs (his cgroup memory gates, BP3M_HOME, frozen
+# src_c0c1eb7 snapshot / live checkout, ssh_jobs runner, live MegaCam lanes); paths are NOT made configurable.  Run the gxy
+# steps directly instead (see ground_tools/HANDOFF_CODE_NOTES.md).
+[ "$(id -un)" = jupyter-kmckinnon ] || { echo "$0: kmckinnon-specific, reference only (see header)" >&2; exit 1; }
 # 11-08 (user: "we have enough for a detailed calibration of Rubin to run (use the real4c work and the HST-measured position
 # correlation / systematics when finalized). PS1 can start with the on-disk data and incorporate new images as they come in").
 # Phase 1 (now, model-independent): every Rubin full_xy field (138; OC_Collinder_394 has no extraction) gets its big Gaia table

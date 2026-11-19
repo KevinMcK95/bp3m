@@ -18,7 +18,8 @@ import sys, json, time, numpy as np, pandas as pd
 from pathlib import Path
 from scipy.spatial import cKDTree
 
-G = Path(__file__).resolve().parents[1]
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+G = GD1_DIR
 TAG, ARM = sys.argv[1], sys.argv[2]; OUTN = sys.argv[3] if len(sys.argv) > 3 else 'strips_joint_r3'
 D = G / 'joint' / TAG; OUT = G / 'full' / OUTN; OUT.mkdir(parents=True, exist_ok=True)
 MAS = 3.6e6

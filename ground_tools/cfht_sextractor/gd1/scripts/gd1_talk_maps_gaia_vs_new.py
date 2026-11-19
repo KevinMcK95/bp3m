@@ -17,7 +17,8 @@ matplotlib.use('Agg'); import matplotlib.pyplot as plt
 from pathlib import Path
 from scipy.ndimage import gaussian_filter
 import sys; sys.path.insert(0, str(Path(__file__).parent)); from gd1_talk_input import candidates, SEL_DIR, SFX
-G = Path('/home/jupyter-kmckinnon/data_bootes/bp3m/cfht_sextractor/gd1'); O = G / 'full'; S_ = SEL_DIR; OUT = G / 'analysis'
+from gd1_common import GD1_DIR as G   # $GROUND_WORK_ROOT/cfht_sextractor/gd1
+G = Path(G); O = G / 'full'; S_ = SEL_DIR; OUT = G / 'analysis'
 TR = json.load(open(O / 'gd1_track_full.json')); PHI2 = np.array(TR['phi2_poly'])
 MBE = np.array([16, 18, 19, 20, 20.5, 21, 21.5, 22, 23, 24.5]); CELL = 0.05; ON, OFF, SKY = 0.25, (0.75, 3.0), 3.0
 B1, B2 = 0.5, 0.1

@@ -14,12 +14,12 @@ mapped MEASURED positions; the true position of a source with colour c is  pos +
 Usage: python calib_frame.py <cat.ldac> <out.fits> [<more cat> <more out> ...]
 """
 import sys, os, glob, numpy as np, pandas as pd
-sys.path.insert(0, '/home/jupyter-kmckinnon/data_bootes/bp3m/cfht_sextractor/scripts')
+import os; sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', '..', 'scripts'))   # cfht_sextractor/scripts of this checkout
 from val_common import tangent, gaia_match, fit_poly, robust, DEG2MAS2
 from ldac import read_ldac, ccd_headers
 from astropy.table import Table
 
-G1 = '/home/jupyter-kmckinnon/data_bootes/bp3m/cfht_sextractor/gd1'
+from gd1_common import G1      # $GROUND_WORK_ROOT/cfht_sextractor/gd1
 S = 0.95
 NPAR = 20  # cubic: 10 terms x 2 axes
 

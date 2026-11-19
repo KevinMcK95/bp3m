@@ -6,7 +6,8 @@ import sys, numpy as np, pandas as pd, matplotlib; matplotlib.use('Agg'); import
 from pathlib import Path
 from scipy.spatial import cKDTree
 sys.path.insert(0, str(Path(__file__).parent)); from gd1_common import to_gd1
-G = Path(__file__).resolve().parents[1]
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+G = GD1_DIR
 e = pd.read_csv(G / 'coverage/expansion_frames.csv'); s = pd.read_csv(G / 'coverage/selected_frames.csv')
 x = pd.read_csv(G / 'coverage/ext3_frames.csv') if (G / 'coverage/ext3_frames.csv').exists() else s.iloc[:0]   # +-3 deg spur/cocoon extension (10-24)
 cols = ['productID', 'band', 'year', 'ra_c', 'dec_c', 'role']

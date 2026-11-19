@@ -1,4 +1,8 @@
 #!/bin/bash
+# kmckinnon-specific, reference only: dated orchestration of kmckinnon's runs (his cgroup memory gates, BP3M_HOME, frozen
+# src_c0c1eb7 snapshot / live checkout, ssh_jobs runner, live MegaCam lanes); paths are NOT made configurable.  Run the gxy
+# steps directly instead (see ground_tools/HANDOFF_CODE_NOTES.md).
+[ "$(id -un)" = jupyter-kmckinnon ] || { echo "$0: kmckinnon-specific, reference only (see header)" >&2; exit 1; }
 # 11-06 15:45: PS1 pixel-error model es1 (repeat pairs: xErr, yErr *= exp(a_b + b_b ln seeing), errscale/ps1_es1.json).  Waits until the
 # Jupyter cgroup's anon memory < 38 GB (pooled PS1 stage B), then: stage B CV + apply with es1 (arm suffix _ps1_es1), repeat pairs, and the
 # seeing-model refit on the es1 covariances (residual k should be ~1 / b ~0 if es1 is self-consistent with the refitted floors).

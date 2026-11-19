@@ -173,3 +173,19 @@ def read_complete(out_dir) -> dict:
         return json.loads(sentinel(out_dir).read_text())
     except Exception:
         return {}
+
+
+def guard_field_root(field_root) -> None:
+    """Refuse a field root (every output of this package hangs off it) that resolves into kmckinnon's trees unless the
+    user is jupyter-kmckinnon.  Uses ground_tools.common.paths.guard_output (loaded from the checkout this package lives in
+    when ground_tools is not importable).  Accepts one path or a list."""
+    try:
+        from ground_tools.common.paths import guard_output
+    except ImportError:
+        import importlib.util
+        f = Path(__file__).resolve().parents[1] / 'ground_tools' / 'common' / 'paths.py'
+        spec = importlib.util.spec_from_file_location('_ground_tools_paths', f)
+        mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+        guard_output = mod.guard_output
+    for p in (field_root if isinstance(field_root, (list, tuple)) else [field_root]):
+        guard_output(p)

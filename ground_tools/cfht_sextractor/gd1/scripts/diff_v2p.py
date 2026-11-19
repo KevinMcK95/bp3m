@@ -3,7 +3,8 @@ strip (hard stop otherwise); per column, the number of changed values; PM change
 (src 1, the expected channel: CFHT g - r now calibrated); |delta PM| / sigma percentiles.  Writes full/diff_v2p.csv, prints a summary."""
 import sys, numpy as np, pandas as pd
 from pathlib import Path
-F = Path(__file__).resolve().parents[1] / 'full'; rows = []; dz = []
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+F = GD1_DIR / 'full'; rows = []; dz = []
 for fa in sorted((F / 'strips_v2').glob('strip_*.parquet')):
     fb = F / 'strips_v2p' / fa.name
     if not fb.exists(): sys.exit(f'{fb.name} missing')

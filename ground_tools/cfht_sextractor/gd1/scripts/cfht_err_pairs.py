@@ -21,7 +21,8 @@ from scipy.spatial import cKDTree
 sys.path.insert(0, str(Path(__file__).parent))
 import calib_frame_v2 as C2, calib_full_v2 as F2
 from calib_frame import fit_half
-G = Path(__file__).resolve().parents[1]; AST = G / 'astrom_v3'; OD = G / 'calib_sdss/errpairs'; OD.mkdir(parents=True, exist_ok=True); MAS = 3.6e6
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+G = GD1_DIR; AST = G / 'astrom_v3'; OD = G / 'calib_sdss/errpairs'; OD.mkdir(parents=True, exist_ok=True); MAS = 3.6e6
 rs = lambda x: 1.4826 * np.median(np.abs(x - np.median(x)))
 
 def gaia_rows(exp):

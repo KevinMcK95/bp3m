@@ -9,9 +9,10 @@ identical source_id sets and identical solution types / G (hard error otherwise;
 parallax - zp_l21), zp_l21_extrap, has_parallax; gaia_tiles_zp/summary.json.  Usage: python gaia_zp_tiles.py"""
 import sys, json, glob, datetime, numpy as np, pandas as pd
 from pathlib import Path
-sys.path.insert(0, '/bootes_raid6/users/kmckinnon/claude/bp3m')
+import os; sys.path.insert(0, os.path.realpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', '..', '..', '..')))   # this checkout (bp3m)
 from bp3m import gaia_zp
-G = Path(__file__).resolve().parents[1]; IN, ZI, OUT = G / 'gaia_tiles', G / 'gaia_tiles_zpin', G / 'gaia_tiles_zp'
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+G = GD1_DIR; IN, ZI, OUT = G / 'gaia_tiles', G / 'gaia_tiles_zpin', G / 'gaia_tiles_zp'
 OUT.mkdir(exist_ok=True)
 fs = sorted(glob.glob(str(IN / 'tile_*.parquet')))
 parts = []

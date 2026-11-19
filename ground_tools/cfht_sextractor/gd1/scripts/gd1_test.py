@@ -12,8 +12,9 @@ Outputs analysis/gd1_counts.csv, analysis/fig_gd1_*.png"""
 import sys, glob, json, numpy as np, pandas as pd
 import matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt
 from astropy.table import Table
-sys.path.insert(0, '/home/jupyter-kmckinnon/data_bootes/bp3m/cfht_sextractor/gd1/scripts')
+import os; sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))   # gd1/scripts of this checkout
 from gd1_common import *
+from gd1_common import G1      # lazy attribute (not in import *)
 A = f'{G1}/analysis'
 DM = float(sys.argv[1]) if len(sys.argv) > 1 else 14.5
 SIGMAX = 2.5

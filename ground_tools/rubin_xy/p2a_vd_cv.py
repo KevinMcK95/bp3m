@@ -179,7 +179,7 @@ def metrics(D, R, C, sel):
 
 
 def run(f):
-    t0 = time.time(); od = OUT / f / 'p2a'; od.mkdir(exist_ok=True)
+    t0 = time.time(); od = EX.guard_output(OUT / f / 'p2a'); od.mkdir(exist_ok=True)
     D, Cg, Cd = load(f)
     if len(D) < 1000:                                                     # 11-04: too few calibrators for per-VD CV (bulge: DP2 Source ~empty)
         log(f'{f}: SKIPPED, {len(D)} calibrator detections (< 1000)'); json.dump(dict(field=f, skipped=f'{len(D)} calibrator detections'), open(od / 'meta.json', 'w')); return

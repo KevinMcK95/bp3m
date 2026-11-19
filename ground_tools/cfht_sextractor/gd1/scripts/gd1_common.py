@@ -2,7 +2,23 @@
 import glob, numpy as np, pandas as pd
 from astropy.io import fits
 from astropy.wcs import WCS
-G1 = '/home/jupyter-kmckinnon/data_bootes/bp3m/cfht_sextractor/gd1'
+from gt_paths import work_root     # ground_tools/common/paths.py
+
+
+def _g1():
+    return work_root('cfht_sextractor', 'gd1')
+
+
+def __getattr__(name):
+    """G1 (str) / GD1_DIR (Path) = $GROUND_WORK_ROOT/cfht_sextractor/gd1, the GD-1 work dir (was kmckinnon's cfht_sextractor/gd1).
+    Lazy, so importing the frame / isochrone helpers alone does not need GROUND_WORK_ROOT."""
+    if name == 'G1':
+        return str(_g1())
+    if name == 'GD1_DIR':
+        return _g1()
+    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
+
+
 R = np.array([[-0.4776303088, -0.1738432154, 0.8611897727],
               [0.510844589, -0.8524449229, 0.111245042],
               [0.7147776536, 0.4930681392, 0.4959603976]])
@@ -36,7 +52,7 @@ def ebv_sfd(ra, dec):
     from astropy.coordinates import SkyCoord
     import astropy.units as u
     if _sfd is None:
-        h = fits.open(f'{G1}/dust/SFD_dust_4096_ngp.fits')
+        h = fits.open(f'{_g1()}/dust/SFD_dust_4096_ngp.fits')
         _sfd = (h[0].data, WCS(h[0].header))
     data, w = _sfd
     c = SkyCoord(ra * u.deg, dec * u.deg).galactic
@@ -52,7 +68,7 @@ def load_iso(age_log=10.10, fehs=('m2.00', 'm2.50')):
     """MIST v1.2 CFHT isochrones (abs mags) at log age, both metallicities, MS->RGB tip (phase <= 2)."""
     out = []
     for fe in fehs:
-        f = glob.glob(f'{G1}/isochrones/MIST_v1.2_vvcrit0.4_CFHTugriz/MIST_v1.2_feh_{fe}_*.iso.cmd')[0]
+        f = glob.glob(f'{_g1()}/isochrones/MIST_v1.2_vvcrit0.4_CFHTugriz/MIST_v1.2_feh_{fe}_*.iso.cmd')[0]
         names = None; rows = []
         for line in open(f):
             if line.startswith('# EEP'):

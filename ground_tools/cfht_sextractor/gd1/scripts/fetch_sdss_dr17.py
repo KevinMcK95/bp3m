@@ -6,7 +6,8 @@ import sys, time, numpy as np, pandas as pd
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from astroquery.sdss import SDSS
-G = Path(__file__).resolve().parents[1]; OUT = G / 'external/sdss_dr17'; OUT.mkdir(parents=True, exist_ok=True)
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+G = GD1_DIR; OUT = G / 'external/sdss_dr17'; OUT.mkdir(parents=True, exist_ok=True)
 tiles = [tuple(r) for r in pd.read_csv(G / 'external/ls_dr10/tiles.csv')[['ra0', 'dec0']].itertuples(index=False)]; T = 0.5
 COLS = 'objID, ra, dec, type, clean, flags, ' + ', '.join(f'psfMag_{b}, psfMagErr_{b}, extinction_{b}' for b in 'ugriz')
 def fetch(t):

@@ -1,4 +1,8 @@
 #!/bin/bash
+# kmckinnon-specific, reference only: dated orchestration of kmckinnon's runs (his cgroup memory gates, BP3M_HOME, frozen
+# src_c0c1eb7 snapshot / live checkout, ssh_jobs runner, live MegaCam lanes); paths are NOT made configurable.  Run the gxy
+# steps directly instead (see ground_tools/HANDOFF_CODE_NOTES.md).
+[ "$(id -un)" = jupyter-kmckinnon ] || { echo "$0: kmckinnon-specific, reference only (see header)" >&2; exit 1; }
 # 11-06 16:35 (user: keep making progress): parameter posterior in the covariance (_pc) + PS1 seeing error model es1.  Gated on the Jupyter
 # cgroup's anon memory < 30 GB (now 60 GB: Rubin extraction children 24 + 18 GB).  Steps: (1) held-out covariance validation PS1, without and
 # with es1 (2 x 2 with the param term); (2) PS1 stage B CV with es1; (3) apply PS1 es1 + pc, SDSS pc; (4) repeat pairs on both, PS1 seeing

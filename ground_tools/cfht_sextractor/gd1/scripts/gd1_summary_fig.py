@@ -10,7 +10,7 @@ import sys, json, glob, numpy as np, pandas as pd, matplotlib; matplotlib.use('A
 from astropy.table import Table
 import astropy.units as u
 from astropy.coordinates import SkyCoord, Galactocentric, Galactic, CartesianRepresentation
-sys.path.insert(0, '/home/jupyter-kmckinnon/data_bootes/bp3m/cfht_sextractor/gd1/scripts')
+import os; sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))   # gd1/scripts of this checkout
 from gd1_common import G1, to_gd1, ebv_sfd, RCOEF, load_iso, iso_mask
 A = f'{G1}/analysis'; DM = float(sys.argv[1]) if len(sys.argv) > 1 else 14.5; D_KPC = 10 ** (DM / 5 + 1) / 1e3
 tr = json.load(open(f'{A}/gd1_track.json')); ON, OFF, SIGMAX = 0.25, (1.5, 6.0), 2.5; CSHIFT = tr.get('cshift', 0.0); PMSCALE = tr.get('pm_err_scale', 1.0)

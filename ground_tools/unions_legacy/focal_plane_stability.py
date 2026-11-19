@@ -19,7 +19,8 @@ import matplotlib.pyplot as plt
 import matplotlib.cm as cm
 from pathlib import Path
 
-BASE    = Path('/home/jupyter-kmckinnon/data_bootes/bp3m/CFHT/UNIONS')
+from gt_paths import data_root, work_root   # ground_tools/common/paths.py: raw inputs $GROUND_DATA_ROOT, products $GROUND_WORK_ROOT
+BASE    = work_root('CFHT', 'UNIONS')   # detector table (cfht_unions_build_catalog.py) + figures
 DET_CSV = BASE / 'cfht_unions_detectors.csv'
 OUT_DIR = BASE
 

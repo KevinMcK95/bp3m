@@ -59,6 +59,8 @@ def main(argv=None):
     p.add_argument('--no-plots', action='store_true',
                    help='Skip diagnostic figures (use for bulk reduction)')
     args = p.parse_args(argv)
+    from ..layout import guard_field_root          # outputs hang off --field-root: never kmckinnon's tree for others
+    guard_field_root(args.field_root)
 
     inst, tiers = build_instrument(args.instrument, args.field_root,
                                    exposures=args.exposure,

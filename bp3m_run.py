@@ -47,6 +47,39 @@ import numpy as np
 #   3 = 2026-11-11: reference-domain cut (model copies: 5p/6p Gaia astrometry outside v3_domain not used)
 INDV_FIT_VERSION = 3
 
+# Read-only input root for the default --delve_dir / --cfht_dir (env GROUND_DATA_ROOT; unset = kmckinnon's data tree, the
+# historical defaults, so kmckinnon's runs are unchanged).  See ground_tools/common/paths.py.
+_DEFAULT_GROUND_DATA_ROOT = '/bootes_raid6/users/kmckinnon/bp3m'                      # read-only default
+_PROTECTED_OWNER = 'jupyter-kmckinnon'                                                 # guard constant
+_PROTECTED_ROOTS = ('/bootes_raid6/users/kmckinnon', '/home/jupyter-kmckinnon')         # guard constants
+
+
+def _ground_data_root() -> str:
+    return os.environ.get('GROUND_DATA_ROOT') or _DEFAULT_GROUND_DATA_ROOT
+
+
+def _guard_output_dir(path, user: str | None = None) -> None:
+    """Refuse an --output_dir that resolves into kmckinnon's trees unless the user is jupyter-kmckinnon (no-op for him)."""
+    import pwd
+    if user is None:
+        try:
+            user = pwd.getpwuid(os.getuid()).pw_name
+        except KeyError:
+            user = os.environ.get('USER', '')
+    if user == _PROTECTED_OWNER:
+        return
+    def _cands(x):
+        x = Path(x).expanduser(); out = {Path(os.path.abspath(x))}
+        try:
+            out.add(x.resolve())
+        except (OSError, RuntimeError):
+            pass
+        return out
+    roots = set().union(*(_cands(r) for r in _PROTECTED_ROOTS))
+    if any(c == r or r in c.parents for c in _cands(path) for r in roots):
+        raise SystemExit(f'--output_dir {path} resolves into kmckinnon\'s tree ({", ".join(_PROTECTED_ROOTS)}); '
+                         f'refusing to write there as {user}.  Pass --output_dir under your own data directory.')
+
 def _config_lib_dir() -> str | None:
     """Read lib_dir from config.toml if it exists (written by bp3m-setup).
 
@@ -107,7 +140,7 @@ def _parse_args():
                           'applied uniformly to all pointings)')
 
     # ── DELVE ─────────────────────────────────────────────────────────────────
-    _DEFAULT_DELVE_DIR = '/bootes_raid6/users/kmckinnon/bp3m/DELVE_ProperMotion/PMCatalog'
+    _DEFAULT_DELVE_DIR = os.path.join(_ground_data_root(), 'DELVE_ProperMotion/PMCatalog')   # read-only input
     dlv = p.add_argument_group('DELVE options (optional)')
     dlv.add_argument('--use_delve', action='store_true',
                      help='Incorporate DELVE proper-motion priors into the fit. '
@@ -416,8 +449,9 @@ def _parse_args():
                          'CFHT/UNIONS store, then include the matched CFHT '
                          'detectors as jointly-solved images in BP3M')
     cf.add_argument('--cfht_dir', type=str,
-                    default='/bootes_raid6/users/kmckinnon/bp3m/CFHT/UNIONS',
-                    help='CFHT/UNIONS store root (default: bootes UNIONS)')
+                    default=os.path.join(_ground_data_root(), 'CFHT/UNIONS'),
+                    help='CFHT/UNIONS store root, read only (default: $GROUND_DATA_ROOT/CFHT/UNIONS, '
+                         'GROUND_DATA_ROOT unset = bootes UNIONS)')
     cf.add_argument('--cfht_prior_inflate', type=float, default=10.0,
                     help='CFHT image-prior widths = this x the bulk posterior '
                          'sigmas (posterior widths double-count the shared '
@@ -950,6 +984,7 @@ def main():
     _resolve_pointings(args)
 
     output_dir = Path(args.output_dir)
+    _guard_output_dir(output_dir)          # refuse kmckinnon's trees for other users (no-op for jupyter-kmckinnon)
     output_dir.mkdir(parents=True, exist_ok=True)
     field = args.name
 

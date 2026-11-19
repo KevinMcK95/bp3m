@@ -1,10 +1,12 @@
 """Fetch Gaia DR3 sources (with the 5p covariance terms) in a box around a pointing, as 3x3 sub-boxes with retries
 (large async jobs returned HTTP 500 from the ESA archive on 2026-10-14). Usage: python -I fetch_gaia.py <name> <ra> <dec> <hw>"""
 import sys, os, math, time
+sys.path.append(os.path.dirname(os.path.abspath(__file__)))   # run with python -I: script dir is not on sys.path
+from gd1_common import G1
 import pandas as pd
 from astroquery.gaia import Gaia
 name, ra, dec, hw = sys.argv[1], *map(float, sys.argv[2:5])
-out = f'/home/jupyter-kmckinnon/data_bootes/bp3m/cfht_sextractor/gd1/gaia/{name}.csv'
+out = f'{G1}/gaia/{name}.csv'; os.makedirs(os.path.dirname(out), exist_ok=True)
 if os.path.exists(out):
     sys.exit(0)
 Gaia.ROW_LIMIT = -1

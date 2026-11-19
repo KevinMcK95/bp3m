@@ -27,6 +27,8 @@ def main(argv=None):
     p.add_argument('--offset-tol-mag', type=float, default=0.05)
     p.add_argument('--offset-tol-px', type=float, default=10.0)
     args = p.parse_args(argv)
+    from ..layout import guard_field_root          # outputs hang off --field-root: never kmckinnon's tree for others
+    guard_field_root(args.field_root)
 
     for fr in args.field_root:
         print(f'\n=== {fr} ===')

@@ -1,4 +1,8 @@
 #!/bin/bash
+# kmckinnon-specific, reference only: dated orchestration of kmckinnon's runs (his cgroup memory gates, BP3M_HOME, frozen
+# src_c0c1eb7 snapshot / live checkout, ssh_jobs runner, live MegaCam lanes); paths are NOT made configurable.  Run the gxy
+# steps directly instead (see ground_tools/HANDOFF_CODE_NOTES.md).
+[ "$(id -un)" = jupyter-kmckinnon ] || { echo "$0: kmckinnon-specific, reference only (see header)" >&2; exit 1; }
 # 11-10 DESIGN section 7 step (1): per-VD xy3+D coefficients (gxy/vd_coeffs.py; self-test vs stage A cv_rows passed: max |diff| 3e-6 mas)
 # for every field whose priority stage A finished (marker <F>.stageA_<sv>_p.ok / stageA_megacam.ok), Rubin first.  Passes repeat until the
 # priority driver has finished that survey's stage A.  Markers logs/full_1108/<F>.vdc_<sv>.ok; log logs/vdcoeffs_1110.log.

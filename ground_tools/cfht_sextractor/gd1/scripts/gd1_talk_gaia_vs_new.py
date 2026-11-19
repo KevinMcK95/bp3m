@@ -11,7 +11,8 @@ import numpy as np, pandas as pd, pyarrow.dataset as ds, matplotlib
 matplotlib.use('Agg'); import matplotlib.pyplot as plt
 from pathlib import Path
 import sys; sys.path.insert(0, str(Path(__file__).parent)); from gd1_talk_input import candidates, SFX
-G = Path('/home/jupyter-kmckinnon/data_bootes/bp3m/cfht_sextractor/gd1'); OUT = G / 'analysis'
+from gd1_common import GD1_DIR as G   # $GROUND_WORK_ROOT/cfht_sextractor/gd1
+G = Path(G); OUT = G / 'analysis'
 ON, SKY = 0.25, 3.0
 from matplotlib.colors import ListedColormap
 CMAP_DARK = ListedColormap(plt.cm.viridis_r(np.linspace(0, 0.62, 256)))   # dark slides: drop the darkest purples

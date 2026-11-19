@@ -34,7 +34,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 from calib_frame import fit_half
 from calib_sdss import unit, chord, load_gaia, design, fit_errors
 import gaia5d
-G = Path(__file__).resolve().parents[1]; IN = G / 'external/ps1_dr2'; OUTC = G / 'external/ps1_dr2_cal'
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+G = GD1_DIR; IN = G / 'external/ps1_dr2'; OUTC = G / 'external/ps1_dr2_cal'
 Q = G / 'calib_ps1'; Q.mkdir(exist_ok=True)
 MAS = 3.6e6; S0 = 10.0; FILT = {1: 'g', 2: 'r', 3: 'i', 4: 'z', 5: 'y'}
 DC = ['objID', 'detectID', 'imageID', 'filterID', 'obsTime', 'xPos', 'yPos', 'ra', 'dec', 'raErr', 'decErr', 'airMass', 'expTime',

@@ -6,7 +6,8 @@ Spur expectation for new stars (as LAB §6ch): E = spur_Gaia(Csd) x [new / Gaia 
 S_new(on, same phi1)] / [S_Gaia(spur) / S_Gaia(on)], error from the three excess errors in quadrature (S taken as exact)."""
 import numpy as np, pandas as pd
 from pathlib import Path
-O = Path(__file__).resolve().parents[1] / 'full'
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+O = GD1_DIR / 'full'
 DIRS = {'v3ps1': O / 'diag_faint_track_1102', 'v4ps1': O / 'diag_faint_track_v4ps1'}
 rows = []
 def add(key, b, v, e=np.nan): rows.append(dict(quantity=key, build=b, value=v, err=e))

@@ -47,7 +47,8 @@ PS1_JOINT = os.environ.get('GD1_PS1_PHOT', '0') == '2'   # 11-02 arm p2 (outputs
 #   (p1 used the median error of all point sources at r_0, which for blue GD-1 MSTO stars is 1.4-2.1x too small in i-z / z-y:
 #   diag_ps1_colours_1102) and the four PS1 colours as ONE chi^2 test with the shared-band covariance (g-r, r-i, i-z, z-y share
 #   r, i, z: p1 cut them as four independent colours).  Other colours unchanged.
-G = Path(__file__).resolve().parents[1]; O = G / 'full'; S_ = O / (('select_final' if FINAL else 'select_splithalf') + BSFX + (('_ps1p2' if PS1_JOINT else '_ps1p') if PS1_PHOT else '') + ('_smoke' if SMOKE else '')); S_.mkdir(exist_ok=True)
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+G = GD1_DIR; O = G / 'full'; S_ = O / (('select_final' if FINAL else 'select_splithalf') + BSFX + (('_ps1p2' if PS1_JOINT else '_ps1p') if PS1_PHOT else '') + ('_smoke' if SMOKE else '')); S_.mkdir(exist_ok=True)
 TR = json.load(open(O / 'gd1_track_full.json')); P = {k: np.array(TR[k]) for k in ('phi2_poly', 'mu1_poly', 'mu2_poly', 'dm_poly')}
 # 11-10 joint copy (user 11-10: B1r3 = selection arm, C1 = comparison): the joint solve's PM errors are calibrated per detection
 # (as v3 / v4), so the PM scale is unit; the v3ps1 pm_scale table supplies only the (src, scale) STRUCTURE, every scale is set to 1 below.

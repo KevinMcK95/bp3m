@@ -4,7 +4,8 @@ from scipy.spatial import cKDTree
 sys.path.insert(0, os.path.dirname(__file__))
 from ldac import read_ldac
 
-ROOT = '/home/jupyter-kmckinnon/data_bootes/bp3m/cfht_sextractor'
+from gt_paths import data_root, work_root        # ground_tools/common/paths.py (GROUND_WORK_ROOT / GROUND_DATA_ROOT)
+ROOT = str(work_root('cfht_sextractor'))           # recipe work dir: frames.txt, out/, validation/ (was kmckinnon's cfht_sextractor)
 VAL = f'{ROOT}/validation'
 DEG2MAS2 = 3.6e6 ** 2
 
@@ -87,7 +88,7 @@ def robust(z):
     return med, rs, np.std(zc), len(z)
 
 def read_photcal(exp):
-    p = f'/home/jupyter-kmckinnon/data_bootes/bp3m/CFHT/UNIONS/cat_files/{exp}.photcal.cat'
+    p = f'{data_root("CFHT/UNIONS/cat_files")}/{exp}.photcal.cat'        # read-only input
     a = np.loadtxt(p, comments='#')
     return pd.DataFrame(a, columns=['ra', 'dec', 'x', 'y', 'ext', 'mag', 'magerr', 'flux_radius', 'flags', 'photflags'])
 

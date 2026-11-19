@@ -1,4 +1,8 @@
 #!/bin/bash
+# kmckinnon-specific, reference only: dated orchestration of kmckinnon's runs (his cgroup memory gates, BP3M_HOME, frozen
+# src_c0c1eb7 snapshot / live checkout, ssh_jobs runner, live MegaCam lanes); paths are NOT made configurable.  Run the gxy
+# steps directly instead (see ground_tools/HANDOFF_CODE_NOTES.md).
+[ "$(id -un)" = jupyter-kmckinnon ] || { echo "$0: kmckinnon-specific, reference only (see header)" >&2; exit 1; }
 # 11-10 restart of run_full_1108.sh after the server restart (its lanes died 11-09 ~19:40).  User 11-10: "yes, keep running the
 # ground-based data" (plan: phase 1 + stage A + the model-independent census now; the pooled stage B waits for the k_pos refit on
 # corrected Gaia, which will replace the position table).

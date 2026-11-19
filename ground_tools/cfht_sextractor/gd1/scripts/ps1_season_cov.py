@@ -10,7 +10,8 @@ correlation coefficient in units of the current per-detection error model.
 Output calib_ps1/season_cov.csv, fig_season_cov.png.  The build uses C_season(G) (within season) and C_object(G) (across seasons)."""
 import json, numpy as np, pandas as pd, matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt
 from pathlib import Path
-Q = Path(__file__).resolve().parents[1] / 'calib_ps1'
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+Q = GD1_DIR / 'calib_ps1'
 H = pd.read_parquet(Q / 'heldout_residuals.parquet', columns=['source_id', 'frameID', 'epoch', 'filt', 'm', 'G', 'sig_c', 'vp', 'gxx', 'gyy', 'rx', 'ry', 'point'])
 H = H[np.isfinite(H.rx) & np.isfinite(H.ry)].reset_index(drop=True)
 A = pd.read_csv(Q / 'apply_summary.csv').set_index('filt')

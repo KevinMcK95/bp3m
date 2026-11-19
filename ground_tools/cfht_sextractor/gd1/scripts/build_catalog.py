@@ -11,7 +11,7 @@ Output: analysis/master.fits"""
 import glob, numpy as np, pandas as pd
 from astropy.table import Table
 from scipy.spatial import cKDTree
-G1 = '/home/jupyter-kmckinnon/data_bootes/bp3m/cfht_sextractor/gd1'
+from gd1_common import G1      # $GROUND_WORK_ROOT/cfht_sextractor/gd1
 fs = sorted(glob.glob(f'{G1}/astrom/*.fits'))
 cats = []
 for f in fs:

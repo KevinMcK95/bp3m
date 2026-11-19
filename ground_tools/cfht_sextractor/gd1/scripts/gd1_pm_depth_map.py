@@ -7,7 +7,8 @@ Output analysis/fig_gd1_pm_depth.png"""
 import json, numpy as np, pandas as pd, matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt
 from astropy.table import Table
 from pathlib import Path
-G = Path(__file__).resolve().parents[1]
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+G = GD1_DIR
 t = Table.read(G / 'analysis/master.fits').to_pandas(); k = json.load(open(G / 'analysis/gd1_track.json'))['pm_err_scale']
 t = t[np.isfinite(t.r) & (t.n_C > 0) & np.isfinite(t.cxx_C)]; sC = np.sqrt((t.cxx_C + t.cyy_C) / 2)
 rb = np.arange(16.5, 24.6, 0.25); sig = np.array([np.median(sC[(t.r >= a) & (t.r < a + 0.25)]) for a in rb]); rc = rb + 0.125

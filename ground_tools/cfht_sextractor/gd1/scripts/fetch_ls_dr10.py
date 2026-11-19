@@ -7,7 +7,8 @@ and the script exits non-zero (no partial-catalogue fallback).  Log: idx/n_total
 import sys, time, numpy as np, pandas as pd, pyvo
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
-G = Path(__file__).resolve().parents[1]; OUT = G / 'external/ls_dr10'; OUT.mkdir(parents=True, exist_ok=True)
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+G = GD1_DIR; OUT = G / 'external/ls_dr10'; OUT.mkdir(parents=True, exist_ok=True)
 F = pd.concat([pd.read_csv(G / f'coverage/{f}')[['ra_c', 'dec_c']] for f in ('selected_frames.csv', 'expansion_frames.csv', 'ext3_frames.csv')])
 T = 0.5; tiles = set()
 for r in F.itertuples():

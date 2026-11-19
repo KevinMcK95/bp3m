@@ -3,7 +3,8 @@ calibrator residuals vs detection mag per filter (M0 raw vs M3ri) with the media
 (3) point-source repeat-pair (half 1) pull sd vs mag, (4) colour trend of the Dec residual (M2 vs M3ri) per filter."""
 import pandas as pd, numpy as np, matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt
 from pathlib import Path
-Q = Path(__file__).resolve().parents[1] / 'calib_ps1'
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+Q = GD1_DIR / 'calib_ps1'
 mb = pd.read_csv(Q / 'cv_magbins_s010.csv'); V = pd.read_csv(Q / 'validation.csv'); cb = pd.read_csv(Q / 'cv_colourbins_s010.csv')
 fig, ax = plt.subplots(1, 4, figsize=(23, 5)); x = lambda d: 0.5 * (d.m_lo + d.m_hi)
 for i, f in enumerate('grizy'):

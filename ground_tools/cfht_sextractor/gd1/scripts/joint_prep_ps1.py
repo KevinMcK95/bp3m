@@ -17,7 +17,8 @@ from pathlib import Path
 from astropy.time import Time
 from astropy.coordinates import get_body_barycentric
 from scipy.spatial import cKDTree
-G = Path(__file__).resolve().parents[1]
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+G = GD1_DIR
 TAG = sys.argv[1]
 D = G / 'joint' / TAG
 CAL = G / 'external/ps1_dr2_cal_full'; RAW = G / 'external/ps1_dr2'

@@ -34,7 +34,8 @@ from scipy.spatial import cKDTree
 sys.path.insert(0, str(Path(__file__).parent))
 from calib_frame import fit_half
 import gaia5d
-G = Path(__file__).resolve().parents[1]; IN = G / 'external/sdss_dr17_astrom'
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+G = GD1_DIR; IN = G / 'external/sdss_dr17_astrom'
 LEGACY_OUTC, LEGACY_Q = G / 'external/sdss_dr17_astrom_cal', G / 'calib_sdss'                  # PM-only products (v2p / v3 / v3ps1)
 OUTC = Path(os.environ.get('GD1_SDSS_CAL_OUT', LEGACY_OUTC)); Q = Path(os.environ.get('GD1_SDSS_Q', LEGACY_Q)); Q.mkdir(exist_ok=True)
 MAS = 3.6e6; PIX = 396.0; S0 = 25.0

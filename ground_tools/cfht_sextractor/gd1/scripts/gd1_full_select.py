@@ -25,7 +25,8 @@ from pathlib import Path
 from scipy.stats import chi2 as chi2d
 sys.path.insert(0, str(Path(__file__).parent)); from gd1_common import to_gd1, ebv_sfd, RCOEF, load_iso
 import os
-G = Path(__file__).resolve().parents[1]; O = G / 'full'
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+G = GD1_DIR; O = G / 'full'
 OFF_HI = float(os.environ.get('GD1_OFF_HI', 3.0))     # robustness: GD1_OFF_HI=1.5 -> near off-stream band, output select_off1.5/
 S_ = O / ('select' if OFF_HI == 3.0 else f'select_off{OFF_HI:g}'); S_.mkdir(exist_ok=True)
 TR = json.load(open(O / 'gd1_track_full.json')); P = {k: np.array(TR[k]) for k in ('phi2_poly', 'mu1_poly', 'mu2_poly', 'dm_poly')}

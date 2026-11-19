@@ -30,7 +30,7 @@ for exp, f in F.iterrows():
              lim5_aper2=lim5(clean.MAG_APER_2.values, clean.MAGERR_APER_2.values),
              lim10_auto=lim5(clean.MAG_AUTO.values, clean.MAGERR_AUTO.values, 0.09, 0.11),
              turnover_auto=turnover(clean.MAG_AUTO.values))
-    pc = f'/home/jupyter-kmckinnon/data_bootes/bp3m/CFHT/UNIONS/cat_files/{exp}.photcal.cat'
+    pc = f'{data_root("CFHT/UNIONS/cat_files")}/{exp}.photcal.cat'       # read-only input (data_root from val_common)
     if os.path.exists(pc):
         u = read_photcal(exp)
         i, j, _ = match(clean.ALPHAWIN_J2000.values, clean.DELTAWIN_J2000.values, u.ra.values, u.dec.values, 0.7)

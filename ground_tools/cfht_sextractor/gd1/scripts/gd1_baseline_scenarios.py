@@ -13,7 +13,8 @@ from pathlib import Path
 from scipy.spatial import cKDTree
 from astropy.table import Table
 sys.path.insert(0, str(Path(__file__).parent)); from gd1_common import to_gd1
-G = Path(__file__).resolve().parents[1]; NOW = pd.Timestamp('2026-10-24')
+from gd1_common import GD1_DIR   # $GROUND_WORK_ROOT/cfht_sextractor/gd1 (was the script's parent dir)
+G = GD1_DIR; NOW = pd.Timestamp('2026-10-24')
 cur = pd.concat([pd.read_csv(G / f'coverage/{f}')[['productID']] for f in ('selected_frames.csv', 'expansion_frames.csv', 'ext3_frames.csv')]).productID
 src = G / 'coverage/gd1_wide_planes_allfilt.csv'; have_all = src.exists()
 P = pd.read_csv(src if have_all else G / 'coverage/gd1_wide_planes.csv')

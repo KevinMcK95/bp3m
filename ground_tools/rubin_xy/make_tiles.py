@@ -7,7 +7,8 @@ stars in the census.  A tile is kept when its nearest point lies within the circ
 increasing PS1 load.  Outputs ../tiles_ps1_pilot.txt, ../tiles_ps1_rest.txt, ../tiles_sdss.txt ("ra0 dec0 [T]"), ../tiles_fields.csv."""
 import json, numpy as np, pandas as pd
 from pathlib import Path
-H = Path(__file__).resolve().parents[1]; FD = Path('/home/jupyter-kmckinnon/data_bootes/bp3m/Rubin/LSST/full_det'); C = H.parent / 'ground_census_1105'
+import sys; sys.path.insert(0, str(Path(__file__).resolve().parent)); from gt_paths import data_root, guard_output
+H = data_root('Rubin', 'LSST', 'ground_surveys'); FD = data_root('Rubin', 'LSST', 'full_det'); C = H.parent / 'ground_census_1105'   # read only
 PILOTS = ['Aquarius_II', 'Virgo_III', 'Aquarius_IV', 'NGC_7099', 'NGC_6121', 'Rubin_GC1']   # Rubin_GC1 added 11-05 (user: more faint members)
 
 
@@ -28,6 +29,7 @@ def tiles_for(ra, de, r, T):
 
 
 def main():
+    guard_output(H)                     # main() writes ../tiles_*.txt next to the (read-only) ground_surveys scripts
     P = last('ps1_dr2'); S = last('sdss_dr17'); rows = []; ps1, sd = {}, {}
     for q in sorted(FD.glob('*/query.json')):
         j = json.load(open(q)); f = j['field']; ra, de, r = float(j['ra']), float(j['dec']), float(j['query_radius_deg'])

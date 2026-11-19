@@ -1,4 +1,8 @@
 #!/bin/bash
+# kmckinnon-specific, reference only: dated orchestration of kmckinnon's runs (his cgroup memory gates, BP3M_HOME, frozen
+# src_c0c1eb7 snapshot / live checkout, ssh_jobs runner, live MegaCam lanes); paths are NOT made configurable.  Run the gxy
+# steps directly instead (see ground_tools/HANDOFF_CODE_NOTES.md).
+[ "$(id -un)" = jupyter-kmckinnon ] || { echo "$0: kmckinnon-specific, reference only (see header)" >&2; exit 1; }
 # 11-06: after the pilot big-Gaia chain (logs/gaia_big_pilots.pid) exits: rebuild Aquarius II's big table (first build used the
 # stopped launch's box), re-match Rubin, rebuild PS1 / SDSS on the big tables, pooled stage B CV (own colours), apply, link.
 # Virgo III joins when its Rubin extraction exists (big-field worker, ~10 h).
