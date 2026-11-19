@@ -14,6 +14,10 @@ dependencies:
   - joblib
   - jax
   - jaxlib
+  - numba                      # bp3m/ground/joint.py (ground joint solver)
+  - pyarrow                    # parquet I/O (ground_tools gd1 / ground_xycal)
+  - healpy                     # bp3m/pipeline/download_delve.py (DELVE HEALPix tiles)
+  - pyvo                       # TAP queries (bp3m Gaia download / gaia_corrected; CADC in ground_tools)
   - pip
   - pip:
     - gaiadr3-zeropoint>=0.1.0   # Lindegren+21 parallax zero point (bp3m/gaia_zp.py)
