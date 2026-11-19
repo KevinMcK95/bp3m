@@ -486,6 +486,15 @@ class BP3MSolver:
         else:
             print("  WARNING: gaia catalogue has no astrometric_excess_noise_sig — "
                   "trust rule is RUWE-only")
+        # 11-11: rows whose Gaia astrometry was dropped by the reference-domain cut (bp3m.gaia_model.apply_reference_domain;
+        # their PM / parallax / errors are blank, so they already carry no Gaia prior) are not trusted either: they leave the
+        # first-pass alignment stars and are barred from membership like RUWE > 1.4 stars.  NaN (HST-only rows) = not dropped.
+        self.gaia_domain_dropped = (g["gaia_astrometry_dropped"].fillna(False).to_numpy(bool)
+                                    if "gaia_astrometry_dropped" in g.columns else np.zeros(len(g), bool))
+        self.gaia_trustworthy &= ~self.gaia_domain_dropped
+        if self.gaia_domain_dropped.any():
+            print(f"  reference domain: {int(self.gaia_domain_dropped.sum())} Gaia rows without usable Gaia astrometry "
+                  f"(outside the calibration domain) -> untrusted, diffuse prior")
         self.gaia_g  = g["gmag"].to_numpy(float)
         self.gaia_n_hst_used = np.zeros(len(self.gaia_g)).astype(int)
         self.gaia_ra  = g["ra"].to_numpy(float)

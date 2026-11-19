@@ -133,7 +133,9 @@ def set_override_files(paths) -> "list | None":
 def provenance() -> dict:
     """run_config.json entries for the Gaia inputs of this process."""
     ov = override_files()
-    return {'gaia_model': current().spec, 'gaia_csv_override': ov, 'gaia_csv_override_md5': files_md5(ov) if ov else None}
+    return {'gaia_model': current().spec, 'gaia_csv_override': ov, 'gaia_csv_override_md5': files_md5(ov) if ov else None,
+            'gaia_reference_domain': ('v3_domain (11-11: 5p/6p astrometry outside the calibration domain not used)'
+                                      if ov and model_copy() is not None else None)}
 
 
 def resolve_inherited_files(cli_files, upstream_cfg: "dict | None", stage: str, upstream: str) -> "list | None":
@@ -281,7 +283,7 @@ class FieldModes:
     def align(self, ids, has_pm):
         ids = np.asarray(ids, np.int64); has_pm = np.asarray(has_pm, bool); n = len(ids)
         pos = {int(s): k for k, s in enumerate(self.source_id)}
-        idx = np.array([pos.get(int(i), -1) for i in ids])
+        idx = np.array([pos.get(int(i), -1) for i in ids], dtype=np.int64)   # 11-11: int even when ids is empty
         miss = has_pm & (idx < 0) & (ids > 0)
         if miss.any():
             raise ValueError(f"{self.path}: {int(miss.sum())} Gaia sources with a PM are not in the mode file "
@@ -426,6 +428,51 @@ def anchor_domain_ids() -> "set | None":
         d = pd.read_csv(p, usecols=['source_id', 'v3_domain'], dtype={'source_id': 'int64'})
         ids |= set(d.source_id[d.v3_domain.astype(bool)].astype(int))
     return ids
+
+
+# 11-11 (user: "Drop them" -- Gaia reference stars outside the kernel's calibration domain, as the QSO anchors since 10-29).
+# HST k_pm tests on corrected real4c residuals (LAB 11-11): stars with ipd_frac_multi_peak > 5 % (outside the domain) have PM
+# errors under-quoted x1.6-1.9 by the kernel; RUWE > 1.4 / AEN sig > 2 / P_gal > 0.5 rows are also outside its calibration.
+# "Drop" = the star keeps its Gaia ROW (id, ra / dec for matching and the initial frame, photometry) but no Gaia ASTROMETRY enters
+# any likelihood: PM, parallax, pseudocolour, their errors / correlations and the position errors are blanked, so every
+# consumer sees it as a source without a Gaia solution (diffuse prior, like an HST-only star).  Cross-matching (which reads the
+# Gaia files itself) is unchanged.
+DOMAIN_BLANK_COLS = ('pmra', 'pmra_error', 'pmdec', 'pmdec_error', 'parallax', 'parallax_error', 'pseudocolour',
+                     'ra_error', 'dec_error', 'ra_dec_corr', 'ra_parallax_corr', 'ra_pmra_corr', 'ra_pmdec_corr',
+                     'dec_parallax_corr', 'dec_pmra_corr', 'dec_pmdec_corr', 'parallax_pmra_corr', 'parallax_pmdec_corr',
+                     'pmra_pmdec_corr')
+
+
+def apply_reference_domain(df, what: str = 'Gaia reference stars'):
+    """Blank the Gaia astrometry of 5p / 6p rows outside the calibration domain (column v3_domain of the model copies); adds the
+    bool column gaia_astrometry_dropped.  No-op (column all False) when no model copy is in use (canonical tables have no
+    kernel domain).  A model copy without v3_domain is a hard error (no fallback).  2p rows are not touched (the kernel's domain
+    is defined for 5p / 6p solutions; 2p positions carry BP3M's own block_2p model)."""
+    import numpy as np
+    if model_copy() is None:
+        df['gaia_astrometry_dropped'] = False
+        return df
+    if 'v3_domain' not in df.columns:
+        raise SystemExit(f"{what}: Gaia model copy {model_copy()} in use but the table has no v3_domain column "
+                         f"(rebuild the corrected copies)")
+    v = df['v3_domain']
+    if v.dtype != bool:
+        s = v.astype(str).str.strip().str.lower()
+        bad = ~s.isin(['true', 'false'])
+        if bad.any():
+            raise SystemExit(f"{what}: {int(bad.sum())} rows with a non-boolean v3_domain value (first {list(v[bad][:3])})")
+        v = s.eq('true')
+    full = np.ones(len(df), bool)
+    for c in ('pmra', 'pmdec', 'parallax'):
+        full &= np.isfinite(df[c].to_numpy(float)) if c in df.columns else False
+    drop = full & ~v.to_numpy(bool)
+    df['gaia_astrometry_dropped'] = drop
+    if drop.any():
+        cols = [c for c in DOMAIN_BLANK_COLS if c in df.columns]
+        df.loc[drop, cols] = np.nan
+    print(f"    reference domain ({what}): {int(drop.sum())} of {int(full.sum())} 5p/6p rows outside the {model_copy()} "
+          f"calibration domain -> Gaia astrometry not used (row kept for matching)")
+    return df
 
 
 def apply_anchor_domain(df, what: str):

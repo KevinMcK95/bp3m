@@ -770,6 +770,7 @@ def load_image_data_flc(data_root, field_name: str,
         "pmdec", "pmdec_error", "ref_epoch", "ruwe", "pseudocolour",
         "gmag", "gmag_error", "bpmag", "bpmag_error", "rpmag", "rpmag_error",
         "bp_rp", "bp_rp_error", "astrometric_excess_noise_sig",
+        "v3_domain",                # 11-11: model copies only (reference domain cut)
     }
 
     def _read_gaia_csv(path):
@@ -816,7 +817,7 @@ def load_image_data_flc(data_root, field_name: str,
         "pmra", "pmra_error", "pmra_pmdec_corr", "pmdec", "pmdec_error",
         "ref_epoch", "ruwe", "pseudocolour", "gmag", "gmag_error",
         "bpmag", "bpmag_error", "rpmag", "rpmag_error", "bp_rp", "bp_rp_error",
-        "astrometric_excess_noise_sig",
+        "astrometric_excess_noise_sig", "v3_domain",
     ]
     gaia_catalog = (
         gaia_raw[[c for c in gaia_cols if c in gaia_raw.columns]]
@@ -828,6 +829,9 @@ def load_image_data_flc(data_root, field_name: str,
     gaia_catalog.rename(
         columns={"source_id": "Gaia_id", "ref_epoch": "Gaia_time"}, inplace=True
     )
+    # 11-11: Gaia astrometry of rows outside the model copy's calibration domain is not used (bp3m.gaia_model)
+    from .gaia_model import apply_reference_domain as _gm_ref_domain
+    gaia_catalog = _gm_ref_domain(gaia_catalog, f"{field_name} Gaia catalogue")
 
     # Build a float64-keyed lookup for recovering exact int64 Gaia IDs from
     # matched_gaia.csv files that stored gaia_source_id as float (scientific

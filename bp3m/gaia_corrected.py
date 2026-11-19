@@ -318,7 +318,57 @@ def kpos_table(kernel: str = 'real2p') -> dict:
         if 'log_k_dec' in b2 and len(b2['log_k_dec']) != len(b2['g_nodes']):
             raise SystemExit(f'{p.name}: malformed block_2p log_k_dec')
         _check_full_floor(p, b2['floor_classes'], None, len(b2['floor_classes']['n10_edges']) + 1)
+    pb = t.get('pm_block')
+    if pb is not None:      # 11-11 (user: BP3M-side k_pm): HST-calibrated Gaia PM error factor, see _pm_factors
+        _check_pm_block(p, pb)
     return t
+
+
+def _check_pm_block(p, pb):
+    nG = len(pb['g_edges']) + 1
+    if pb.get('law') == 'classes':
+        nc = len(pb['mp_edges']) + 1
+        for key in ('k_pm',) + (('k_pm_dec',) if 'k_pm_dec' in pb else ()):
+            if set(pb[key]) != {'31', '95'} or any(np.shape(v) != (nG, nc) or not (np.asarray(v, float) > 0).all() for v in pb[key].values()):
+                raise SystemExit(f'{p.name}: malformed pm_block {key}')
+    elif pb.get('law') == 'log1p':
+        if any(set(pb[c]) != {'31', '95'} or any(len(v) != nG for v in pb[c].values()) for c in ('a', 'b')):
+            raise SystemExit(f'{p.name}: malformed pm_block log1p law')
+    else:
+        raise SystemExit(f'{p.name}: pm_block law must be classes or log1p')
+    if not (isinstance(pb.get('mp_max'), (int, float)) and pb['mp_max'] > 0):
+        raise SystemExit(f'{p.name}: pm_block needs mp_max (the calibrated ipd_frac_multi_peak range; no extrapolation)')
+    sp = pb.get('scale_parallax')
+    sp_ok = isinstance(sp, bool) or (isinstance(sp, dict) and set(sp) == {'31', '95'} and all(isinstance(v, bool) for v in sp.values()))
+    if not sp_ok or pb.get('qso_rows') != 'unscaled':
+        raise SystemExit(f'{p.name}: pm_block needs scale_parallax (bool, or {{"31": bool, "95": bool}}) and qso_rows = unscaled')
+
+
+def _pm_factors(pb, gmag, sol, mp):
+    """11-11: (n, 3) factors on the (pmra, pmdec, parallax) rows / columns of the kernel noise covariance (pop order) for STAR rows,
+    from the HST multi-epoch fit (kpos_corr_1110/kpm_prod_1111): k_pm(G bin, ipd_frac_multi_peak, 5p / 6p) multiplies the star's
+    real4c PM errors (PM-position and PM-parallax covariances scale with them); the parallax only when scale_parallax (a bool, or
+    per solution type {'31': bool, '95': bool}: 11-11 wave 1 found the 6p parallax error needs the factor, the 5p one not).
+    mp = Gaia ipd_frac_multi_peak (per cent; a Gaia quantity, never an HST one); non-finite = hard error."""
+    mp = np.asarray(mp, float)
+    if not np.isfinite(mp).all():
+        raise SystemExit(f'pm_block: {int((~np.isfinite(mp)).sum())} star rows without ipd_frac_multi_peak')
+    if (mp > pb['mp_max']).any():           # calibrated on in-domain stars only (ipd_frac_multi_peak <= QUALITY_IPD_MULTI_MAX)
+        raise SystemExit(f'pm_block: {int((mp > pb["mp_max"]).sum())} rows above the calibrated ipd_frac_multi_peak {pb["mp_max"]} (no extrapolation)')
+    b = np.digitize(gmag, pb['g_edges']); s = np.where(sol == 95, '95', '31')
+    F = np.ones((len(mp), 3))
+    for key in ('31', '95'):
+        m = s == key
+        if pb['law'] == 'classes':
+            c = np.digitize(mp[m], pb['mp_edges'])
+            F[m, 0] = np.asarray(pb['k_pm'][key], float)[b[m], c]
+            F[m, 1] = np.asarray(pb.get('k_pm_dec', pb['k_pm'])[key], float)[b[m], c]
+        else:
+            F[m, 0] = F[m, 1] = np.exp(np.asarray(pb['a'][key], float)[b[m]] + np.asarray(pb['b'][key], float)[b[m]] * np.log1p(mp[m]))
+    sp = pb['scale_parallax']
+    on = np.full(len(mp), sp) if isinstance(sp, bool) else np.where(s == '95', sp['95'], sp['31'])
+    F[on, 2] = np.sqrt(F[on, 0] * F[on, 1])
+    return F
 
 
 def _check_full_floor(p, fc, key, n):
@@ -499,6 +549,7 @@ def build(field_csv, anchors_csv, sample_csv, out_dir=None, models=None, sample_
         del b
     del T
     cut0 = P._drop_no_g(Bn[cut].reset_index(drop=True)); del Bn
+    MPx = Bx.set_index('source_id').ipd_frac_multi_peak if 'ipd_frac_multi_peak' in Bx.columns else None   # 11-11: k_pm input
     Cx = P._drop_no_g(Bx[Bx.ruwe < P.RUWE_MAX].reset_index(drop=True)); del Bx
     dom_ids = set(P.apply_quality_cuts(Cx).source_id)          # calibration cuts -> v3_domain (field rows; row-wise)
     T = P.l21(cut0, 'sample'); del cut0
@@ -598,6 +649,16 @@ def build(field_csv, anchors_csv, sample_csv, out_dir=None, models=None, sample_
         out['v3_domain'] = np.isin(sid, list(dom_ids)) & has
         out['value_source'] = src; out['n10'] = n10[kern]; out['gaia_model'] = model
         fpos = None
+        pb = kpos_table(kern).get('pm_block') if (pos == 'hst' and covname == 'v3_noise_cov') else None
+        if pb is not None:                                     # 11-11 (user): BP3M-side k_pm on star rows; QSO rows unscaled
+            if MPx is None:
+                raise SystemExit(f'{field_csv.name}: the position table has a pm_block: ipd_frac_multi_peak missing from the conditioning sample')
+            Fk = np.ones((len(G0), 3)); st_ = has & ~is_q & np.isin(sid, list(dom_ids))    # in-domain star rows only: out-of-domain
+                                                                                           # rows carry no Gaia astrometry downstream
+            Fk[st_] = _pm_factors(pb, Gm[st_], sol[st_], MPx.reindex(sid[st_]).to_numpy(float))
+            Sk = Fk[:, :, None] * Sk * Fk[:, None, :]
+            Lk = np.linalg.cholesky(Sk[has]) @ np.linalg.inv(np.linalg.cholesky(C5c[has, 2:, 2:]))
+            out['k_pm_ra'] = np.where(st_, Fk[:, 0], np.nan); out['k_pm_dec'] = np.where(st_, Fk[:, 1], np.nan)   # NaN = unscaled (QSO / out of domain)
         if covname == 'v3_noise_cov':
             ruwe_pos = np.where(is_q, 1.0, G0.ruwe.to_numpy(float))[has] if 'ruwe_nodes' in (kpos_table(kern) if pos == 'hst' else {}) else None
             fpos, fpos_d = _position_factor_axes(pos, C5c[has], Sk[has], sol[has], Gm[has], kern, ruwe_pos)   # 11-07: + RUWE term (QSOs RUWE := 1); 11-09: per axis

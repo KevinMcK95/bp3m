@@ -44,7 +44,8 @@ import numpy as np
 # Individual-fit version: bump when the single-image fit or its outputs change, so cached indv
 # results whose matched_gaia.csv md5 is unchanged are still refit (run_config 'indv_fit_version').
 #   2 = 2026-10-01: Phase-0 pre-filter fix (51e5dba), gdc_labels.csv.gz export, pos_corr_model in key
-INDV_FIT_VERSION = 2
+#   3 = 2026-11-11: reference-domain cut (model copies: 5p/6p Gaia astrometry outside v3_domain not used)
+INDV_FIT_VERSION = 3
 
 def _config_lib_dir() -> str | None:
     """Read lib_dir from config.toml if it exists (written by bp3m-setup).
