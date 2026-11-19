@@ -1,0 +1,56 @@
+# ground_tools: code and docs only.  Outputs, data and logs must never be committed.
+# Outputs belong under $GROUND_WORK_ROOT (outside the repo).
+__pycache__/
+*.py[cod]
+*.bak*
+*.orig
+*.swp
+
+# data / catalogue / image formats
+*.fits
+*.fits.fz
+*.fz
+*.ldac
+*.cat
+*.psf
+*.parquet
+*.feather
+*.npz
+*.npy
+*.h5
+*.hdf5
+*.pkl
+*.csv
+*.zip
+*.tar
+*.tar.gz
+*.png
+*.pdf
+*.jpg
+
+# run state
+*.log
+*.pid
+*.time
+*.ok
+.claim_*/
+.complete
+
+# output / data dirs that the scripts create next to themselves
+out/
+out_*/
+data/
+data_*/
+logs/
+figures/
+fields/
+census/
+gaia_big/
+gaia_tiles*/
+astrom*/
+full/
+calib_*/
+external/
+analysis/
+src_*/
+cfht_sextractor/gd1/joint/*/

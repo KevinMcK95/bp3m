@@ -1,0 +1,18 @@
+#!/bin/bash
+# 11-07 05:00: full cross-telescope spot set AFTER the stage_b posterior fix (exact visit-block inverse + gap-checked gauge cut;
+# param_var now = the dense J H+ J^T, SDSS COSMOS median 1.0001).  Supersedes the base (02:20) and the stopped g4c chain.
+G=/home/jupyter-kmckinnon/data_bootes/bp3m/ground_xycal; cd $G; ts() { date '+%m-%d %H:%M:%S'; }
+export BP3M_HOME=/bootes_raid6/users/kmckinnon/.bp3m PYTHONPATH=/bootes_raid6/users/kmckinnon/claude/bp3m
+(
+  for s in rubin_g sdss_k1; do
+    bash gxy/spot.sh $s fbase > logs/spot_${s}_fbase.log 2>&1; echo "$(ts) $s fbase done"
+    GXY_GAIA_MODEL=v3real4c bash gxy/spot.sh $s fg4c > logs/spot_${s}_fg4c.log 2>&1; echo "$(ts) $s fg4c done"
+    GXY_GAIA_MODEL=v3real4c GXY_GAIA_MODES=1 bash gxy/spot.sh $s fg4cfm > logs/spot_${s}_fg4cfm.log 2>&1; echo "$(ts) $s fg4cfm done"
+  done
+) &
+(
+  export GXY_ERRSCALE=$G/errscale/ps1_es1.json
+  bash gxy/spot.sh ps1 fes1 > logs/spot_ps1_fes1.log 2>&1; echo "$(ts) ps1 fes1 done"
+  GXY_GAIA_MODEL=v3real4c GXY_GAIA_MODES=1 bash gxy/spot.sh ps1 fes1_g4cfm > logs/spot_ps1_fes1_g4cfm.log 2>&1; echo "$(ts) ps1 fes1_g4cfm done"
+) &
+wait; echo "$(ts) SPOT FIXPOST DONE"
