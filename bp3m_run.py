@@ -472,6 +472,14 @@ def _parse_args():
                          '(median-centred 6p conditioning); the real2p family v3real2p / _gm / _fab / _mc and corrvals '
                          '(corrected values, published errors) for A/B.  Downloads a conditioning sample around the field '
                          'once; sets --gaia_model to the matching spec unless given.')
+    bp.add_argument('--gaia_model_package', type=str, default=None, metavar='DIR',
+                    help='11-20 (handoff 15): the Gaia systematics MODEL PACKAGE directory (e.g. pop_fit_review/freeze_v3j2cand) for '
+                         '--gaia_corrected v3j2cand; also env BP3M_GAIA_PACKAGE.  Required (no default model, no fallback): strict load '
+                         '(sha256 of every file, unknown terms / keys / frame ids refused) + the package self-test; recorded in run_config.')
+    bp.add_argument('--gaia_kpos', type=str, default=None, metavar='TABLE|none',
+                    help='11-20: Gaia position table for a model package (k_pos, position floors, RUWE nodes) fitted on HST WITH THAT '
+                         'package (model_id + manifest sha256 inside; checked by the package assert_compatible).  Required with a package; '
+                         'real4c tables are refused.  "none" (unit factor, no floor) is TEST ONLY: refused unless BP3M_GAIA_KPOS_NONE_TEST=1.')
     bp.add_argument('--gaia_field_modes', action='store_true',
                     help='With --gaia_corrected v3real3* / v3real2p*: build (or reuse) the kernel-v3 Gaia field-mode file for the field '
                          '(bp3m/gaia_modes.py; QSO-conditioned, BP3M anchors excluded) and fit its K shared coefficients '
@@ -874,6 +882,24 @@ def main():
         from bp3m.astro_utils import set_gaia_uwu_mag
         set_gaia_uwu_mag(True)
         print('  Gaia uncertainties: magnitude-dependent UWU (Fabricius 2021 Fig.19/20)')
+    # 11-20 (handoff 15): Gaia model PACKAGE (v3j2cand): strict load + self-test now, before any worker pool exists (env inherited)
+    from bp3m.gaia_corrected import MODELS as _gc_M, PACKAGE_KERNELS as _gc_PK
+    _gc_is_pkg = _gc_M.get(getattr(args, 'gaia_corrected', None) or '', (None,) * 4)[3] in _gc_PK
+    if _gc_is_pkg:
+        from bp3m import gaia_package as _GP
+        _pkg = _GP.set_package(getattr(args, 'gaia_model_package', None))      # hard error without a package
+        if _pkg.model_id != _gc_PK[_gc_M[args.gaia_corrected][3]]:
+            raise SystemExit(f'--gaia_corrected {args.gaia_corrected} needs package {_gc_PK[_gc_M[args.gaia_corrected][3]]}, got {_pkg.model_id}')
+        _kc = _GP.set_kpos(_pkg, getattr(args, 'gaia_kpos', None))
+        if getattr(args, 'gaia_field_modes', False) or getattr(args, 'gaia_popfit_prior', None) or getattr(args, 'gaia_popfit_export', None):
+            raise SystemExit(f'--gaia_field_modes / --gaia_popfit_*: not yet ported to model packages ({_pkg.model_id}: the QSO conditioning '
+                             f'noise must come from the package; the vendored gaia_v3.build_gp_v3 would use real4c) - refused')
+        print(f'  Gaia model package {_pkg.model_id} {_pkg.manifest.get("version")} (manifest {_pkg.manifest_sha256[:12]}, module '
+              f'{_pkg.module_sha256[:12]}, frame {_pkg.frame_id}); self-test max cov rel '
+              f'{max(v for k, v in _pkg.self_test.items() if k.startswith("cov")):.1e}; kpos {_kc["key"]}'
+              + (f'  *** {_kc["warning"]} ***' if _kc.get('warning') else ''))
+    elif getattr(args, 'gaia_model_package', None) or getattr(args, 'gaia_kpos', None) or os.environ.get('BP3M_GAIA_PACKAGE'):
+        raise SystemExit('--gaia_model_package / --gaia_kpos / BP3M_GAIA_PACKAGE need --gaia_corrected <package model> (v3j2cand)')
     if getattr(args, 'gaia_corrected', None):
         if getattr(args, 'gaia_csv_override', None):
             raise SystemExit('--gaia_corrected and --gaia_csv_override are exclusive')
@@ -1712,8 +1738,9 @@ def main():
             _gaia_md5 = ','.join(_hlg.md5(Path(_p).read_bytes()).hexdigest()
                                  for _p in (gaia_csv_path if isinstance(gaia_csv_path, (list, tuple)) else [gaia_csv_path])
                                  if _p is not None and Path(_p).exists()) or None
-            from bp3m.gaia_model import current as _gaia_current, GaiaModel as _GaiaModel
+            from bp3m.gaia_model import current as _gaia_current, GaiaModel as _GaiaModel, package_key as _gm_pkey
             _gaia_spec = _gaia_current().spec
+            _gaia_pkey = _gm_pkey()
 
             def _indv_extra_cfg(_img_name):
                 """Record exact match provenance in each indv run_config so
@@ -1723,6 +1750,8 @@ def main():
                 _m = (output_dir / field / 'HST' / 'mastDownload' / 'HST'
                       / _img_name / 'matched_gaia.csv')
                 _cfg = {'indv_fit_version': INDV_FIT_VERSION, 'gaia_csv_md5': _gaia_md5}
+                if _gaia_pkey is not None:     # 11-20 (C4): model package + position table in the cache key
+                    _cfg['gaia_package_key'] = _gaia_pkey
                 if _m.exists():
                     _cfg['matched_gaia_md5'] = _hl.md5(_m.read_bytes()).hexdigest()
                     _cfg['matched_gaia_mtime'] = _m.stat().st_mtime
@@ -1834,6 +1863,8 @@ def main():
                 if _gm_rec(_cfg.get('gaia_model')).spec != _gaia_spec:
                     return False
                 if _cfg.get('gaia_csv_md5') is not None and _cfg['gaia_csv_md5'] != _gaia_md5:
+                    return False
+                if _cfg.get('gaia_package_key') != _gaia_pkey:     # 11-20: another model package / none (C4)
                     return False
                 return all(_cfg.get(_k) == _v
                            for _k, _v in _want_params.items())

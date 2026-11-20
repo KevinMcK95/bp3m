@@ -61,7 +61,37 @@ MODELS = {'v3real2p': ('mp', 'hst', 'v3_noise_cov', 'real2p'), 'v3real2p_gm': ('
           'v3real3': ('mp', 'hst', 'v3_noise_cov', 'real3'), 'v3real3_fab': ('mp', 'fab', 'v3_noise_cov', 'real3'),
           'v3real3_mc': ('mc', 'hst', 'v3_noise_cov', 'real3'),
           'v3real4c': ('mp', 'hst', 'v3_noise_cov', 'real4c'), 'v3real4c_fab': ('mp', 'fab', 'v3_noise_cov', 'real4c'),
-          'v3real4c_mc': ('mc', 'hst', 'v3_noise_cov', 'real4c')}
+          'v3real4c_mc': ('mc', 'hst', 'v3_noise_cov', 'real4c'),
+          # 11-20 (handoff 15): the FROZEN DR3 model J2_CAND, consumed ONLY through its model package (bp3m.gaia_package: strict load,
+          # self-test, vendored reference module).  Positions 'pkg' = the package position table (--gaia_kpos; refit on HST with the
+          # J2_CAND PM block) or 'unit' (kpos none, TEST ONLY).  No kernel JSON, gaia_v3.py, bright_frame.py or real4c k_pos / k_pm here.
+          'v3j2cand': ('mp', 'pkg', 'v3_noise_cov', 'j2cand')}
+PACKAGE_KERNELS = {'j2cand': 'v3j2cand'}     # kernel -> package model_id (their paths through this module assert, never branch silently)
+
+
+def _pkg_guard(kernel: str, what: str):
+    if kernel in PACKAGE_KERNELS:
+        raise AssertionError(f'{what}: kernel {kernel} is a model package ({PACKAGE_KERNELS[kernel]}); the real4c-era code path is '
+                             f'unreachable for it (bp3m.gaia_package)')
+
+
+def _package(kernel: str):
+    from . import gaia_package as GP
+    pkg = GP.load()
+    if pkg.model_id != PACKAGE_KERNELS[kernel]:
+        raise SystemExit(f'Gaia model package {pkg.path} is {pkg.model_id}, the table model needs {PACKAGE_KERNELS[kernel]}')
+    return pkg
+
+
+def table_tag(model: str) -> str:
+    """File / sidecar model tag: the model name, + the position-table choice for package models (each choice is its own table)."""
+    if kernel_name(model) not in PACKAGE_KERNELS:
+        return model
+    from . import gaia_package as GP
+    c = GP.current_kpos(_package(kernel_name(model)))
+    return f'{model}_kposnone' if c['choice'] == 'none' else f"{model}_kpos{c['sha256'][:8]}"
+
+
 # real4 kernels (6-term noise): the calibration range of the new covariates (handoff 8: all calibration stars have RUWE in [0.5, 1.40]
 # and G >= 9; "do not extrapolate the RUWE term beyond the RUWE < 1.4 production cut, and treat G < 9 as G = 9").  Rows outside it
 # (RUWE > 1.4 = never trusted as references: solver.gaia_trustworthy, pop_fit_v2, gxy cal) get the noise at the clipped value; counted.
@@ -128,11 +158,13 @@ def kernel_name(model: str) -> str:
 
 
 def kernel_path(kernel: str) -> Path:
+    _pkg_guard(kernel, 'kernel_path')
     return DATA / KERNELS[kernel]['file']
 
 
 def load_kernel(kernel: str) -> dict:
     """The calibration of one kernel, its sha256 and its n10 convention checked (hard errors)."""
+    _pkg_guard(kernel, 'load_kernel')
     p = kernel_path(kernel)
     if _sha(p) != KERNELS[kernel]['sha256']:
         raise SystemExit(f'{p}: sha256 differs from the announced {KERNELS[kernel]["sha256"]} (re-vendor from pop_fit)')
@@ -144,6 +176,8 @@ def load_kernel(kernel: str) -> dict:
 
 def n10_convention(kernel: str) -> str:
     from . import gaia_n10
+    if kernel in PACKAGE_KERNELS:
+        return _package(kernel).manifest['n10']['definition'] + ' [package template n10_count]'
     return (gaia_n10.DEFINITION if KERNELS[kernel]['n10'] == 'all'
             else '5p/6p sources of the conditioning sample within 10 arcsec')
 
@@ -171,8 +205,19 @@ def standardise_sample(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-def sample_path(gaia_dir: Path, stem: str, radius_deg: float) -> Path:
-    return Path(gaia_dir) / f'{stem}_condsample_r{radius_deg:.4f}.csv'
+def sample_path(gaia_dir: Path, stem: str, radius_deg: float, tag: str | None = None) -> Path:
+    return Path(gaia_dir) / (f'{stem}_condsample_r{radius_deg:.4f}.csv' if tag is None else f'{stem}_condsample_r{radius_deg:.4f}_{tag}.csv')
+
+
+# BP3M renames of archive columns in the conditioning sample (standardise_sample)
+SAMPLE_RENAMES = {'phot_g_mean_mag': 'gmag', 'phot_bp_mean_mag': 'bpmag', 'phot_rp_mean_mag': 'rpmag'}
+
+
+def package_sample_cols(pkg) -> str:
+    """11-20: the conditioning-sample query columns of a package model = SAMPLE_QUERY_COLS + every manifest gaia_inputs column
+    (model + upstream; driven by V.required_gaia_columns, never hard-coded) it lacks."""
+    have = [c.strip() for c in SAMPLE_QUERY_COLS.split(',')]
+    return ', '.join(have + [c for c in pkg.required_columns(upstream=True) if c not in have])
 
 
 SYNC_TAP = 'https://gaia.ari.uni-heidelberg.de/tap'
@@ -194,29 +239,31 @@ def _sync_query(q: str) -> pd.DataFrame:
     return t.to_pandas()
 
 
-def _sync_slices(where: str, lo, hi, depth=0) -> pd.DataFrame:
+def _sync_slices(where: str, lo, hi, depth=0, cols: str = SAMPLE_QUERY_COLS) -> pd.DataFrame:
     """G slice [lo, hi) synchronously; a slice that fails (server timeout) is split in two G halves, down to SYNC_MIN_DG mag."""
     lo_ = 3.0 if lo is None else float(lo); hi_ = 23.5 if hi is None else float(hi)      # open ends: DR3 G range
     gw = ' AND '.join(([f'phot_g_mean_mag >= {lo}'] if lo is not None else []) + ([f'phot_g_mean_mag < {hi}'] if hi is not None else []))
     try:
-        return _sync_query(f'SELECT {SAMPLE_QUERY_COLS} FROM gaiadr3.gaia_source WHERE {where} AND {gw}')
+        return _sync_query(f'SELECT {cols} FROM gaiadr3.gaia_source WHERE {where} AND {gw}')
     except Exception as exc:                               # noqa: BLE001 - split, then hard error
         if hi_ - lo_ < 2 * SYNC_MIN_DG or depth > 8:
             raise RuntimeError(f'conditioning sample: G slice [{lo}, {hi}) failed and cannot be split further: {str(exc)[:200]}')
         mid = round(0.5 * (lo_ + hi_), 3)
-        return pd.concat([_sync_slices(where, lo, mid, depth + 1), _sync_slices(where, mid, hi, depth + 1)], ignore_index=True)
+        return pd.concat([_sync_slices(where, lo, mid, depth + 1, cols), _sync_slices(where, mid, hi, depth + 1, cols)], ignore_index=True)
 
 
 def download_conditioning_sample(gaia_dir, stem: str, ra: float, dec: float, radius_deg: float,
-                                 gaia_tap_server: str | None = None) -> Path:
+                                 gaia_tap_server: str | None = None, pkg=None) -> Path:
     """Gaia DR3 5p/6p sources (all G) in a cone, every column the preparation needs, in G slices (each checked against the TAP
     output limits) with the total verified by COUNT(*).  Cached with a sidecar (query, counts, sha256); a cache whose sidecar
     does not verify is re-queried, never used."""
     from .pipeline.download_gaia import _submit_gaia_async
-    out = sample_path(gaia_dir, stem, radius_deg); side = Path(str(out) + '.json')
+    # 11-20: a package model downloads its own sample (every manifest gaia_inputs column; file tagged with the model_id)
+    cols = SAMPLE_QUERY_COLS if pkg is None else package_sample_cols(pkg)
+    out = sample_path(gaia_dir, stem, radius_deg, None if pkg is None else pkg.model_id); side = Path(str(out) + '.json')
     if out.exists() and side.exists():
         meta = json.loads(side.read_text())
-        if meta.get('sha256') == _sha(out) and meta.get('row_count_verified') and meta.get('columns') == SAMPLE_QUERY_COLS:
+        if meta.get('sha256') == _sha(out) and meta.get('row_count_verified') and meta.get('columns') == cols:
             return out
     where = (f"CONTAINS(POINT('ICRS', ra, dec), CIRCLE('ICRS', {ra:.6f}, {dec:.6f}, {radius_deg:.6f})) = 1 "
              f"AND astrometric_params_solved >= 31")
@@ -225,35 +272,45 @@ def download_conditioning_sample(gaia_dir, stem: str, ra: float, dec: float, rad
     parts, counts = [], []
     for lo, hi in G_SLICES:
         if lo == 'null':
-            d = run(f"SELECT {SAMPLE_QUERY_COLS} FROM gaiadr3.gaia_source WHERE {where} AND phot_g_mean_mag IS NULL")
+            d = run(f"SELECT {cols} FROM gaiadr3.gaia_source WHERE {where} AND phot_g_mean_mag IS NULL")
         elif sync:
-            d = _sync_slices(where, lo, hi)
+            d = _sync_slices(where, lo, hi, cols=cols)
         else:
             gw = ' AND '.join(([f'phot_g_mean_mag >= {lo}'] if lo is not None else []) + ([f'phot_g_mean_mag < {hi}'] if hi is not None else []))
-            d = run(f'SELECT {SAMPLE_QUERY_COLS} FROM gaiadr3.gaia_source WHERE {where} AND {gw}')
+            d = run(f'SELECT {cols} FROM gaiadr3.gaia_source WHERE {where} AND {gw}')
         parts.append(d); counts.append(len(d))
     n_tot = int(run(f'SELECT COUNT(*) AS n FROM gaiadr3.gaia_source WHERE {where}').iloc[0, 0])
     df = pd.concat(parts, ignore_index=True)
     if len(df) != n_tot or df.source_id.duplicated().any():
         raise SystemExit(f'conditioning sample: {len(df)} rows from the G slices vs COUNT(*) {n_tot} (or duplicates)')
     df = standardise_sample(df)
+    if pkg is not None:                    # every manifest column present (renamed ones under BP3M's name)
+        miss = [c for c in pkg.required_columns(upstream=True) if SAMPLE_RENAMES.get(c, c) not in df.columns]
+        if miss:
+            raise SystemExit(f'conditioning sample: manifest columns {miss} missing from the download')
     tmp = Path(str(out) + '.tmp'); df.to_csv(tmp, index=False); tmp.replace(out)
-    side.write_text(json.dumps({'ra': ra, 'dec': dec, 'radius_deg': radius_deg, 'where': where, 'columns': SAMPLE_QUERY_COLS,
+    side.write_text(json.dumps({'ra': ra, 'dec': dec, 'radius_deg': radius_deg, 'where': where, 'columns': cols,
                                 'g_slices': [list(map(str, s)) for s in G_SLICES], 'slice_counts': counts, 'n_rows': len(df),
                                 'row_count_verified': True, 'sha256': _sha(out),
-                                'created': datetime.datetime.now().isoformat(timespec='seconds')}, indent=1))
+                                'created': datetime.datetime.now().isoformat(timespec='seconds')}
+                               | ({} if pkg is None else {'gaia_package': pkg.provenance()}), indent=1))
     return out
 
 
-def _code_hashes() -> dict:
+def _code_hashes(package: bool = False) -> dict:
     # 11-07: + the vendored kernel JSONs and k_pos tables (data that changes the values: a new kpos table must rebuild the cached tables)
+    if package:     # 11-20: package models: this module, prep, qso_sys, n10, scan, the package wrapper and the vendored package module
+        from . import gaia_package as GP
+        return {p.name: _sha(p) for p in [Path(__file__), Path(P.__file__), Path(P.__file__).parent / 'qso_sys.py',
+                                          Path(__file__).parent / 'gaia_n10.py', Path(__file__).parent / 'gaia_scan.py',
+                                          Path(GP.__file__), *sorted((Path(__file__).parent / 'gaia_sys').glob('v3j2cand*.py'))]}
     return {p.name: _sha(p) for p in [Path(__file__), Path(P.__file__), Path(GV3.__file__), Path(P.__file__).parent / 'qso_sys.py',
                                       Path(__file__).parent / 'gaia_n10.py', Path(BF.__file__)]
             + sorted(DATA.glob('gaia_dr3_kernel_v3_*.json')) + sorted(DATA.glob('kpos_hst*.json'))
             + [Path(__file__).parent / 'gaia_scan.py']}
 
 
-def ensure_n10_counts(field_csv, sample_csv, verbose=True):
+def ensure_n10_counts(field_csv, sample_csv, verbose=True, pkg=None):
     """All-source n10 for every 5p/6p row with a PM of one field Gaia CSV (bp3m.gaia_n10; cached in Gaia/corrected_bp3m/n10all/).
     Lower-bound report against the conditioning sample's own 5p/6p neighbours (every such row is in the sample)."""
     from . import gaia_n10
@@ -263,6 +320,13 @@ def ensure_n10_counts(field_csv, sample_csv, verbose=True):
     S = pd.read_csv(sample_csv, usecols=['source_id', 'ra', 'dec', 'astrometric_params_solved'], dtype={'source_id': 'int64'})
     S = S[S.astrometric_params_solved.isin([31, 95])]
     self_in = G.source_id.isin(S.source_id).to_numpy()
+    if pkg is not None:                    # 11-20: the package's n10_count template; own cache file (<stem>_<model_id>_n10all.parquet)
+        from .gaia_package import n10_query_for
+        if float(pkg.manifest['n10']['radius_arcsec']) != gaia_n10.RADIUS_ARCSEC:     # the boundary cross-check radius
+            raise SystemExit(f'{pkg.model_id}: n10 radius {pkg.manifest["n10"]["radius_arcsec"]} != bp3m.gaia_n10 {gaia_n10.RADIUS_ARCSEC}')
+        return gaia_n10.ensure(field_csv.parent / OUT_DIR / N10_DIR, f'{field_csv.name[:-4]}_{pkg.model_id}', G.source_id.to_numpy(np.int64),
+                               G.ra.to_numpy(float), G.dec.to_numpy(float), ref=(S.ra.to_numpy(float), S.dec.to_numpy(float), self_in),
+                               verbose=verbose, query_for=n10_query_for(pkg))
     return gaia_n10.ensure(field_csv.parent / OUT_DIR / N10_DIR, field_csv.name[:-4], G.source_id.to_numpy(np.int64),
                            G.ra.to_numpy(float), G.dec.to_numpy(float), ref=(S.ra.to_numpy(float), S.dec.to_numpy(float), self_in),
                            verbose=verbose)
@@ -273,6 +337,10 @@ SCAN_DIR = 'scandir'    # 11-09: DR3 scan-direction moments: Gaia/corrected_bp3m
 
 def scan_needed(kernel: str) -> bool:
     """11-09: True when the kernel's k_pos table has a scan-law floor component (c_scan_mas) for 5p/6p or the 2p block."""
+    if kernel in PACKAGE_KERNELS:
+        from . import gaia_package as GP
+        if GP.current_kpos(_package(kernel))['file'] is None:
+            return False                   # --gaia_kpos none (TEST ONLY): no position table
     t = kpos_table(kernel)
     return 'c_scan_mas' in (t.get('floor_classes') or {}) or 'c_scan_mas' in ((t.get('block_2p') or {}).get('floor_classes') or {})
 
@@ -289,6 +357,12 @@ def ensure_scan_moments(field_csv, verbose=True):
 
 # -- builder -------------------------------------------------------------------------------------------------------------
 def kpos_path(kernel: str = 'real2p') -> Path:
+    if kernel in PACKAGE_KERNELS:          # the package position table (--gaia_kpos), fitted with this package; never a real4c table
+        from . import gaia_package as GP
+        c = GP.current_kpos(_package(kernel))
+        if c['file'] is None:
+            raise AssertionError('kpos_path: --gaia_kpos none (TEST ONLY) has no position table')
+        return Path(c['file'])
     return DATA / KERNELS[kernel]['kpos']
 
 
@@ -301,7 +375,10 @@ def kpos_table(kernel: str = 'real2p') -> dict:
     t = json.loads(p.read_text())
     if set(t['k_pos']) != {'31', '95'} or any(len(v) != len(t['g_edges']) + 1 for v in t['k_pos'].values()):
         raise SystemExit(f'{p.name}: malformed k_pos table')
-    if t.get('kernel', 'real2p') != kernel:
+    if kernel in PACKAGE_KERNELS:          # checked through V.assert_compatible + the manifest sha256 by gaia_package.kpos_choice
+        if t.get('model_id') != PACKAGE_KERNELS[kernel]:
+            raise SystemExit(f'{p.name}: model_id {t.get("model_id")!r}, not {PACKAGE_KERNELS[kernel]}')
+    elif t.get('kernel', 'real2p') != kernel:
         raise SystemExit(f'{p.name}: fitted with kernel {t.get("kernel", "real2p")}, not {kernel}')
     fc = t.get('floor_classes')
     if fc is not None:      # 11-08 (user): crowding classes keyed on GAIA's all-source n10 (never on HST neighbours); c_pos_mas = class 0
@@ -469,6 +546,8 @@ def _position_factor(kind: str, C5c, S_new, sol, gmag=None, kernel: str = 'real2
         return k
     if kind == 'fab':
         return np.where(sol == 95, MULT6, MULT5)
+    if kind == 'unit':                     # 11-20: package model with --gaia_kpos none (TEST ONLY): positions as conditioned
+        return np.ones(len(sol))
     if kind == 'gm':
         k = np.sqrt(np.einsum('nii->ni', S_new) / np.einsum('nii->ni', C5c[:, 2:, 2:]))
         return np.cbrt(np.prod(k, axis=1))
@@ -476,18 +555,24 @@ def _position_factor(kind: str, C5c, S_new, sol, gmag=None, kernel: str = 'real2
 
 
 def build(field_csv, anchors_csv, sample_csv, out_dir=None, models=None, sample_meta: dict | None = None,
-          verbose: bool = True, n10_all: pd.Series | None = None, n10_file=None, scan: pd.DataFrame | None = None, scan_file=None) -> dict:
+          verbose: bool = True, n10_all: pd.Series | None = None, n10_file=None, scan: pd.DataFrame | None = None, scan_file=None,
+          crf3: pd.Series | None = None, crf3_file=None) -> dict:
     """Build the corrected tables for one field Gaia CSV.  Returns {model: (copy path, anchors path)}.
     models default: the real2p family (the models that need no all-source counts).  A model whose kernel counts all sources
     (real3) needs n10_all = the all-source counts by source_id for every non-QSO 5p/6p row (bp3m.gaia_n10; missing = hard error)
     and n10_file = the counts file (provenance).  11-09: a k_pos table with a scan-law floor (scan_needed) needs scan = the DR3
-    scan moments by source_id (bp3m.gaia_scan; every 5p/6p/2p floor row, missing = hard error) and scan_file (provenance)."""
+    scan moments by source_id (bp3m.gaia_scan; every 5p/6p/2p floor row, missing = hard error) and scan_file (provenance).
+    11-20: a PACKAGE model (v3j2cand) evaluates offsets, zp and the 3x3 noise covariance ONLY through bp3m.gaia_package (the vendored
+    package module); n10_all must be the package-template counts and crf3 = Gaia-CRF3 membership by source_id (template quasar_ids)
+    for every 5p/6p row with a PM: the model's quasar rows = the catalog-matched QSO rows that are CRF3; catalog-matched rows outside
+    CRF3 are not the calibrated class -> excluded (v3_domain False, never an anchor; counted and listed in the sidecar)."""
     check_inputs()
     field_csv, anchors_csv, sample_csv = Path(field_csv), Path(anchors_csv), Path(sample_csv)
     out_dir = Path(out_dir) if out_dir else field_csv.parent / OUT_DIR
     models = models or [m for m in MODELS if MODELS[m][3] == 'real2p']
     kernels = sorted({kernel_name(m) for m in models})
-    cals = {k: load_kernel(k) for k in kernels}
+    cals = {k: load_kernel(k) for k in kernels if k not in PACKAGE_KERNELS}
+    pkgs = {k: _package(k) for k in kernels if k in PACKAGE_KERNELS}
     G0 = _read_big_csv(field_csv)
     if not (G0.source_id.is_unique and (G0.source_id % 128 == 0).all()):
         raise SystemExit(f'{field_csv.name}: source_id integrity')
@@ -550,6 +635,13 @@ def build(field_csv, anchors_csv, sample_csv, out_dir=None, models=None, sample_
     del T
     cut0 = P._drop_no_g(Bn[cut].reset_index(drop=True)); del Bn
     MPx = Bx.set_index('source_id').ipd_frac_multi_peak if 'ipd_frac_multi_peak' in Bx.columns else None   # 11-11: k_pm input
+    PKx = None
+    if pkgs:                                # 11-20: package model inputs, from the package's own download (manifest columns)
+        _pc = ['ra', 'dec', 'gmag', 'astrometric_params_solved', 'ruwe', 'ipd_frac_multi_peak']
+        _miss = [c for c in _pc if c not in Bx.columns]
+        if _miss:
+            raise SystemExit(f'{field_csv.name}: package model inputs {_miss} missing from the conditioning sample (download it with the package)')
+        PKx = Bx.set_index('source_id')[_pc]
     Cx = P._drop_no_g(Bx[Bx.ruwe < P.RUWE_MAX].reset_index(drop=True)); del Bx
     dom_ids = set(P.apply_quality_cuts(Cx).source_id)          # calibration cuts -> v3_domain (field rows; row-wise)
     T = P.l21(cut0, 'sample'); del cut0
@@ -588,8 +680,50 @@ def build(field_csv, anchors_csv, sample_csv, out_dir=None, models=None, sample_
         elif not np.allclose(Cm[has], C5c[has], rtol=1e-10, atol=1e-15):
             raise SystemExit(f'{field_csv.name}: conditioned covariance depends on the centring mode')
     # per kernel: stars' parallax offset, n10 in the kernel's convention, noise covariance
-    X, n10, S_new, L, n_bf, clip_info = {}, {}, {}, {}, {}, {}
+    X, n10, S_new, L, n_bf, clip_info, pkg_info = {}, {}, {}, {}, {}, {}, {}
     for k in kernels:
+        if k in PACKAGE_KERNELS:
+            pkg = pkgs[k]
+            if n10_all is None or n10_file is None or crf3 is None or crf3_file is None:
+                raise SystemExit(f'{field_csv.name}: package model {pkg.model_id} needs the package-template n10 counts and the CRF3 flags')
+            for what, ser in (('n10 count', n10_all), ('CRF3 flag', crf3)):
+                miss = ~np.isin(sid[has], ser.index.to_numpy(np.int64))
+                if miss.any():
+                    raise SystemExit(f'{field_csv.name}: {int(miss.sum())} 5p/6p rows with a PM have no {what} (rebuild the cache)')
+            is_crf3 = np.zeros(len(G0), bool); is_crf3[has] = crf3.loc[sid[has]].to_numpy(bool)
+            q_mod = is_q & is_crf3                       # the model's quasar rows (a vetted subset of CRF3, manifest is_qso)
+            q_exc = is_q & ~is_crf3                      # catalog-matched, not CRF3: not the calibrated quasar class -> excluded
+            n = np.zeros(len(G0)); n[has] = n10_all.loc[sid[has]].to_numpy(float)
+            is2 = sol == 3
+            if is2.any() and np.isin(sid[is2], n10_all.index.to_numpy(np.int64)).all():
+                n[is2] = n10_all.loc[sid[is2]].to_numpy(float)
+            elif is2.any():
+                n[is2] = np.nan
+            xin = PKx.loc[sid[has]]
+            for c_s, c_f in (('gmag', 'gmag'), ('ruwe', 'ruwe'), ('astrometric_params_solved', 'astrometric_params_solved')):
+                if c_f in G0.columns and not np.allclose(xin[c_s].to_numpy(float), G0[c_f].to_numpy(float)[has], rtol=0, atol=1e-9, equal_nan=True):
+                    raise SystemExit(f'{field_csv.name}: {c_s} differs between the field CSV and the package download (different release?)')
+            o = pkg.evaluate(xin.reset_index(drop=True), is_qso=q_mod[has], n10=n[has], cov_pop=C5c[has, 2:, 2:])
+            zp = np.zeros(len(G0)); bf = np.zeros((len(G0), 2))
+            st_ = has & ~is_q                            # offsets to stars only (the package gives 0 for its quasar rows; the
+            zp[has] = np.where(st_[has], o['zp'], 0.0)   # excluded catalog-matched rows keep the QSO preparation)
+            bf[has, 0] = np.where(st_[has], o['dpmra'], 0.0); bf[has, 1] = np.where(st_[has], o['dpmdec'], 0.0)
+            n_bf[k] = int((bf != 0).any(axis=1).sum())
+            for mode in modes:
+                X[mode, k] = X0[mode].copy(); X[mode, k][:, 4] -= zp; X[mode, k][:, 2:4] -= bf
+            n[q_mod] = 0.0                               # the model's quasar rule (n10 not used); recorded as 0 like real4c tables
+            n10[k] = n
+            S = np.full((len(G0), 3, 3), np.nan); S[has] = o['cov']; S_new[k] = S
+            L[k] = np.linalg.cholesky(S[has]) @ np.linalg.inv(np.linalg.cholesky(C5c[has, 2:, 2:]))
+            pkg_info[k] = dict(q_exc=q_exc, is_crf3=is_crf3, mp=np.where(has, PKx.reindex(sid).ipd_frac_multi_peak.to_numpy(float), np.nan),
+                               n_quasar_rows_model=int(q_mod.sum()), n_catalog_qso_not_crf3=int(q_exc.sum()),
+                               catalog_qso_not_crf3_ids=[int(i) for i in sid[q_exc]], n_crf3_rows=int(is_crf3.sum()),
+                               offsets_max_abs=dict(dpmra=float(np.abs(bf[:, 0]).max()), dpmdec=float(np.abs(bf[:, 1]).max()),
+                                                    zp=float(np.abs(zp).max())))
+            if verbose and q_exc.any():
+                print(f'  {pkg.model_id}: {int(q_exc.sum())} catalog-matched QSO rows are not Gaia-CRF3 (the calibrated quasar class) '
+                      f'-> excluded (no Gaia astrometry downstream, never anchors): {pkg_info[k]["catalog_qso_not_crf3_ids"][:10]}', flush=True)
+            continue
         cal = cals[k]
         zp = np.zeros(len(G0)); zp[star] = GV3.zp_star(cal, Gm[star])
         bf = np.zeros((len(G0), 2))                                # 11-07: CG&B 2021 bright frame (kernels that carry it: real4c)
@@ -636,18 +770,32 @@ def build(field_csv, anchors_csv, sample_csv, out_dir=None, models=None, sample_
         L[k] = np.linalg.cholesky(S[has]) @ np.linalg.inv(np.linalg.cholesky(C5c[has, 2:, 2:]))
     out_dir.mkdir(parents=True, exist_ok=True)
     stem = field_csv.name[:-4]
-    code = _code_hashes()
+    code = _code_hashes(package=bool(pkgs)) if pkgs and len(kernels) == 1 else _code_hashes()
     created = datetime.datetime.now().isoformat(timespec='seconds')
     written = {}
     for model in models:
         mode, pos, covname, kern = MODELS[model]
-        Xk, Sk, Lk, kfile = X[mode, kern], S_new[kern], L[kern], kernel_path(kern)
+        tag = table_tag(model)
+        if kern in PACKAGE_KERNELS:
+            from . import gaia_package as GP
+            pkg = pkgs[kern]; kchoice = GP.current_kpos(pkg)
+            pos = 'unit' if kchoice['choice'] == 'none' else 'hst'          # 'hst' = the package position table (kpos_path)
+            Xk, Sk, Lk = X[mode, kern], S_new[kern], L[kern]
+            cal_name = pkg.manifest['params_file']; cal_sha = pkg.manifest['files'][cal_name]
+        else:
+            Xk, Sk, Lk, kfile = X[mode, kern], S_new[kern], L[kern], kernel_path(kern)
+            cal_name, cal_sha = kfile.name, SHA256[kfile.name]
         out = G0.copy()
         for j, c in enumerate(P5):
             out[f'{c}_orig'] = G0[c]
             out[c] = out[c].astype('float64'); out.loc[has, c] = Xk[has, j]
         out['v3_domain'] = np.isin(sid, list(dom_ids)) & has
-        out['value_source'] = src; out['n10'] = n10[kern]; out['gaia_model'] = model
+        out['value_source'] = src; out['n10'] = n10[kern]; out['gaia_model'] = tag
+        if kern in PACKAGE_KERNELS:            # 11-20: package inputs kept for audit (the loader's whitelist ignores them)
+            pi = pkg_info[kern]
+            out['v3_domain'] = out['v3_domain'] & ~pi['q_exc']
+            out['value_source'] = np.where(pi['q_exc'], 'qso_not_crf3', src)
+            out['ipd_frac_multi_peak'] = pi['mp']; out['is_crf3'] = pi['is_crf3']
         fpos = None
         pb = kpos_table(kern).get('pm_block') if (pos == 'hst' and covname == 'v3_noise_cov') else None
         if pb is not None:                                     # 11-11 (user): BP3M-side k_pm on star rows; QSO rows unscaled
@@ -702,14 +850,25 @@ def build(field_csv, anchors_csv, sample_csv, out_dir=None, models=None, sample_
                     raise SystemExit(f'{field_csv.name}: non-PD 2p position block')
                 out.loc[is2, 'ra_error'] = np.sqrt(vr); out.loc[is2, 'dec_error'] = np.sqrt(vd); out.loc[is2, 'ra_dec_corr'] = cv / np.sqrt(vr * vd)
                 out['pos_2p_inflated'] = is2
-        p = out_dir / f'{stem}_gaiacorr_{model}.csv'
+        p = out_dir / f'{stem}_gaiacorr_{tag}.csv'
         out.to_csv(p, index=False)
-        meta = dict(model=model, builder='bp3m.gaia_corrected', build_version=BUILD_VERSION, corrections=(
-                        (STAR_CORR if mode == 'mp' else ['l21_zp', '6p_pseudocolour_mc', 'qso_sys', 'v3_star_zp'])
-                        + (['cgb21_bright_frame'] if cals[kern].get('bright_frame') else [])),
+        if kern in PACKAGE_KERNELS:
+            pprov = pkg.provenance(kpos=kchoice)
+            corr = ['l21_zp', '6p_pseudocolour' if mode == 'mp' else '6p_pseudocolour_mc', 'qso_sys',
+                    f'package_zp:{pkg.manifest["parallax_zp"]["id"]}', f'package_frame:{pkg.frame_id}']
+            kterms = dict(model_id=pkg.model_id, bright_frame=pkg.frame_id, quality_terms=pkg.manifest['quality_terms'],
+                          n10_sources=pkg.manifest['n10']['sources'], ruwe_term='stars (package quality_terms stars_only)',
+                          quasar_rows=('catalog_match in the anchors file AND Gaia-CRF3 (template quasar_ids)'),
+                          **{k_: v_ for k_, v_ in pkg_info[kern].items() if k_ not in ('q_exc', 'is_crf3', 'mp')})
+        else:
+            pprov = None
+            corr = ((STAR_CORR if mode == 'mp' else ['l21_zp', '6p_pseudocolour_mc', 'qso_sys', 'v3_star_zp'])
+                    + (['cgb21_bright_frame'] if cals[kern].get('bright_frame') else []))
+            kterms = dict(ruwe_term=cals[kern].get('ruwe_term'), bright_frame=('cgb21' if cals[kern].get('bright_frame') else None),
+                          n10_sources=cals[kern].get('n10_sources', '5p6p'), **clip_info.get(kern, {}))
+        meta = dict(model=tag, builder='bp3m.gaia_corrected', build_version=BUILD_VERSION, corrections=corr,
                     n_bright_frame_corrected=n_bf[kern],
-                    kernel_terms=dict(ruwe_term=cals[kern].get('ruwe_term'), bright_frame=('cgb21' if cals[kern].get('bright_frame') else None),
-                                      n10_sources=cals[kern].get('n10_sources', '5p6p'), **clip_info.get(kern, {})),
+                    kernel_terms=kterms,
                     corrections_qso_rows=QSO_CORR, covariance=covname, position_inflation=pos,
                     position_table=(dict(file=kpos_path(kern).name, sha256=_sha(kpos_path(kern)), **{k: v for k, v in kpos_table(kern).items() if k != 'provenance'})
                                     if pos == 'hst' else None),
@@ -718,14 +877,17 @@ def build(field_csv, anchors_csv, sample_csv, out_dir=None, models=None, sample_
                     conditioned_parameters=P5, six_p_mode={'mp': 'exact per-bin weighted-mean preserving (r3b, 10-21)',
                                                            'mc': 'median-centred (the 10-16 kernel-calibration inputs)'}[mode],
                     six_p_stats=stats[mode], kernel=kern, n10_convention=n10_convention(kern),
-                    n10_counts=(None if KERNELS[kern]['n10'] != 'all' else dict(file=Path(n10_file).name, sha256=_sha(n10_file))),
+                    n10_counts=(None if kern not in PACKAGE_KERNELS and KERNELS[kern]['n10'] != 'all' else dict(file=Path(n10_file).name, sha256=_sha(n10_file))),
                     scan_moments=(dict(file=Path(scan_file).name, sha256=_sha(scan_file)) if scan_file is not None else None),
                     source_csv=field_csv.name, sha256_source_csv=_sha(field_csv),
                     conditioning_sample=sample_csv.name, sha256_conditioning_sample=_sha(sample_csv), conditioning_sample_meta=sample_meta,
-                    calibration=kfile.name, sha256_calibration=SHA256[kfile.name], qso_sys=QSOSYS.name,
+                    calibration=cal_name, sha256_calibration=cal_sha, qso_sys=QSOSYS.name,
                     sha256_qso_sys=SHA256[QSOSYS.name], code=code, qso_rows='catalog_match in ' + anchors_csv.name,
-                    counts={s_: int((src == s_).sum()) for s_ in ('calib_sample', 'extended', 'qso', 'none')},
+                    counts={s_: int((out.value_source == s_).sum()) for s_ in ('calib_sample', 'extended', 'qso', 'none', 'qso_not_crf3')
+                            if s_ != 'qso_not_crf3' or kern in PACKAGE_KERNELS},
                     n_v3_domain=int(out.v3_domain.sum()), created=created)
+        if pprov is not None:
+            meta.update(gaia_package=pprov, crf3_flags=dict(file=Path(crf3_file).name, sha256=_sha(crf3_file)))
         Path(str(p) + '.json').write_text(json.dumps(meta, indent=1))
         # anchors: astrometric test on this model's values and covariance
         a = A.copy(); m = a.source_id.isin(sid[has]).to_numpy()
@@ -741,14 +903,19 @@ def build(field_csv, anchors_csv, sample_csv, out_dir=None, models=None, sample_
         a['chi2_astrometric'] = np.nan; a.loc[m, 'chi2_astrometric'] = mah
         a['astrometric_pass'] = False; a.loc[m, 'astrometric_pass'] = mah < SIGMA_CUT
         a['is_qso_anchor'] = a.catalog_match.astype(bool) & a.astrometric_pass
-        pa = out_dir / f'{anchors_csv.name[:-4]}_{model}.csv'
+        if kern in PACKAGE_KERNELS:            # 11-20: only the model's quasar class (CRF3) can anchor
+            a['is_crf3'] = a.source_id.isin(set(sid[pkg_info[kern]['is_crf3']])).to_numpy()
+            a['is_qso_anchor'] = a['is_qso_anchor'] & a['is_crf3']
+        pa = out_dir / f'{anchors_csv.name[:-4]}_{tag}.csv'
         a.to_csv(pa, index=False)
         Path(str(pa) + '.json').write_text(json.dumps(dict(
-            model=model, builder='bp3m.gaia_corrected', corrections=QSO_CORR,
+            model=tag, builder='bp3m.gaia_corrected', corrections=QSO_CORR,
             covariance=covname + (' (n10 = 0)' if covname != 'published' else ' x Fabricius + VB21 floor'),
             source_anchors=anchors_csv.name, sha256_source_anchors=_sha(anchors_csv), dropped_not_in_gaia_csv=dropped_ids,
-            sigma_cut=SIGMA_CUT, source_csv=field_csv.name, sha256_source_csv=_sha(field_csv), calibration=kfile.name,
-            sha256_calibration=SHA256[kfile.name], code=code, created=created), indent=1))
+            sigma_cut=SIGMA_CUT, source_csv=field_csv.name, sha256_source_csv=_sha(field_csv), calibration=cal_name,
+            sha256_calibration=cal_sha, code=code, created=created)
+            | ({} if pprov is None else dict(gaia_package=pprov, quasar_noise='package evaluate, quasar rule (RUWE 1, mp 0, n10 0)')),
+            indent=1))
         written[model] = (p, pa)
         if verbose:
             print(f'  {model}: anchors {int(A.is_qso_anchor.sum())} -> {int(a.is_qso_anchor.sum())}; rows {meta["counts"]}; '
@@ -761,6 +928,8 @@ def default_spec(model: str) -> str:
     """Gaia-model spec that consumes a table: v3 covariances AS GIVEN without the VB21 floor (field modes add floor=modes);
     corrvals keeps bp3m's Fabricius + VB21 inflation (arm A').  All carry L21 (the table has it; never applied twice)."""
     kernel_name(model)
+    if kernel_name(model) in PACKAGE_KERNELS:
+        return 'cov=as_given;floor=none;zp=l21'
     return 'cov=fab_scalar;floor=diag;zp=l21' if MODELS[model][2] == 'published' else 'cov=as_given;floor=none;zp=l21'
 
 
@@ -793,23 +962,39 @@ def ensure_field(field_csv, anchors_csv, ra: float, dec: float, width: float, he
     built (or reused when every input sha256, the code and BUILD_VERSION match).  Returns the table's path."""
     field_csv, anchors_csv = Path(field_csv), Path(anchors_csv)
     gdir = field_csv.parent; stem = field_csv.name[:-len('_G0.0_gaia.csv')] if field_csv.name.endswith('_G0.0_gaia.csv') else field_csv.stem
+    kern = kernel_name(model)
+    pkg = _package(kern) if kern in PACKAGE_KERNELS else None       # 11-20: model package (strict load + self-test)
     r = sample_radius_deg(width, height)
-    sp = download_conditioning_sample(gdir, stem, ra, dec, r, gaia_tap_server)
-    out = gdir / OUT_DIR / f'{field_csv.name[:-4]}_gaiacorr_{model}.csv'
+    sp = download_conditioning_sample(gdir, stem, ra, dec, r, gaia_tap_server, pkg=pkg)
+    tag = table_tag(model)
+    out = gdir / OUT_DIR / f'{field_csv.name[:-4]}_gaiacorr_{tag}.csv'
     side = Path(str(out) + '.json')
-    code = _code_hashes()
-    n10, n10_file = (ensure_n10_counts(field_csv, sp) if KERNELS[kernel_name(model)]['n10'] == 'all' else (None, None))
-    scan, scan_file = (ensure_scan_moments(field_csv) if MODELS[model][1] == 'hst' and scan_needed(kernel_name(model)) else (None, None))
+    code = _code_hashes(package=pkg is not None)
+    crf3 = crf3_file = kchoice = None
+    if pkg is not None:
+        from . import gaia_package as GP
+        kchoice = GP.current_kpos(pkg)
+        n10, n10_file = ensure_n10_counts(field_csv, sp, pkg=pkg)
+        G = pd.read_csv(field_csv, usecols=['source_id', 'pmra', 'astrometric_params_solved'], dtype={'source_id': 'int64'})
+        q_sid = G.source_id[G.astrometric_params_solved.isin([31, 95]) & G.pmra.notna()].to_numpy(np.int64)
+        crf3, crf3_file = GP.ensure_quasar_ids(pkg, gdir / OUT_DIR / GP.CRF3_DIR, field_csv.name[:-4], q_sid)
+    else:
+        n10, n10_file = (ensure_n10_counts(field_csv, sp) if KERNELS[kern]['n10'] == 'all' else (None, None))
+    scan, scan_file = (ensure_scan_moments(field_csv) if MODELS[model][1] in ('hst', 'pkg') and scan_needed(kern) else (None, None))
     if out.exists() and side.exists():
         m = json.loads(side.read_text())
         if (m.get('build_version') == BUILD_VERSION and m.get('sha256_source_csv') == _sha(field_csv)
                 and m.get('sha256_conditioning_sample') == _sha(sp) and m.get('code') == code
                 and (m.get('n10_counts') or {}).get('sha256') == (None if n10_file is None else _sha(n10_file))
                 and (m.get('scan_moments') or {}).get('sha256') == (None if scan_file is None else _sha(scan_file))
-                and json.loads(Path(str(gdir / OUT_DIR / f'{anchors_csv.name[:-4]}_{model}.csv') + '.json').read_text()).get(
+                and (pkg is None or ((m.get('gaia_package') or {}).get('manifest_sha256') == pkg.manifest_sha256
+                                     and (m.get('gaia_package') or {}).get('module_sha256') == pkg.module_sha256
+                                     and ((m.get('gaia_package') or {}).get('kpos') or {}).get('key') == kchoice['key']
+                                     and (m.get('crf3_flags') or {}).get('sha256') == _sha(crf3_file)))
+                and json.loads(Path(str(gdir / OUT_DIR / f'{anchors_csv.name[:-4]}_{tag}.csv') + '.json').read_text()).get(
                     'sha256_source_anchors') == _sha(anchors_csv)):
             return out
     meta = json.loads(Path(str(sp) + '.json').read_text())
     w = build(field_csv, anchors_csv, sp, models=[model], sample_meta={k: meta[k] for k in ('ra', 'dec', 'radius_deg', 'n_rows')},
-              n10_all=n10, n10_file=n10_file, scan=scan, scan_file=scan_file)
+              n10_all=n10, n10_file=n10_file, scan=scan, scan_file=scan_file, crf3=crf3, crf3_file=crf3_file)
     return w[model][0]
