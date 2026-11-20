@@ -151,3 +151,28 @@ bash ~/data_bootes/bp3m/gaia_j2cand_1120/tools/bench_chain.sh                   
 - **B4 bench (NGC_6638 v1, the memprof pattern, on a real-file copy):**
   - OFF (this branch, old model) vs REF (clean f02b4b9): all 11 data files and `run_config.json` are byte-identical.
   - J2 (`--gaia_corrected v3j2cand`, kpos none TEST ONLY): runs end to end (rc 0, 13 min including the package downloads, 1.18 GiB peak). `run_config` records `gaia_package`.
+
+## Production snapshot for the restart: v3j2cand + the ev12 memory/speed switches (PLAN, not merged)
+- **Adopted switches (user 11-20 00:21; `euclid/src_1119_ev12/README_ev12.txt`):**
+  - `BP3M_MEMOPT=1` and `BP3M_MEMOPT_LU=1`: second-pass solves, pop fits and v1.
+  - `BP3M_POST_PERSTAR=1`: second-pass solves and v1, NOT the pop fit.
+  - `BP3M_MEMOPT_CHOL` was dropped.
+- **Overlap with this branch:**
+  - `solver.py` and `run_pop_fit.py`: **none**. This branch does not touch them (`_solve_one_pass`, `compute_analytic_posteriors`, helpers :226-256, `_joint_solve_pop`, the K_all chunking and the C_shared release are all ev12-only).
+  - `gaia_corrected.py`, `gaia_model.py`, `gaia_n10.py`: identical in ev12 and f02b4b9, so this branch's version applies as is.
+  - `bp3m_run.py`: different hunks.
+    - This branch: argparse (+2 flags), the package block in `main()`, and the indv cache key (`_indv_extra_cfg` / `_indv_cached`).
+    - ev12: other argparse / main / stage hunks.
+  - `run_alignment.py`: one hunk here (the `_apply_indv_init` package-key check), next to ev12's indv-init edits.
+- **Check done 11-20:**
+  - `git diff f02b4b9 gaia-j2cand -- bp3m tests bp3m_run.py` is saved as `gaia_j2cand_1120/gaia_j2cand_vs_f02b4b9.patch`.
+  - `patch --dry-run -p1` on `src_1119_ev12` applies cleanly: run_alignment at offset -158; bp3m_run hunks at +43 / +48 / +83. Nothing was written.
+- **Plan, in order, after the k_pos refit table exists and the user confirms:**
+  1. Copy `src_1119_ev12` to a new snapshot, e.g. `src_11xx_ev12j`. Never edit ev12 itself.
+  2. Apply the patch with `patch -p1`.
+  3. Add `bp3m/data/gaia_sys/kpos_hst_v3j2cand.json` (the refit).
+  4. In the snapshot, run `tests/test_gaia_package_v3j2cand.py`, the shim run of the Gaia tests, and `validate_ev12.sh` B4 (switches on and off: byte-identical to ev12).
+  5. Rerun the B4 v3j2cand bench with the real kpos table (no `BP3M_GAIA_KPOS_NONE_TEST`).
+  6. Start production with `--gaia_corrected v3j2cand --gaia_model_package … --gaia_kpos …/kpos_hst_v3j2cand.json`, plus `BP3M_MEMOPT=1 BP3M_MEMOPT_LU=1` (+ `BP3M_POST_PERSTAR=1` for v1 and second-pass solves only).
+  7. Port the same diff to main (commit, push, reinstall when no jobs run) and to the handoff-pedro branch.
+- **Why the switches and the package are independent:** the switches change only how the solver inverts and accumulates. The package changes only the Gaia tables and keys read before the solve. The indv / v1 cache keys added here make a v3j2cand run refit indv instead of reusing real4c fits, whatever the switches are.
