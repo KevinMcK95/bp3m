@@ -89,7 +89,8 @@ def table_tag(model: str) -> str:
         return model
     from . import gaia_package as GP
     c = GP.current_kpos(_package(kernel_name(model)))
-    return f'{model}_kposnone' if c['choice'] == 'none' else f"{model}_kpos{c['sha256'][:8]}"
+    pkg = _package(kernel_name(model))       # the release is in every name (v3j2cand_1.1.0_...): products of another release never match
+    return f'{model}_{pkg.version}_kposnone' if c['choice'] == 'none' else f"{model}_{pkg.version}_kpos{c['sha256'][:8]}"
 
 
 # real4 kernels (6-term noise): the calibration range of the new covariates (handoff 8: all calibration stars have RUWE in [0.5, 1.40]
@@ -260,7 +261,7 @@ def download_conditioning_sample(gaia_dir, stem: str, ra: float, dec: float, rad
     from .pipeline.download_gaia import _submit_gaia_async
     # 11-20: a package model downloads its own sample (every manifest gaia_inputs column; file tagged with the model_id)
     cols = SAMPLE_QUERY_COLS if pkg is None else package_sample_cols(pkg)
-    out = sample_path(gaia_dir, stem, radius_deg, None if pkg is None else pkg.model_id); side = Path(str(out) + '.json')
+    out = sample_path(gaia_dir, stem, radius_deg, None if pkg is None else pkg.tag); side = Path(str(out) + '.json')
     if out.exists() and side.exists():
         meta = json.loads(side.read_text())
         if meta.get('sha256') == _sha(out) and meta.get('row_count_verified') and meta.get('columns') == cols:
@@ -320,11 +321,11 @@ def ensure_n10_counts(field_csv, sample_csv, verbose=True, pkg=None):
     S = pd.read_csv(sample_csv, usecols=['source_id', 'ra', 'dec', 'astrometric_params_solved'], dtype={'source_id': 'int64'})
     S = S[S.astrometric_params_solved.isin([31, 95])]
     self_in = G.source_id.isin(S.source_id).to_numpy()
-    if pkg is not None:                    # 11-20: the package's n10_count template; own cache file (<stem>_<model_id>_n10all.parquet)
+    if pkg is not None:                    # 11-20: the package's n10_count template; own cache file (<stem>_<package tag>_n10all.parquet)
         from .gaia_package import n10_query_for
         if float(pkg.manifest['n10']['radius_arcsec']) != gaia_n10.RADIUS_ARCSEC:     # the boundary cross-check radius
             raise SystemExit(f'{pkg.model_id}: n10 radius {pkg.manifest["n10"]["radius_arcsec"]} != bp3m.gaia_n10 {gaia_n10.RADIUS_ARCSEC}')
-        return gaia_n10.ensure(field_csv.parent / OUT_DIR / N10_DIR, f'{field_csv.name[:-4]}_{pkg.model_id}', G.source_id.to_numpy(np.int64),
+        return gaia_n10.ensure(field_csv.parent / OUT_DIR / N10_DIR, f'{field_csv.name[:-4]}_{pkg.tag}', G.source_id.to_numpy(np.int64),
                                G.ra.to_numpy(float), G.dec.to_numpy(float), ref=(S.ra.to_numpy(float), S.dec.to_numpy(float), self_in),
                                verbose=verbose, query_for=n10_query_for(pkg))
     return gaia_n10.ensure(field_csv.parent / OUT_DIR / N10_DIR, field_csv.name[:-4], G.source_id.to_numpy(np.int64),
@@ -564,8 +565,9 @@ def build(field_csv, anchors_csv, sample_csv, out_dir=None, models=None, sample_
     scan moments by source_id (bp3m.gaia_scan; every 5p/6p/2p floor row, missing = hard error) and scan_file (provenance).
     11-20: a PACKAGE model (v3j2cand) evaluates offsets, zp and the 3x3 noise covariance ONLY through bp3m.gaia_package (the vendored
     package module); n10_all must be the package-template counts and crf3 = Gaia-CRF3 membership by source_id (template quasar_ids)
-    for every 5p/6p row with a PM: the model's quasar rows = the catalog-matched QSO rows that are CRF3; catalog-matched rows outside
-    CRF3 are not the calibrated class -> excluded (v3_domain False, never an anchor; counted and listed in the sidecar)."""
+    for every 5p/6p row with a PM.  1.1 manifest quasar_flag (gaia_crf3): the QSO rows (QSO preparation, quasar rule, anchors) are the
+    catalog-matched rows that are Gaia-CRF3 members; catalog-matched rows outside CRF3 are STARS (star preparation, stellar noise terms;
+    listed in the sidecar).  A build holds either only package models or none (the QSO row set differs)."""
     check_inputs()
     field_csv, anchors_csv, sample_csv = Path(field_csv), Path(anchors_csv), Path(sample_csv)
     out_dir = Path(out_dir) if out_dir else field_csv.parent / OUT_DIR
@@ -573,6 +575,9 @@ def build(field_csv, anchors_csv, sample_csv, out_dir=None, models=None, sample_
     kernels = sorted({kernel_name(m) for m in models})
     cals = {k: load_kernel(k) for k in kernels if k not in PACKAGE_KERNELS}
     pkgs = {k: _package(k) for k in kernels if k in PACKAGE_KERNELS}
+    if pkgs and len(kernels) != 1:
+        raise SystemExit(f'build: package models {sorted(m for m in models if kernel_name(m) in PACKAGE_KERNELS)} cannot share a build with '
+                         f'other models (their QSO row sets differ)')
     G0 = _read_big_csv(field_csv)
     if not (G0.source_id.is_unique and (G0.source_id % 128 == 0).all()):
         raise SystemExit(f'{field_csv.name}: source_id integrity')
@@ -584,6 +589,16 @@ def build(field_csv, anchors_csv, sample_csv, out_dir=None, models=None, sample_
     dropped_ids = A.source_id[out_csv].astype(np.int64).tolist()
     A = A[~out_csv].reset_index(drop=True)
     qso_ids = set(A.loc[A.catalog_match.astype(bool), 'source_id'])
+    qso_not_crf3 = []
+    if pkgs:                               # 11-20 (1.1 quasar_flag): quasars = Gaia-CRF3 members only; other catalog-matched rows are stars
+        if crf3 is None or crf3_file is None:
+            raise SystemExit(f'{field_csv.name}: package models need the CRF3 flags (template quasar_ids)')
+        _c = {int(i): bool(v) for i, v in crf3.items()}
+        qso_not_crf3 = sorted(int(i) for i in qso_ids if not _c.get(int(i), False))
+        qso_ids = {i for i in qso_ids if _c.get(int(i), False)}
+        if verbose and qso_not_crf3:
+            print(f'  quasar_flag gaia_crf3: {len(qso_not_crf3)} catalog-matched QSO rows are not Gaia-CRF3 -> evaluated as STARS: '
+                  f'{qso_not_crf3[:10]}', flush=True)
     # every 5p/6p field row must be in the conditioning sample (its preparation columns come from there); published values
     # must agree (same DR3 rows)
     f56 = G0.astrometric_params_solved.isin([31, 95])
@@ -691,8 +706,9 @@ def build(field_csv, anchors_csv, sample_csv, out_dir=None, models=None, sample_
                 if miss.any():
                     raise SystemExit(f'{field_csv.name}: {int(miss.sum())} 5p/6p rows with a PM have no {what} (rebuild the cache)')
             is_crf3 = np.zeros(len(G0), bool); is_crf3[has] = crf3.loc[sid[has]].to_numpy(bool)
-            q_mod = is_q & is_crf3                       # the model's quasar rows (a vetted subset of CRF3, manifest is_qso)
-            q_exc = is_q & ~is_crf3                      # catalog-matched, not CRF3: not the calibrated quasar class -> excluded
+            if (is_q & ~is_crf3).any():
+                raise AssertionError('package QSO rows must be Gaia-CRF3 members')
+            q_mod = is_q                                 # the model's quasar rows (CRF3 members that are catalog-matched; quasar_flag)
             n = np.zeros(len(G0)); n[has] = n10_all.loc[sid[has]].to_numpy(float)
             is2 = sol == 3
             if is2.any() and np.isin(sid[is2], n10_all.index.to_numpy(np.int64)).all():
@@ -706,11 +722,11 @@ def build(field_csv, anchors_csv, sample_csv, out_dir=None, models=None, sample_
             # The noise law is evaluated where the package is calibrated (manifest 'domain'): star rows inside the v3 quality domain
             # and the model's quasar rows.  Out-of-domain star rows carry no Gaia astrometry downstream (gaia_model.apply_reference_domain)
             # and keep their conditioned published block (the package is never evaluated outside its domain; nothing clipped / filled).
-            ev = has & (np.isin(sid, list(dom_ids)) | q_mod) & ~q_exc
+            ev = has & (np.isin(sid, list(dom_ids)) | q_mod)
             o = pkg.evaluate(PKx.loc[sid[ev]].reset_index(), is_qso=q_mod[ev], n10=n[ev], cov_pop=C5c[ev, 2:, 2:])
             # value offsets (frame cgb21j2, zp) for EVERY star row, from the package's own functions (ra, dec, G only); identical to
             # evaluate() on the evaluated rows (asserted)
-            st_ = has & ~is_q                            # stars (the excluded catalog-matched rows keep the QSO preparation)
+            st_ = has & ~is_q                            # stars (incl. catalog-matched non-CRF3 rows: stars under quasar_flag)
             Gp = PKx.gmag.reindex(sid).to_numpy(float)
             zp = np.zeros(len(G0)); bf = np.zeros((len(G0), 2))
             zp[st_] = pkg.V.zp_star(pkg.m, Gp[st_], np.zeros(st_.sum(), bool))
@@ -727,17 +743,15 @@ def build(field_csv, anchors_csv, sample_csv, out_dir=None, models=None, sample_
             n10[k] = n
             S = np.full((len(G0), 3, 3), np.nan); S[has] = C5c[has, 2:, 2:]; S[ev] = o['cov']; S_new[k] = S
             L[k] = np.linalg.cholesky(S[has]) @ np.linalg.inv(np.linalg.cholesky(C5c[has, 2:, 2:]))
-            pkg_info[k] = dict(q_exc=q_exc, is_crf3=is_crf3, mp=np.where(has, PKx.reindex(sid).ipd_frac_multi_peak.to_numpy(float), np.nan),
-                               n_quasar_rows_model=int(q_mod.sum()), n_catalog_qso_not_crf3=int(q_exc.sum()),
+            pkg_info[k] = dict(is_crf3=is_crf3, mp=np.where(has, PKx.reindex(sid).ipd_frac_multi_peak.to_numpy(float), np.nan),
+                               n_quasar_rows_model=int(q_mod.sum()), n_catalog_qso_not_crf3_as_stars=len(qso_not_crf3),
+                               quasar_flag=pkg.manifest['quasar_flag']['source'], quality_terms=pkg.V.quality_rule(pkg.m), edges=dict(pkg.m['edges']),
                                n_noise_evaluated=int(ev.sum()), n_out_of_domain_not_evaluated=int((has & ~ev).sum()),
                                covariance_out_of_domain='conditioned published block (package not evaluated outside its calibrated domain; '
                                                         'these rows carry no Gaia astrometry downstream: v3_domain False)',
-                               catalog_qso_not_crf3_ids=[int(i) for i in sid[q_exc]], n_crf3_rows=int(is_crf3.sum()),
+                               catalog_qso_not_crf3_ids_as_stars=qso_not_crf3, n_crf3_rows=int(is_crf3.sum()),
                                offsets_max_abs=dict(dpmra=float(np.abs(bf[:, 0]).max()), dpmdec=float(np.abs(bf[:, 1]).max()),
                                                     zp=float(np.abs(zp).max())))
-            if verbose and q_exc.any():
-                print(f'  {pkg.model_id}: {int(q_exc.sum())} catalog-matched QSO rows are not Gaia-CRF3 (the calibrated quasar class) '
-                      f'-> excluded (no Gaia astrometry downstream, never anchors): {pkg_info[k]["catalog_qso_not_crf3_ids"][:10]}', flush=True)
             continue
         cal = cals[k]
         zp = np.zeros(len(G0)); zp[star] = GV3.zp_star(cal, Gm[star])
@@ -808,8 +822,6 @@ def build(field_csv, anchors_csv, sample_csv, out_dir=None, models=None, sample_
         out['value_source'] = src; out['n10'] = n10[kern]; out['gaia_model'] = tag
         if kern in PACKAGE_KERNELS:            # 11-20: package inputs kept for audit (the loader's whitelist ignores them)
             pi = pkg_info[kern]
-            out['v3_domain'] = out['v3_domain'] & ~pi['q_exc']
-            out['value_source'] = np.where(pi['q_exc'], 'qso_not_crf3', src)
             out['ipd_frac_multi_peak'] = pi['mp']; out['is_crf3'] = pi['is_crf3']
         fpos = None
         pb = kpos_table(kern).get('pm_block') if (pos == 'hst' and covname == 'v3_noise_cov') else None
@@ -871,10 +883,11 @@ def build(field_csv, anchors_csv, sample_csv, out_dir=None, models=None, sample_
             pprov = pkg.provenance(kpos=kchoice)
             corr = ['l21_zp', '6p_pseudocolour' if mode == 'mp' else '6p_pseudocolour_mc', 'qso_sys',
                     f'package_zp:{pkg.manifest["parallax_zp"]["id"]}', f'package_frame:{pkg.frame_id}']
-            kterms = dict(model_id=pkg.model_id, bright_frame=pkg.frame_id, quality_terms=pkg.manifest['quality_terms'],
-                          n10_sources=pkg.manifest['n10']['sources'], ruwe_term='stars (package quality_terms stars_only)',
-                          quasar_rows=('catalog_match in the anchors file AND Gaia-CRF3 (template quasar_ids)'),
-                          **{k_: v_ for k_, v_ in pkg_info[kern].items() if k_ not in ('q_exc', 'is_crf3', 'mp')})
+            kterms = dict(model_id=pkg.model_id, version=pkg.version, bright_frame=pkg.frame_id,
+                          n10_sources=pkg.manifest['n10']['sources'], ruwe_term='stars (package quality_terms ruwe stars_only)',
+                          quasar_rows=('catalog_match in the anchors file AND Gaia-CRF3 (manifest quasar_flag gaia_crf3, template quasar_ids); '
+                                       'other catalog-matched rows are stars'),
+                          **{k_: v_ for k_, v_ in pkg_info[kern].items() if k_ not in ('is_crf3', 'mp')})
         else:
             pprov = None
             corr = ((STAR_CORR if mode == 'mp' else ['l21_zp', '6p_pseudocolour_mc', 'qso_sys', 'v3_star_zp'])
@@ -898,8 +911,7 @@ def build(field_csv, anchors_csv, sample_csv, out_dir=None, models=None, sample_
                     conditioning_sample=sample_csv.name, sha256_conditioning_sample=_sha(sample_csv), conditioning_sample_meta=sample_meta,
                     calibration=cal_name, sha256_calibration=cal_sha, qso_sys=QSOSYS.name,
                     sha256_qso_sys=SHA256[QSOSYS.name], code=code, qso_rows='catalog_match in ' + anchors_csv.name,
-                    counts={s_: int((out.value_source == s_).sum()) for s_ in ('calib_sample', 'extended', 'qso', 'none', 'qso_not_crf3')
-                            if s_ != 'qso_not_crf3' or kern in PACKAGE_KERNELS},
+                    counts={s_: int((out.value_source == s_).sum()) for s_ in ('calib_sample', 'extended', 'qso', 'none')},
                     n_v3_domain=int(out.v3_domain.sum()), created=created)
         if pprov is not None:
             meta.update(gaia_package=pprov, crf3_flags=dict(file=Path(crf3_file).name, sha256=_sha(crf3_file)))
@@ -929,7 +941,8 @@ def build(field_csv, anchors_csv, sample_csv, out_dir=None, models=None, sample_
             source_anchors=anchors_csv.name, sha256_source_anchors=_sha(anchors_csv), dropped_not_in_gaia_csv=dropped_ids,
             sigma_cut=SIGMA_CUT, source_csv=field_csv.name, sha256_source_csv=_sha(field_csv), calibration=cal_name,
             sha256_calibration=cal_sha, code=code, created=created)
-            | ({} if pprov is None else dict(gaia_package=pprov, quasar_noise='package evaluate, quasar rule (RUWE 1, mp 0, n10 0)')),
+            | ({} if pprov is None else dict(gaia_package=pprov, quasar_noise=f'package evaluate, is_qso = CRF3 members; quality_terms '
+                                                                             f'{pkg.V.quality_rule(pkg.m)}')),
             indent=1))
         written[model] = (p, pa)
         if verbose:

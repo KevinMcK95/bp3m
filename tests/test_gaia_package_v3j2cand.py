@@ -1,4 +1,4 @@
-"""Gaia model package v3j2cand 1.0.0 (J2_CAND, FROZEN 11-20) through BP3M's integration path (handoff 15, contract 0.B / 0.C).
+"""Gaia model package v3j2cand 1.1.0 (J2_CAND, schema 2, FROZEN 11-20; 1.0.0 refused) through BP3M's integration path (handoff 15, contract 0.B / 0.C).
 
   C2  the package test table through bp3m.gaia_package (BP3M column names -> V.evaluate) within the manifest tolerances;
   C1  negative packages (one extra JSON key, an extra cand_pm key, an unknown manifest term, an unknown frame id, an unknown schema,
@@ -18,9 +18,10 @@ import pandas as pd
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-PKG = Path(os.environ.get('BP3M_GAIA_PACKAGE_TEST', str(Path.home() / 'data_bootes/bp3m/pop_fit_review/freeze_v3j2cand')))
+PKG = Path(os.environ.get('BP3M_GAIA_PACKAGE_TEST', str(Path.home() / 'data_bootes/bp3m/pop_fit_review/freeze_v3j2cand_1.1')))
+PKG_100 = Path.home() / 'data_bootes/bp3m/pop_fit_review/freeze_v3j2cand'          # 1.0.0: superseded, must be REFUSED
 WORK = Path(os.environ.get('BP3M_TEST_WORKDIR', str(Path.home() / 'data_bootes/bp3m/gaia_j2cand_1120/negtests')))
-MANIFEST_SHA = '68fb395c6270828b9d3d699dc56a7fa86ae037d8c268b34695f52fe4321977f4'
+MANIFEST_SHA = '693f059a325f93a29149ee86fea17e44a6849d6144d2d385e26ca9c678679b13'
 UNIQ = [(0, 0, 'pmra_pmra'), (1, 1, 'pmdec_pmdec'), (2, 2, 'plx_plx'), (0, 1, 'pmra_pmdec'), (0, 2, 'pmra_plx'), (1, 2, 'pmdec_plx')]
 
 from bp3m import gaia_package as GP          # noqa: E402
@@ -44,9 +45,13 @@ def _pkg():
 # -- C2: the test table through BP3M's wrapper -------------------------------------------------------------------------------
 def test_strict_load_pins_and_self_test():
     p = _pkg()
-    assert p.manifest_sha256 == MANIFEST_SHA == GP.PINNED['v3j2cand']
+    assert p.manifest_sha256 == MANIFEST_SHA == GP.PINNED['v3j2cand']['manifest_sha256'] and p.version == '1.1.0'
     assert p.module_sha256 == p.manifest['files']['v3j2cand.py']          # vendored unchanged
-    assert p.frame_id == 'cgb21j2' and p.manifest['quality_terms'] == 'stars_only'
+    assert p.frame_id == 'cgb21j2' and p.V.quality_rule(p.m) == {'multi_peak': 'shared', 'ruwe': 'stars_only', 'n10': 'stars_only'}
+    assert p.m['edges'] == {'c5G_off_below_G': 12.75, 'cgG_clamp_max_G': 20.5}
+    assert p.manifest['quasar_flag']['source'] == 'gaia_crf3' and p.manifest['quasar_flag']['table'] == 'gaiadr3.agn_cross_id'
+    pr = p.provenance()
+    assert pr['version'] == '1.1.0' and pr['manifest_sha256'] == MANIFEST_SHA and pr['quasar_flag']['source'] == 'gaia_crf3'
     tol = p.manifest['tolerances']
     assert max(v for k, v in p.self_test.items() if k.startswith('cov')) <= tol['cov_rel']
     assert max(p.self_test[k] for k in ('dpmra_abs', 'dpmdec_abs', 'zp_abs')) <= tol['offset_abs']
@@ -107,13 +112,36 @@ def _manifest_edit(fn):
     return e
 
 
-NEG = [('extra_json_key', _jedit('gaia_dr3_kernel_v3_j2cand.json', ['x_new_term'], 0.1), True, 'unknown key'),
-       ('extra_cand_pm_key', _jedit('gaia_dr3_kernel_v3_j2cand.json', ['cand_pm', 'x_ruwe2'], 0.05), True, 'unknown key'),
+PF = json.loads((PKG / 'manifest.json').read_text())['params_file']
+
+
+def _jdel(fn, path):
+    def e(d):
+        p = d / fn; c = json.loads(p.read_text()); o = c
+        for k in path[:-1]:
+            o = o[k]
+        o.pop(path[-1])
+        p.write_text(json.dumps(c, indent=1)); return [fn]
+    return e
+
+
+NEG = [('extra_json_key', _jedit(PF, ['x_new_term'], 0.1), True, 'unknown key'),
+       ('extra_cand_pm_key', _jedit(PF, ['cand_pm', 'x_ruwe2'], 0.05), True, 'unknown key'),
+       ('missing_off_below_G', _jdel(PF, ['cand_pm', 'c5G', 'off_below_G']), True, 'missing required key'),
+       ('missing_clamp_max_G', _jdel(PF, ['cand_pm', 'cgG', 'clamp_max_G']), True, 'missing required key'),
+       ('bad_edge_value', _jedit(PF, ['cand_pm', 'cgG', 'clamp_max_G'], 'x'), True, 'finite number or null'),
+       ('quality_mismatch', _jedit(PF, ['quality_terms', 'multi_peak'], 'stars_only'), True, 'quality_terms differ'),
+       ('unknown_quality_rule', _manifest_edit(lambda M: M['quality_terms'].__setitem__('ruwe', 'shared')), False, 'implements'),
+       ('quasar_flag_quaia', _manifest_edit(lambda M: M['quasar_flag'].__setitem__('source', 'quaia')), False, 'unknown quasar_flag source'),
+       ('quasar_flag_extra_key', _manifest_edit(lambda M: M['quasar_flag'].__setitem__('x', 1)), False, 'unknown key'),
+       ('missing_quasar_flag', _manifest_edit(lambda M: M.pop('quasar_flag')), False, 'quasar_flag'),
+       ('staging_status_on_release', _manifest_edit(lambda M: M.__setitem__('status', 'STAGING - NOT FROZEN')), False, 'FROZEN status'),
+       ('version_mismatch', _manifest_edit(lambda M: M.__setitem__('version', '1.2.0')), False, 'model_version'),
        ('unknown_manifest_term', _manifest_edit(lambda M: M['terms'].append('cand_pm.x_new')), False, 'model terms differ'),
        ('extra_manifest_key', _manifest_edit(lambda M: M.__setitem__('x_extra', 1)), False, 'unknown key'),
        ('unknown_frame_id', _jedit('manifest.json', ['frame', 'id'], 'cgb21'), False, 'unknown frame id'),
-       ('unknown_schema', _jedit('manifest.json', ['schema_version'], '2'), False, 'unknown schema_version'),
-       ('tampered_params_no_sha', _jedit('gaia_dr3_kernel_v3_j2cand.json', ['floor_pm'], 0.02), False, 'sha256 mismatch'),
+       ('unknown_schema', _jedit('manifest.json', ['schema_version'], '3'), False, 'unknown schema_version'),
+       ('tampered_params_no_sha', _jedit(PF, ['floor_pm'], 0.02), False, 'sha256 mismatch'),
        ('tampered_frame_no_sha', _jedit('v3j2cand_frame.json', ['j2', 'g_ramp_max'], 15.0), False, 'sha256 mismatch')]
 
 
@@ -124,9 +152,10 @@ def test_negative_packages_refused():
     out = {}
     for name, ed, upd, expect in NEG:
         d = _variant(name, ed, upd)
+        print('  negative:', name, flush=True)
         try:
             msg_a = _raises(lambda: GP.Package(d), contains='')
-            pin = dict(GP.PINNED); GP.PINNED['v3j2cand'] = GP._sha(d / 'manifest.json')
+            pin = dict(GP.PINNED); GP.PINNED['v3j2cand'] = dict(pin['v3j2cand'], manifest_sha256=GP._sha(d / 'manifest.json'))
             try:
                 msg_b = _raises(lambda: GP.Package(d), contains=expect)
             finally:
@@ -143,13 +172,27 @@ def test_vendored_module_must_match_package():
         p = d / 'v3j2cand.py'; p.write_text(p.read_text() + '\n# edited\n'); return ['v3j2cand.py']
     d = _variant('edited_module', e, True)
     try:
-        pin = dict(GP.PINNED); GP.PINNED['v3j2cand'] = GP._sha(d / 'manifest.json')
+        pin = dict(GP.PINNED); GP.PINNED['v3j2cand'] = dict(pin['v3j2cand'], manifest_sha256=GP._sha(d / 'manifest.json'))
         try:
             return _raises(lambda: GP.Package(d), contains='re-vendor unchanged')
         finally:
             GP.PINNED.clear(); GP.PINNED.update(pin)
     finally:
         shutil.rmtree(d, ignore_errors=True)
+
+
+def test_v100_refused():
+    """The superseded 1.0.0 package (read-only, the real directory) is refused: by the manifest pin, and -- with the pin widened to its
+    manifest -- by the pinned schema / version (the vendored 1.1 module itself still reads schema 1, so the pin is what refuses it)."""
+    if not PKG_100.exists():
+        return 'skip: no 1.0.0 package'
+    a = _raises(lambda: GP.Package(PKG_100), contains='not the pinned')
+    pin = dict(GP.PINNED); GP.PINNED['v3j2cand'] = dict(pin['v3j2cand'], manifest_sha256=GP._sha(PKG_100 / 'manifest.json'))
+    try:
+        b = _raises(lambda: GP.Package(PKG_100), contains='pinned schema 2 / 1.1.0')
+    finally:
+        GP.PINNED.clear(); GP.PINNED.update(pin)
+    return dict(pin=a[:160], schema=b[:160])
 
 
 def test_no_default_package():
@@ -202,12 +245,19 @@ def test_kpm_and_real4c_tables_refused():
 def test_inputs_never_filled():
     p = _pkg()
     df = pd.DataFrame({'ra': [10., 20., 30.], 'dec': [-5., 5., 40.], 'gmag': [12., 17., 19.5], 'astrometric_params_solved': [31, 95, 31],
-                       'ruwe': [1.0, 1.1, np.nan], 'ipd_frac_multi_peak': [0., 2., np.nan]})
+                       'ruwe': [1.0, 1.1, np.nan], 'ipd_frac_multi_peak': [0., 2., 3.]})
     S = np.tile(np.diag([0.01, 0.01, 0.01]), (3, 1, 1)); q = np.array([False, False, True]); n10 = np.array([3., 0., np.nan])
-    o = p.evaluate(df, q, n10, S)                                           # quasar row with NaN quality features: quasar rule
+    o = p.evaluate(df, q, n10, S)                                           # quasar row with NaN RUWE / n10: quasar rule (stars_only)
     assert np.isfinite(o['cov']).all() and o['zp'][2] == 0 and o['dpmra'][2] == 0
     bad = df.copy(); bad.loc[0, 'ipd_frac_multi_peak'] = np.nan
     _raises(lambda: p.evaluate(bad, q, n10, S), contains='non-finite')
+    badq = df.copy(); badq.loc[2, 'ipd_frac_multi_peak'] = np.nan                 # 1.1: multi_peak 'shared' -> required for quasars too
+    _raises(lambda: p.evaluate(badq, q, n10, S), contains='non-finite')
+    # the quasar's real multi-peak enters (shared): mp 3 vs 0 changes the quasar covariance, RUWE does not
+    o0 = p.evaluate(df.assign(ipd_frac_multi_peak=[0., 2., 0.]), q, n10, S)
+    assert o['cov'][2, 0, 0] > o0['cov'][2, 0, 0]
+    o1 = p.evaluate(df.assign(ruwe=[1.0, 1.1, 1.35]), q, n10, S)
+    assert np.array_equal(o1['cov'][2], o['cov'][2])
     _raises(lambda: p.evaluate(df.drop(columns=['ipd_frac_multi_peak']), q, n10, S), contains='missing')
     _raises(lambda: p.evaluate(df, q, np.array([np.nan, 0., np.nan]), S), contains='non-finite')
 
@@ -218,6 +268,11 @@ def test_real4c_paths_unreachable_for_package():
 
 
 # -- the corrected-table builder (synthetic field, no network) ---------------------------------------------------------------
+def gp_ok(meta):
+    gp = meta['gaia_package']
+    return gp['version'] == '1.1.0' and gp['manifest_sha256'] == MANIFEST_SHA and gp['quasar_flag']['source'] == 'gaia_crf3'
+
+
 def test_builder_uses_the_package_only():
     try:
         import pytest                                          # noqa: F401  (test_gaia_corrected imports it; bp3m-test has none)
@@ -250,16 +305,20 @@ def test_builder_uses_the_package_only():
             return orig(self, df, is_qso, n10, cov_pop)
         GP.Package.evaluate = rec
         try:
-            w = GC.build(fp, ap, sp, models=['v3j2cand', 'corrvals'], verbose=False, n10_all=n, n10_file=nf, crf3=crf, crf3_file=cf,
+            w = GC.build(fp, ap, sp, models=['v3j2cand'], verbose=False, n10_all=n, n10_file=nf, crf3=crf, crf3_file=cf,
                          out_dir=tmp / 'out')
         finally:
             GP.Package.evaluate = orig
         C = pd.read_csv(w['v3j2cand'][0], dtype={'source_id': 'int64'}); meta = json.loads(Path(str(w['v3j2cand'][0]) + '.json').read_text())
-        R = pd.read_csv(w['corrvals'][0], dtype={'source_id': 'int64'})
-        assert w['v3j2cand'][0].name.endswith('_gaiacorr_v3j2cand_kposnone.csv') and meta['model'] == 'v3j2cand_kposnone'
+        w0 = GC.build(fp, ap, sp, models=['corrvals'], verbose=False, out_dir=tmp / 'old')     # the old model, its own build
+        R = pd.read_csv(w0['corrvals'][0], dtype={'source_id': 'int64'})
+        _raises(lambda: GC.build(fp, ap, sp, models=['v3j2cand', 'corrvals'], verbose=False, n10_all=n, n10_file=nf, crf3=crf,
+                                 crf3_file=cf, out_dir=tmp / 'mix'), contains='cannot share a build')
+        assert w['v3j2cand'][0].name.endswith('_gaiacorr_v3j2cand_1.1.0_kposnone.csv') and meta['model'] == 'v3j2cand_1.1.0_kposnone'
+        assert gp_ok(meta)
         gp = meta['gaia_package']
         assert gp['manifest_sha256'] == MANIFEST_SHA and gp['frame_id'] == 'cgb21j2' and gp['kpos']['key'] == 'none-TEST-ONLY'
-        assert meta['calibration'] == 'gaia_dr3_kernel_v3_j2cand.json' and 'package_frame:cgb21j2' in meta['corrections']
+        assert meta['calibration'] == 'gaia_dr3_kernel_v3_j2cand_1.1.json' and 'package_frame:cgb21j2' in meta['corrections']
         has = C.pmra.notna().to_numpy() & C.astrometric_params_solved.isin([31, 95]).to_numpy()
         # (1) per-star 3x3 = the vendored package on the builder's inputs (evaluated rows: in-domain stars + model quasars), after the
         # CSV round trip
@@ -271,7 +330,7 @@ def test_builder_uses_the_package_only():
         assert np.max(np.abs(got - o['cov']) / np.abs(o['cov']).max(axis=(1, 2))[:, None, None]) < 1e-12
         # (2) offsets: j2 values + package offsets = the model-free corrected values (corrvals: L21, 6p, qso_sys, real2p zp)
         cal2 = GC.load_kernel('real2p'); from bp3m.gaia_sys import gaia_v3 as GV3
-        star = ev & C.value_source.isin(['calib_sample', 'extended']).to_numpy()
+        star = ev & C.value_source.isin(['calib_sample', 'extended']).to_numpy() & R.value_source.isin(['calib_sample', 'extended']).to_numpy()
         hs = np.where(star[ev])[0]
         assert np.allclose(C.pmra[star] + o['dpmra'][hs], R.pmra[star], rtol=0, atol=1e-12)
         assert np.allclose(C.pmdec[star] + o['dpmdec'][hs], R.pmdec[star], rtol=0, atol=1e-12)
@@ -279,15 +338,18 @@ def test_builder_uses_the_package_only():
         assert np.allclose(C.parallax[star] + o['zp'][hs], R.parallax[star] + zp2, rtol=0, atol=1e-12)
         assert (np.abs(o['dpmra'][hs]) > 0).sum() > 0                       # some synthetic stars are bright (G < 14.5)
         # (3) quasar class = catalog-matched AND CRF3; catalog-matched non-CRF3 rows excluded (no domain, never anchors)
-        qx = C.value_source == 'qso_not_crf3'
-        assert qx.sum() == len(qso) - 3 and not C.v3_domain[qx].any()
+        # 1.1 quasar_flag: the catalog-matched non-CRF3 row is a STAR (star preparation, stellar noise; listed in the sidecar)
+        nc = sorted(set(int(i) for i in qso) - set(int(i) for i in crf.index[crf.to_numpy()]))
+        qx = C.source_id.isin(nc).to_numpy()
+        assert qx.sum() == len(qso) - 3 and C.value_source[qx].isin(['calib_sample', 'extended']).all()
+        assert sorted(meta['kernel_terms']['catalog_qso_not_crf3_ids_as_stars']) == nc and (C.value_source == 'qso').sum() == 3
         A = pd.read_csv(w['v3j2cand'][1], dtype={'source_id': 'int64'})
         assert not A.is_qso_anchor[~A.is_crf3].any()
         assert json.loads(Path(str(w['v3j2cand'][1]) + '.json').read_text())['gaia_package']['manifest_sha256'] == MANIFEST_SHA
-        # (4) the old models are untouched by a package build next to them
-        w0 = GC.build(fp, ap, sp, models=['corrvals'], verbose=False, out_dir=tmp / 'old')
-        assert pd.read_csv(w0['corrvals'][0]).equals(pd.read_csv(w['corrvals'][0]))
-        return dict(rows=int(has.sum()), evaluated=int(ev.sum()), n_bright_offsets=int((np.abs(o['dpmra'][hs]) > 0).sum()), q_excluded=int(qx.sum()))
+        # (4) the quasar rows used their REAL multi-peak (quality_terms multi_peak shared)
+        qe = cap['q']
+        assert np.array_equal(cap['df'].ipd_frac_multi_peak.to_numpy(float)[qe], s.set_index('source_id').ipd_frac_multi_peak.loc[cap['df'].source_id[qe]].to_numpy(float))
+        return dict(rows=int(has.sum()), evaluated=int(ev.sum()), n_bright_offsets=int((np.abs(o['dpmra'][hs]) > 0).sum()), catalog_qso_as_stars=int(qx.sum()))
     finally:
         for k, v in env.items():
             if v is None:
@@ -304,7 +366,7 @@ if __name__ == '__main__':
         try:
             r = fn()
             print(f'PASS {name}' + (f'  {json.dumps(r, default=str)[:1500]}' if r else ''), flush=True)
-        except Exception as ex:                                # noqa: BLE001
+        except (Exception, SystemExit) as ex:                  # noqa: BLE001
             fails += 1
             import traceback
             print(f'FAIL {name}: {type(ex).__name__}: {ex}'); traceback.print_exc()

@@ -26,8 +26,10 @@ import pandas as pd
 ENV_PACKAGE = 'BP3M_GAIA_PACKAGE'
 ENV_KPOS = 'BP3M_GAIA_KPOS'
 ENV_KPOS_NONE_TEST = 'BP3M_GAIA_KPOS_NONE_TEST'
-# model_id -> the manifest sha256 BP3M was integrated and tested against (a new package = a new entry, after its tests pass)
-PINNED = {'v3j2cand': '68fb395c6270828b9d3d699dc56a7fa86ae037d8c268b34695f52fe4321977f4'}
+# model_id -> the ONE package release BP3M is integrated and tested against (a new package = a new entry, after its tests pass).
+# 11-20: v3j2cand 1.1.0 (schema 2, FROZEN 11-20) replaces 1.0.0 (manifest 68fb395c..., refused: never use it).
+PINNED = {'v3j2cand': dict(manifest_sha256='693f059a325f93a29149ee86fea17e44a6849d6144d2d385e26ca9c678679b13', version='1.1.0', schema='2')}
+QUASAR_FLAG = {'gaia_crf3': 'gaiadr3.agn_cross_id'}      # the quasar definitions this consumer implements (manifest quasar_flag.source -> table)
 GAIA_SYS = Path(__file__).resolve().parent / 'gaia_sys'
 # BP3M column name for each package input that BP3M stores under another name (the field / sample tables call G 'gmag')
 BP3M_NAMES = {'phot_g_mean_mag': 'gmag'}
@@ -76,12 +78,22 @@ class Package:
         man_sha = _sha(path / 'manifest.json')
         model_id = json.loads((path / 'manifest.json').read_text()).get('model_id')
         V = vendored_module(model_id)
-        if man_sha != PINNED[model_id]:
-            raise PackageError(f'{path}/manifest.json sha256 {man_sha} is not the pinned {model_id} manifest {PINNED[model_id]}')
+        pin = PINNED[model_id]
+        if man_sha != pin['manifest_sha256']:
+            raise PackageError(f'{path}/manifest.json sha256 {man_sha} is not the pinned {model_id} {pin["version"]} manifest '
+                               f'{pin["manifest_sha256"]} (other releases, e.g. 1.0.0, are refused)')
         try:
             m = V.load(str(path), self_test=self_test)
         except V.ModelError as ex:
             raise PackageError(f'Gaia model package {path} REFUSED by the strict loader: {ex}') from None
+        M = m['manifest']
+        if str(M['schema_version']) != pin['schema'] or M['version'] != pin['version'] or m.get('schema') != pin['schema']:
+            raise PackageError(f'{path}: schema {M["schema_version"]} / version {M["version"]}, pinned schema {pin["schema"]} / {pin["version"]}')
+        qf = M.get('quasar_flag') or {}
+        if QUASAR_FLAG.get(qf.get('source')) != qf.get('table') or qf.get('table') != M['gaia_inputs']['tables']['quasar']:
+            raise PackageError(f'{path}: quasar_flag {qf.get("source")!r} / {qf.get("table")!r} is not one this consumer implements {QUASAR_FLAG}')
+        if any(t != qf['table'] for _, t in QSO_MIRRORS.values()):
+            raise PackageError(f'quasar flag mirrors {QSO_MIRRORS} do not query the package quasar table {qf["table"]}')
         mod_file = f'{model_id}.py'
         mod_sha = _sha(V.__file__)
         if m['manifest']['files'].get(mod_file) != mod_sha:
@@ -100,12 +112,24 @@ class Package:
     def frame_id(self) -> str:
         return self.manifest['frame']['id']
 
+    @property
+    def version(self) -> str:
+        return str(self.manifest['version'])
+
+    @property
+    def tag(self) -> str:
+        """File tag of every product built with this release (e.g. v3j2cand_1.1.0): never shared with another release."""
+        return f'{self.model_id}_{self.version}'
+
     def provenance(self, kpos: dict | None = None) -> dict:
         M = self.manifest
         out = dict(model_id=self.model_id, version=M.get('version'), data_release=M['data_release'], package_dir=str(self.path),
                    manifest_sha256=self.manifest_sha256, module=f'bp3m/gaia_sys/{self.model_id}.py', module_sha256=self.module_sha256,
                    files_sha256=dict(M['files']), frame_id=self.frame_id, bright_frame=self.frame_id, parallax_zp_id=M['parallax_zp']['id'],
-                   quality_terms=M['quality_terms'], n10=dict(radius_arcsec=M['n10']['radius_arcsec'], sources=M['n10']['sources']),
+                   schema=str(M['schema_version']), quality_terms=self.V.quality_rule(self.m), edges=dict(self.m['edges']),
+                   quasar_flag=dict(source=M['quasar_flag']['source'], table=M['quasar_flag']['table']),
+                   supersedes=dict(version=M['supersedes']['version'], manifest_sha256=M['supersedes']['manifest_sha256']),
+                   n10=dict(radius_arcsec=M['n10']['radius_arcsec'], sources=M['n10']['sources']),
                    terms=list(M['terms']), manifest_status=M.get('status'), self_test=self.self_test,
                    not_covered=M.get('not_covered'))
         if kpos is not None:
@@ -115,7 +139,7 @@ class Package:
     def key(self, kpos: dict | None = None) -> str:
         """Cache-key string: model id, manifest sha256, module sha256, frame id and the position table choice."""
         k = (kpos or {}).get('key', 'unset')
-        return f'{self.model_id}|manifest={self.manifest_sha256}|module={self.module_sha256}|frame={self.frame_id}|kpos={k}'
+        return f'{self.tag}|manifest={self.manifest_sha256}|module={self.module_sha256}|frame={self.frame_id}|kpos={k}'
 
     # -- downloads -------------------------------------------------------------------------------------------------------------
     def required_columns(self, upstream: bool = True) -> list:
@@ -256,14 +280,14 @@ def _qso_chunk(pkg: Package, sid, mirrors, retries=2):
 
 def ensure_quasar_ids(pkg: Package, out_dir, stem: str, sid, verbose: bool = True) -> tuple[pd.Series, Path]:
     """CRF3 (gaiadr3.agn_cross_id) membership for the sources sid (template quasar_ids), cached in out_dir as
-    <stem>_<model_id>_crf3.parquet + sidecar (source-set sha256, query, mirrors).  A cache whose sidecar does not verify is
+    <stem>_<package tag>_crf3.parquet + sidecar (source-set sha256, query, mirrors).  A cache whose sidecar does not verify is
     re-queried, never used."""
     from .gaia_n10 import set_key
     sid = np.asarray(sid, np.int64)
     if len(np.unique(sid)) != len(sid) or not (sid % 128 == 0).all():
         raise PackageError('quasar_ids: duplicate or non-int64-exact source_ids')
     out_dir = Path(out_dir); out_dir.mkdir(parents=True, exist_ok=True)
-    out = out_dir / f'{stem}_{pkg.model_id}_crf3.parquet'; side = Path(str(out) + '.json')
+    out = out_dir / f'{stem}_{pkg.tag}_crf3.parquet'; side = Path(str(out) + '.json')
     key = set_key(sid); query = pkg.adql('quasar_ids')
     if out.exists() and side.exists():
         meta = json.loads(side.read_text())
@@ -277,7 +301,8 @@ def ensure_quasar_ids(pkg: Package, out_dir, stem: str, sid, verbose: bool = Tru
     C.to_parquet(out)
     side.write_text(json.dumps(dict(definition=pkg.manifest['gaia_inputs']['derived']['is_qso']['definition'], query=query,
                                     n_sources=len(sid), n_crf3=int(flags.sum()), source_set_sha256=key, sha256=_sha(out),
-                                    mirrors=sorted(set(used)), model_id=pkg.model_id, manifest_sha256=pkg.manifest_sha256,
+                                    mirrors=sorted(set(used)), model_id=pkg.model_id, version=pkg.version, manifest_sha256=pkg.manifest_sha256,
+                                    quasar_flag=pkg.manifest['quasar_flag']['source'],
                                     created=datetime.datetime.now().isoformat(timespec='seconds')), indent=1))
     if verbose:
         print(f'  CRF3 flags {out.name}: {int(flags.sum())} of {len(sid):,} sources in gaiadr3.agn_cross_id ({sorted(set(used))})', flush=True)
