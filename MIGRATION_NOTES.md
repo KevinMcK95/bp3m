@@ -140,3 +140,14 @@ bash ~/data_bootes/bp3m/gaia_j2cand_1120/tools/bench_chain.sh                   
    - BP3M-vetted QSOs that are not in CRF3 (HVS3 3/7, Leo I 6/33, Draco 12/126) are excluded under the strict reading of the manifest quasar class.
    - Out-of-domain rows are not evaluated.
    - The manifest `status` string still says "STAGING - NOT FROZEN" while the README and handoff say FROZEN. The sha256 is the pinned one.
+
+## Acceptance evidence (11-20)
+- **C1 / C2 / C4:** `tests/test_gaia_package_v3j2cand.py` ALL PASS (9 tests).
+  - The negative packages are refused both by the manifest pin and by the package's own strict loader.
+  - The test table passes through BP3M's wrapper: max cov rel 4e-16 against the 1e-9 tolerance, offsets exact.
+  - `kpos_hst_real4c.json` (hst_1111_real4c_kpm), `kpos_hst_real4c_1109_geom.json` (v3real4c) and `--gaia_kpos none` without the test env are all refused.
+- **Existing Gaia tests (pytest shim):** 24 passed, 1 failed, 2 skipped, identical on f02b4b9 and on this branch. The failure, `test_real3_uses_all_source_counts`, is pre-existing: its counts miss 2p rows.
+- **C3, HVS3:** full log in `gaia_j2cand_1120/logs/c3_hvs3.log`.
+- **B4 bench (NGC_6638 v1, the memprof pattern, on a real-file copy):**
+  - OFF (this branch, old model) vs REF (clean f02b4b9): all 11 data files and `run_config.json` are byte-identical.
+  - J2 (`--gaia_corrected v3j2cand`, kpos none TEST ONLY): runs end to end (rc 0, 13 min including the package downloads, 1.18 GiB peak). `run_config` records `gaia_package`.
