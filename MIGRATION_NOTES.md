@@ -1,38 +1,54 @@
-# MIGRATION NOTES: real4c to v3j2cand 1.0.0 (J2_CAND), branch `gaia-j2cand` (from f02b4b9)
+# MIGRATION NOTES: real4c to v3j2cand 1.1.0 (J2_CAND), branch `gaia-j2cand` (from f02b4b9)
 
-These notes follow the contract in `hst_dist_corr/GAIA_SYSTEMATICS_BP3M_HANDOFF.md` §15, 0.B/0.C, and the migration order of §8.
+These notes follow the contract in `hst_dist_corr/GAIA_SYSTEMATICS_BP3M_HANDOFF.md` §15, 0.B/0.C, and §15.1 (1.1.0), with the migration order of §8.
 
-The package is `~/data_bootes/bp3m/pop_fit_review/freeze_v3j2cand/` (read-only). Its manifest sha256 is `68fb395c…77f4`, pinned in `bp3m/gaia_package.py:30`.
+The package is `~/data_bootes/bp3m/pop_fit_review/freeze_v3j2cand_1.1/` (read-only, schema 2, FROZEN 11-20). Its manifest sha256 is `693f059a…9b13`, pinned with version 1.1.0 and schema 2 in `bp3m/gaia_package.py:31`.
+
+**v3j2cand 1.0.0 (`freeze_v3j2cand/`, manifest `68fb395c…`) is superseded and REFUSED.** Its products under `gaia_j2cand_1120/` (hvs3/, kpos_refit/, the B4 `_vJ2` run) are kept as a record only.
+
+## Changes 1.0.0 → 1.1.0 on this branch (commit 845acb6)
+- **Module:** `bp3m/gaia_sys/v3j2cand.py` re-vendored unchanged from 1.1 (sha256 `7b8d4945…`; reads schema 1 and 2).
+- **Pin:** `PINNED` holds the 1.1.0 manifest sha, version and schema. A 1.0.0 package fails the pin and, with the pin widened, the schema/version check (tested on the real 1.0.0 directory).
+- **Quasar flag:** the manifest `quasar_flag` must be `gaia_crf3` / `gaiadr3.agn_cross_id` (`QUASAR_FLAG`, :32), and the CRF3 download mirrors must query that table.
+  - The QSO rows of a package table are now the catalog-matched rows that are CRF3 members.
+  - Other vetted QSOs (Quaia / MILLIQUAS outside CRF3) are **STARS**: star preparation, stellar noise, frame and zp, `is_qso = False`. They are listed in the sidecar as `catalog_qso_not_crf3_ids_as_stars`.
+  - This replaces the 1.0.0-era exclusion (`qso_not_crf3`).
+- **Quasar rule:** quasar multi-peak is now real (`quality_terms.multi_peak = shared`). RUWE and n10 stay stars-only. Both are applied by the package, and BP3M adds no rule.
+- **Edges:** `c5G.off_below_G = 12.75` and `cgG.clamp_max_G = 20.5`, handled by the package. They are recorded in provenance as `edges`.
+- **Release tag:** every product name carries the release tag `v3j2cand_1.1.0`: the conditioning sample, n10, CRF3, the table (`*_gaiacorr_v3j2cand_1.1.0_kposnone.csv`) and the anchors. 1.0.0 products therefore never match a 1.1 cache key, and the package key starts with `v3j2cand_1.1.0`.
+- **Builds:** a build holds either only package models or none, because the QSO row sets differ.
+- **§8 erratum (real4c k5 sign):** nothing here relied on the text. The real4c path runs the vendored code, and a grep finds no ×0.62 / ×0.36 constant.
 
 All outputs and evidence are in `~/data_bootes/bp3m/gaia_j2cand_1120/`.
 
 ## Code changes (file:line at the branch head)
 
 ### `bp3m/gaia_sys/v3j2cand.py` (new)
-- This is the package reference module, vendored **unchanged** (sha256 `f2b1803a…`).
+- This is the package reference module, vendored **unchanged** (1.1: sha256 `7b8d4945…`).
 - `gaia_package.Package` refuses the vendored copy if its sha256 differs from `manifest.files['v3j2cand.py']`.
 
 ### `bp3m/gaia_package.py` (new): strict consumer
 - **Settings:** `ENV_PACKAGE` / `ENV_KPOS` / `ENV_KPOS_NONE_TEST` (:26-28).
-- **Pinned manifests:** `PINNED` (:30).
-- **`package_dir` (:52):** the package directory is required. There is no default.
-- **`Package` (:71):**
-  - Checks the manifest pin and the vendored module.
+- **Pinned release:** `PINNED` (:31), giving manifest sha, version and schema. `QUASAR_FLAG` (:32) lists the quasar definitions implemented.
+- **`package_dir` (:54):** the package directory is required. There is no default.
+- **`Package` (:73):**
+  - Checks the manifest pin, the schema/version, `quasar_flag`, and the vendored module.
+  - `tag` (:120) is the release tag used in file names (`v3j2cand_1.1.0`).
   - Loads with `V.load`, which checks the sha256 of every file, refuses unknown schema/term/key/frame/zp/quasar rule, and runs the self-test.
-  - `provenance()` and `key()` give the package identity for sidecars and cache keys.
+  - `provenance()` and `key()` give the package identity for sidecars and cache keys: version, schema, quality_terms, edges, quasar_flag, supersedes, manifest and module sha.
   - `evaluate()` maps BP3M column names to the package inputs and calls `V.evaluate`. Nothing is filled.
   - `check_consumer_terms()` calls `V.assert_compatible`.
-- **`load` / `set_package` / `active` (:163-178).**
-- **Position table, `kpos_choice` (:194):**
+- **`load` / `set_package` / `active` (:187-202).**
+- **Position table, `kpos_choice` (:218):**
   - The table must carry `model_id` v3j2cand and `package_manifest_sha256`.
   - All its terms go through `V.assert_compatible`.
   - `none` is TEST ONLY: it is refused unless `BP3M_GAIA_KPOS_NONE_TEST=1`.
   - `real4c_interim` does not exist (user, 11-20).
-- **`ensure_quasar_ids` (:257):**
+- **`ensure_quasar_ids` (:281):**
   - Gaia-CRF3 flags from the package template `quasar_ids`.
   - Uses Heidelberg sync (ESA as second mirror), an explicit MAXREC, and requires status OK.
-  - Cached in `Gaia/corrected_bp3m/crf3/<stem>_v3j2cand_crf3.parquet` with a sidecar.
-- **`n10_query_for` (:287):** the package template `n10_count` for `bp3m.gaia_n10`.
+  - Cached in `Gaia/corrected_bp3m/crf3/<stem>_v3j2cand_1.1.0_crf3.parquet` with a sidecar.
+- **`n10_query_for` (:312):** the package template `n10_count` for `bp3m.gaia_n10`.
 
 ### `bp3m/gaia_n10.py` (:38-60, :113-128, :140, :156, :174)
 - New optional `query_for(tab)` argument, which supplies the package template.
@@ -45,33 +61,33 @@ All outputs and evidence are in `~/data_bootes/bp3m/gaia_j2cand_1120/`.
   - `MODELS['v3j2cand']` (:68) and `PACKAGE_KERNELS` (:69).
   - `_pkg_guard` (:72): `load_kernel` and `kernel_path` **assert** for the package kernel, so the real4c-era code paths cannot be reached.
   - `_package` (:78).
-  - `table_tag` (:86): the file/model tag is `v3j2cand_kposnone` or `v3j2cand_kpos<sha8>`.
+  - `table_tag` (:86): the file/model tag is `v3j2cand_1.1.0_kposnone` or `v3j2cand_1.1.0_kpos<sha8>`.
 - **Conditioning sample:**
-  - `package_sample_cols` (:216): `SAMPLE_QUERY_COLS` plus every manifest column it lacks (today only `ref_epoch`).
-  - `download_conditioning_sample(pkg=)` (:255):
-    - writes its own `*_condsample_r*_v3j2cand.csv`;
+  - `package_sample_cols` (:217): `SAMPLE_QUERY_COLS` plus every manifest column it lacks (today only `ref_epoch`).
+  - `download_conditioning_sample(pkg=)` (:256):
+    - writes its own `*_condsample_r*_v3j2cand_1.1.0.csv`;
     - fails hard if a manifest column is missing;
     - puts `gaia_package` in the sidecar.
   - The canonical field download is **unchanged** on purpose. Changing its query would re-download and overwrite every field's `*_gaia.csv`. The package inputs come from the package's own sample download, cross-checked against the field CSV (gmag, ruwe, solution type).
-- **Code hashes:** `_code_hashes(package=True)` (:300) covers the package module and wrapper, not gaia_v3 / bright_frame.
+- **Code hashes:** `_code_hashes(package=True)` (:301) covers the package module and wrapper, not gaia_v3 / bright_frame.
 - **n10 and scan:**
-  - `ensure_n10_counts(pkg=)` (:313) uses the template, its own cache file, and a radius check.
-  - `scan_needed` (:338) handles kpos `none`.
-  - `kpos_path` / `kpos_table` (:359, :378) use the package position table, never a real4c one.
-- **Position factor:** `_position_factor 'unit'` (:549) is used for kpos `none`.
+  - `ensure_n10_counts(pkg=)` (:314) uses the template, its own cache file, and a radius check.
+  - `scan_needed` (:339) handles kpos `none`.
+  - `kpos_path` / `kpos_table` (:360) use the package position table, never a real4c one.
+- **Position factor:** `_position_factor 'unit'` (:550) is used for kpos `none`.
 - **`build()` package branch:**
-  - The kernel-loop branch is at :685.
-  - **Quasar rows:** catalog-matched AND CRF3. Catalog-matched rows that are not in CRF3 become `value_source='qso_not_crf3'`, `v3_domain` False and never anchor. They are listed in the sidecar.
+  - The package-only guard is at :579. The quasar set (catalog-matched AND CRF3) is at :592. The kernel-loop branch is at :700.
+  - **Quasar rows (1.1 `quasar_flag`):** catalog-matched AND CRF3. Other catalog-matched rows are stars, listed in the sidecar.
   - **Noise:** `V.evaluate` runs only on in-domain star rows plus the model's quasar rows. Out-of-domain rows keep the conditioned published block. They have no Gaia astrometry downstream. Nothing is clipped. The old real4c path clipped RUWE / G, which the package does not.
   - **Offsets:** frame `cgb21j2` and zp for every star row, from `V.frame_delta` / `V.zp_star`. They are asserted equal to `evaluate()`. They are applied after the 6p conditioning and the quality cuts, as in §8. CG&B21 is never applied separately.
-  - **Model loop (:794-930):**
+  - **Model loop (:808-950):**
     - positions are `hst` (package table) or `unit`;
     - sidecar `gaia_package` (model_id, manifest/module sha256, frame id, kpos choice, self-test);
     - corrections `package_zp:…` and `package_frame:cgb21j2`;
     - audit columns `ipd_frac_multi_peak` and `is_crf3`;
-    - the anchors file uses the package quasar noise (RUWE 1, mp 0, n10 0) and only CRF3 rows can anchor.
-- **`default_spec` (:942):** `cov=as_given;floor=none;zp=l21`.
-- **`ensure_field` (:974):**
+    - the anchors file uses the package quasar noise (1.1: real multi-peak; RUWE 1, n10 0) and only CRF3 rows can anchor.
+- **`default_spec` (:955):** `cov=as_given;floor=none;zp=l21`.
+- **`ensure_field` (:987):**
   - runs the package downloads (sample, n10, CRF3);
   - reuses a cached table only if the manifest sha, module sha, kpos key and CRF3 file sha all match.
 
@@ -86,23 +102,28 @@ All outputs and evidence are in `~/data_bootes/bp3m/gaia_j2cand_1120/`.
 
 ### `bp3m_run.py`
 - New flags `--gaia_model_package` and `--gaia_kpos` (:475).
-- **Package setup (:885-902):**
+- **Package setup (:885-902; set_package at :890):**
   - strict load and self-test before any worker pool exists;
   - the kpos choice is checked;
   - `--gaia_field_modes` / `--gaia_popfit_*` are refused for packages (not ported);
   - package flags or env without `--gaia_corrected v3j2cand` are refused.
 - **Indv cache key (C4):** `gaia_package_key` is written by `_indv_extra_cfg` (:1753) and must match in `_indv_cached` (:1867).
 
-### `bp3m/pipeline/run_alignment.py` (:1006-1013)
+### `bp3m/pipeline/run_alignment.py` (:1006-1014)
 - The v1 warm start from indv fits needs the same package key, plus the same table md5 for package runs.
 - This matters because the spec string alone is identical for v3real4c and v3j2cand.
 
 ### `tests/test_gaia_package_v3j2cand.py` (new)
 - Covers C1, C2 and C4, the input rules, the unreachable real4c paths, and the builder on a synthetic field.
+- 1.1 additions:
+  - 20 negative packages built from 1.1, including missing or invalid schema-2 edge keys, a quality_terms mismatch, `quasar_flag` set to quaia / given an extra key / missing, a staging status, and a version mismatch;
+  - the real 1.0.0 package is refused;
+  - quasar multi-peak is required, and enters the quasar covariance while RUWE does not;
+  - the non-CRF3 catalog QSO becomes a star.
 - Runs without pytest (bp3m-test has none).
 
 ## Flags and environment
-- `--gaia_corrected v3j2cand --gaia_model_package <freeze_v3j2cand> --gaia_kpos <kpos_hst_v3j2cand.json | none>`.
+- `--gaia_corrected v3j2cand --gaia_model_package <freeze_v3j2cand_1.1> --gaia_kpos <kpos_hst_v3j2cand_1.1.json | none>`.
   - The env equivalents are `BP3M_GAIA_PACKAGE` and `BP3M_GAIA_KPOS`.
   - `none` needs `BP3M_GAIA_KPOS_NONE_TEST=1` (tests only).
 - `BP3M_GAIA_SYNC=1` as usual.
@@ -120,14 +141,20 @@ All outputs and evidence are in `~/data_bootes/bp3m/gaia_j2cand_1120/`.
 cd <worktree>; PYTHONPATH=$PWD conda run -n bp3m-test python tests/test_gaia_package_v3j2cand.py
 SHIM_TMP=~/data_bootes/bp3m/gaia_j2cand_1120/shim_tmp PYTHONPATH=$PWD conda run -n bp3m-test python \
     ~/data_bootes/bp3m/gaia_j2cand_1120/tools/run_pytest_shim.py tests/test_gaia_corrected.py tests/test_gaia_model.py tests/test_gaia_modes.py
-PYTHONPATH=$PWD BP3M_GAIA_SYNC=1 conda run -n bp3m-test python ~/data_bootes/bp3m/gaia_j2cand_1120/tools/c3_hvs3.py   # C3 (network)
-bash ~/data_bootes/bp3m/gaia_j2cand_1120/tools/bench_chain.sh                                                         # B4 REF / OFF / J2
+PYTHONPATH=$PWD BP3M_GAIA_SYNC=1 conda run -n bp3m-test python ~/data_bootes/bp3m/gaia_j2cand_1120/tools/c3_hvs3_1.1.py   # C3 (network)
+bash ~/data_bootes/bp3m/gaia_j2cand_1120/tools/bench_chain_1.1.sh                                                       # B4 OFF / J2 (1.1)
 ```
 
 ## What remains
-1. **k_pos refit (user 11-20: FIRST; not launched).**
-   - Scripts are in `gaia_j2cand_1120/kpos_refit/`: `make_stage3j.py` (asserted ports of the kpos_corr_1110 stage3d / floorgeom / stage3f scripts), `run_refit_v3j2cand.sh` and `finalize_table.py`.
-   - The output is `kpos_hst_v3j2cand.json`, carrying model_id and the package sha.
+1. **k_pos refit (user 11-20: FIRST; NOT queued — the coordinator queues it after acceptance).**
+   - The 1.1 scripts are in `gaia_j2cand_1120/kpos_refit_1.1/`: `make_stage3j.py` (asserted ports of the kpos_corr_1110 stage3d / floorgeom / stage3f scripts), `run_refit_v3j2cand.sh` (rc captured at every step), `step0_crf3.py` and `finalize_table.py`.
+   - `kpos_refit/` holds the cancelled 1.0.0 record.
+   - The output is `kpos_hst_v3j2cand_1.1.json` (version `hst_MMDD_v3j2cand_1.1_geom`), carrying model_id, package version and the manifest and module sha.
+   - **Dry run (11-20, data → package PM block → selection → domain cut, no fit): 6 s, 0.8 GB.**
+     - 241,494 stars; 55 are CRF3 quasars (real multi-peak).
+     - 181,431 were evaluated in the domain.
+     - The frame-support cut keeps 202,663. After the domain cut, 149,855 stars are selected.
+     - The 1.0.0 dry run sat >50 min in a no-op `groupby.transform(lambda v: v)` placeholder (`_spv`, never read). The 1.1 generator removes it by an asserted substitution, so the selection is unchanged.
    - Until it exists, production v3j2cand runs are refused (kpos `none` is test only).
 2. **Field-mode files (`--gaia_field_modes`) and the Gaia pop-fit prior/export:** these are not ported.
    - The QSO conditioning noise must come from `Package.evaluate` (quasar rule).
@@ -136,12 +163,43 @@ bash ~/data_bootes/bp3m/gaia_j2cand_1120/tools/bench_chain.sh                   
    - After the port, rebuild per field: kernel unchanged, so only the QSO noise changes.
 3. **Per field:** rebuild the corrected tables and QSO-anchor files with v3j2cand (new names; nothing deleted), then re-align once per arm (C4 keys force indv refits).
 4. **The Euclid snapshot port** (`euclid/src_*`) and Pedro's `handoff-pedro` branch: neither touched; port this branch's diff.
-5. **Open decisions:**
-   - BP3M-vetted QSOs that are not in CRF3 (HVS3 3/7, Leo I 6/33, Draco 12/126) are excluded under the strict reading of the manifest quasar class.
-   - Out-of-domain rows are not evaluated.
-   - The manifest `status` string still says "STAGING - NOT FROZEN" while the README and handoff say FROZEN. The sha256 is the pinned one.
+5. **Decisions recorded:**
+   - Non-CRF3 vetted QSOs are stars (1.1 `quasar_flag`; HVS3 3/7, Leo I 6/33, Draco 12/126).
+   - Out-of-domain rows are not evaluated (conditioned published block, no astrometry downstream).
+   - The 1.0.0 status-string inconsistency is fixed in 1.1: the loader checks version against status.
 
-## Acceptance evidence (11-20)
+## Acceptance evidence for 1.1.0 (11-20)
+- **C1 / C2 / C4:** `tests/test_gaia_package_v3j2cand.py` ALL PASS (10 tests; log `gaia_j2cand_1120/logs/tests_1.1.log`).
+  - **C2:** the 1.1 test table passes through BP3M's wrapper within the manifest tolerances (cov rel ≤ 1e-9, offsets ≤ 1e-6).
+  - **C1:** 20 negative 1.1 copies are refused by the pin and by the strict loader. The real 1.0.0 package is refused.
+  - **C4:** `hst_1111_real4c_kpm`, the 1109 geom table and kpos `none` without the test env are refused.
+- **Existing Gaia tests (shim):** 24 passed, 1 failed (pre-existing), 2 skipped. Unchanged.
+- **C3, HVS3:** fresh 1.1-tagged copy, `hvs3_1.1/`; log `logs/c3_hvs3_1.1.log`.
+  - Table covariance vs the frozen 1.1 module on the same 616 rows: max abs 3.6e-15, max rel 5.6e-15.
+  - Values vs real4c + CG&B21: max 2.8e-14 mas/yr; parallax identical.
+  - n10 from the template is identical on 616/616 rows.
+  - Quasars: 4 CRF3. The other 3 catalog-matched QSOs are now stars. Anchors drop from 7 (r4c) to 4.
+  - Provenance: version 1.1.0, schema 2, manifest `693f059a…`, module `7b8d4945…`, quality_terms, edges and quasar_flag, in the table, anchors, sample and run_config.
+  - A 1.0.0-built table is refused with 1.1 loaded (`logs/c3_v100_table_refused.log`), and so are the real4c and canonical tables.
+  - σ_pmra ratio j2 1.1 / r4c table (r4c includes `hst_1111` k_pm): all stars 0.972; 5p G 12.75–14.5: 1.025.
+  - HVS3 has no 5p star at G < 12.75 and only 5 faint crowded stars at G > 20.5 (0.949; vs the real4c law without k_pm 1.003).
+- **NGC_6638 (B4 copy, dense):** `logs/sigma_ratio_ngc6638_1.1.log`. σ_pmra ratio j2 1.1 / r4c table (incl. k_pm), medians with 5–95 %:
+
+  | bin | n | median | 5–95 % |
+  |---|---|---|---|
+  | bright 5p, G < 12.75 | 51 | 1.067 | 0.74–1.43 |
+  | 5p, G 12.75–14.5 | 485 | 0.992 | — |
+  | G 17–19 | 19,696 | 0.896 | — |
+  | faint crowded, G > 20.5 (all n10 ≥ 10) | 354 | 0.966 | 0.90–1.03 |
+  | all in-domain stars | 71,033 | 0.881 | — |
+
+  NGC_6638 has no CRF3 quasars.
+- **B4 bench:** results in `bench_b4/validation/`.
+  - OFF11 (this branch, old model) vs REF (clean f02b4b9): 11/11 data files and `run_config.json` byte-identical.
+  - J211 (1.1, kpos none TEST ONLY): runs end to end, rc 0, 6:55, 1.23 GiB peak. `run_config` records `gaia_package` 1.1.0 with the sha.
+- **k_pos refit dry run (1.1):** see "What remains" 1.
+
+## Acceptance evidence for 1.0.0 (11-20, superseded; kept for the record)
 - **C1 / C2 / C4:** `tests/test_gaia_package_v3j2cand.py` ALL PASS (9 tests).
   - The negative packages are refused both by the manifest pin and by the package's own strict loader.
   - The test table passes through BP3M's wrapper: max cov rel 4e-16 against the 1e-9 tolerance, offsets exact.
@@ -152,11 +210,12 @@ bash ~/data_bootes/bp3m/gaia_j2cand_1120/tools/bench_chain.sh                   
   - OFF (this branch, old model) vs REF (clean f02b4b9): all 11 data files and `run_config.json` are byte-identical.
   - J2 (`--gaia_corrected v3j2cand`, kpos none TEST ONLY): runs end to end (rc 0, 13 min including the package downloads, 1.18 GiB peak). `run_config` records `gaia_package`.
 
-## Production snapshot for the restart: v3j2cand + the ev12 memory/speed switches (PLAN, not merged)
+## Production snapshot for the restart: v3j2cand 1.1.0 + the ev12 switches (MEMOPT / LU / POST_PERSTAR, SATFRAG) (PLAN, not merged)
 - **Adopted switches (user 11-20 00:21; `euclid/src_1119_ev12/README_ev12.txt`):**
   - `BP3M_MEMOPT=1` and `BP3M_MEMOPT_LU=1`: second-pass solves, pop fits and v1.
   - `BP3M_POST_PERSTAR=1`: second-pass solves and v1, NOT the pop fit.
   - `BP3M_MEMOPT_CHOL` was dropped.
+  - `BP3M_EUCLID_SATFRAG=1` (user 11-19, every field): the Euclid saturated-fragment mask, already in ev12 (`bp3m/pipeline/euclid_store.py`, `load_detector`). This branch does not touch `euclid_store.py`, so there is no overlap.
 - **Overlap with this branch:**
   - `solver.py` and `run_pop_fit.py`: **none**. This branch does not touch them (`_solve_one_pass`, `compute_analytic_posteriors`, helpers :226-256, `_joint_solve_pop`, the K_all chunking and the C_shared release are all ev12-only).
   - `gaia_corrected.py`, `gaia_model.py`, `gaia_n10.py`: identical in ev12 and f02b4b9, so this branch's version applies as is.
@@ -164,15 +223,24 @@ bash ~/data_bootes/bp3m/gaia_j2cand_1120/tools/bench_chain.sh                   
     - This branch: argparse (+2 flags), the package block in `main()`, and the indv cache key (`_indv_extra_cfg` / `_indv_cached`).
     - ev12: other argparse / main / stage hunks.
   - `run_alignment.py`: one hunk here (the `_apply_indv_init` package-key check), next to ev12's indv-init edits.
-- **Check done 11-20:**
-  - `git diff f02b4b9 gaia-j2cand -- bp3m tests bp3m_run.py` is saved as `gaia_j2cand_1120/gaia_j2cand_vs_f02b4b9.patch`.
-  - `patch --dry-run -p1` on `src_1119_ev12` applies cleanly: run_alignment at offset -158; bp3m_run hunks at +43 / +48 / +83. Nothing was written.
+- **Check done 11-20 (1.1):**
+  - `git diff f02b4b9 845acb6 -- bp3m tests bp3m_run.py` is saved as `gaia_j2cand_1120/gaia_j2cand_1.1_vs_f02b4b9.patch`. It includes the 1.1 module, the pin and the quasar-flag code.
+  - `patch --dry-run -p1` on `src_1119_ev12` applies cleanly (rc 0): run_alignment at offset -158; bp3m_run at +43 / +48 / +83. Nothing was written.
+  - The 1.0.0 patch (`gaia_j2cand_vs_f02b4b9.patch`) is superseded. Never apply it.
 - **Plan, in order, after the k_pos refit table exists and the user confirms:**
   1. Copy `src_1119_ev12` to a new snapshot, e.g. `src_11xx_ev12j`. Never edit ev12 itself.
   2. Apply the patch with `patch -p1`.
-  3. Add `bp3m/data/gaia_sys/kpos_hst_v3j2cand.json` (the refit).
-  4. In the snapshot, run `tests/test_gaia_package_v3j2cand.py`, the shim run of the Gaia tests, and `validate_ev12.sh` B4 (switches on and off: byte-identical to ev12).
+  3. Add `bp3m/data/gaia_sys/kpos_hst_v3j2cand_1.1.json` (the refit; model_id v3j2cand, package 1.1.0 and its sha inside).
+  4. In the snapshot, run:
+     - `tests/test_gaia_package_v3j2cand.py`;
+     - the shim run of the Gaia tests;
+     - `validate_ev12.sh` B4, with switches on and off, byte-identical to ev12;
+     - the SATFRAG off/on checks of its adoption (off byte-identical to ev12; HVS3 on reproduces ev12).
   5. Rerun the B4 v3j2cand bench with the real kpos table (no `BP3M_GAIA_KPOS_NONE_TEST`).
-  6. Start production with `--gaia_corrected v3j2cand --gaia_model_package … --gaia_kpos …/kpos_hst_v3j2cand.json`, plus `BP3M_MEMOPT=1 BP3M_MEMOPT_LU=1` (+ `BP3M_POST_PERSTAR=1` for v1 and second-pass solves only).
+  6. Start production with:
+     - `--gaia_corrected v3j2cand --gaia_model_package …/freeze_v3j2cand_1.1 --gaia_kpos …/kpos_hst_v3j2cand_1.1.json`;
+     - `BP3M_MEMOPT=1 BP3M_MEMOPT_LU=1`, plus `BP3M_POST_PERSTAR=1` for v1 and second-pass solves only (not pop fits);
+     - `BP3M_EUCLID_SATFRAG=1` for Euclid second-pass writes and solves;
+     - `BP3M_GAIA_SYNC=1` and `BP3M_REQUIRE_CACHED=1` as usual. The new Gaia model forces an indv refit through the C4 keys, but no re-match.
   7. Port the same diff to main (commit, push, reinstall when no jobs run) and to the handoff-pedro branch.
 - **Why the switches and the package are independent:** the switches change only how the solver inverts and accumulates. The package changes only the Gaia tables and keys read before the solve. The indv / v1 cache keys added here make a v3j2cand run refit indv instead of reusing real4c fits, whatever the switches are.
