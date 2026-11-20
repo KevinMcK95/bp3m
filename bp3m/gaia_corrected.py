@@ -703,20 +703,35 @@ def build(field_csv, anchors_csv, sample_csv, out_dir=None, models=None, sample_
             for c_s, c_f in (('gmag', 'gmag'), ('ruwe', 'ruwe'), ('astrometric_params_solved', 'astrometric_params_solved')):
                 if c_f in G0.columns and not np.allclose(xin[c_s].to_numpy(float), G0[c_f].to_numpy(float)[has], rtol=0, atol=1e-9, equal_nan=True):
                     raise SystemExit(f'{field_csv.name}: {c_s} differs between the field CSV and the package download (different release?)')
-            o = pkg.evaluate(xin.reset_index(drop=True), is_qso=q_mod[has], n10=n[has], cov_pop=C5c[has, 2:, 2:])
+            # The noise law is evaluated where the package is calibrated (manifest 'domain'): star rows inside the v3 quality domain
+            # and the model's quasar rows.  Out-of-domain star rows carry no Gaia astrometry downstream (gaia_model.apply_reference_domain)
+            # and keep their conditioned published block (the package is never evaluated outside its domain; nothing clipped / filled).
+            ev = has & (np.isin(sid, list(dom_ids)) | q_mod) & ~q_exc
+            o = pkg.evaluate(PKx.loc[sid[ev]].reset_index(), is_qso=q_mod[ev], n10=n[ev], cov_pop=C5c[ev, 2:, 2:])
+            # value offsets (frame cgb21j2, zp) for EVERY star row, from the package's own functions (ra, dec, G only); identical to
+            # evaluate() on the evaluated rows (asserted)
+            st_ = has & ~is_q                            # stars (the excluded catalog-matched rows keep the QSO preparation)
+            Gp = PKx.gmag.reindex(sid).to_numpy(float)
             zp = np.zeros(len(G0)); bf = np.zeros((len(G0), 2))
-            st_ = has & ~is_q                            # offsets to stars only (the package gives 0 for its quasar rows; the
-            zp[has] = np.where(st_[has], o['zp'], 0.0)   # excluded catalog-matched rows keep the QSO preparation)
-            bf[has, 0] = np.where(st_[has], o['dpmra'], 0.0); bf[has, 1] = np.where(st_[has], o['dpmdec'], 0.0)
+            zp[st_] = pkg.V.zp_star(pkg.m, Gp[st_], np.zeros(st_.sum(), bool))
+            bf[st_, 0], bf[st_, 1] = pkg.V.frame_delta(pkg.m, PKx.ra.reindex(sid).to_numpy(float)[st_], PKx.dec.reindex(sid).to_numpy(float)[st_],
+                                                       Gp[st_], np.zeros(st_.sum(), bool))
+            e_st = st_[ev]
+            if not (np.array_equal(o['zp'][e_st], zp[ev][e_st]) and np.array_equal(o['dpmra'][e_st], bf[ev, 0][e_st])
+                    and np.array_equal(o['dpmdec'][e_st], bf[ev, 1][e_st]) and not o['dpmra'][~e_st].any() and not o['zp'][~e_st].any()):
+                raise SystemExit(f'{field_csv.name}: package offsets differ between evaluate() and frame_delta / zp_star')
             n_bf[k] = int((bf != 0).any(axis=1).sum())
             for mode in modes:
                 X[mode, k] = X0[mode].copy(); X[mode, k][:, 4] -= zp; X[mode, k][:, 2:4] -= bf
             n[q_mod] = 0.0                               # the model's quasar rule (n10 not used); recorded as 0 like real4c tables
             n10[k] = n
-            S = np.full((len(G0), 3, 3), np.nan); S[has] = o['cov']; S_new[k] = S
+            S = np.full((len(G0), 3, 3), np.nan); S[has] = C5c[has, 2:, 2:]; S[ev] = o['cov']; S_new[k] = S
             L[k] = np.linalg.cholesky(S[has]) @ np.linalg.inv(np.linalg.cholesky(C5c[has, 2:, 2:]))
             pkg_info[k] = dict(q_exc=q_exc, is_crf3=is_crf3, mp=np.where(has, PKx.reindex(sid).ipd_frac_multi_peak.to_numpy(float), np.nan),
                                n_quasar_rows_model=int(q_mod.sum()), n_catalog_qso_not_crf3=int(q_exc.sum()),
+                               n_noise_evaluated=int(ev.sum()), n_out_of_domain_not_evaluated=int((has & ~ev).sum()),
+                               covariance_out_of_domain='conditioned published block (package not evaluated outside its calibrated domain; '
+                                                        'these rows carry no Gaia astrometry downstream: v3_domain False)',
                                catalog_qso_not_crf3_ids=[int(i) for i in sid[q_exc]], n_crf3_rows=int(is_crf3.sum()),
                                offsets_max_abs=dict(dpmra=float(np.abs(bf[:, 0]).max()), dpmdec=float(np.abs(bf[:, 1]).max()),
                                                     zp=float(np.abs(zp).max())))

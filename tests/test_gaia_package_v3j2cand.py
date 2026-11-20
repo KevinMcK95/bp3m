@@ -261,14 +261,18 @@ def test_builder_uses_the_package_only():
         assert gp['manifest_sha256'] == MANIFEST_SHA and gp['frame_id'] == 'cgb21j2' and gp['kpos']['key'] == 'none-TEST-ONLY'
         assert meta['calibration'] == 'gaia_dr3_kernel_v3_j2cand.json' and 'package_frame:cgb21j2' in meta['corrections']
         has = C.pmra.notna().to_numpy() & C.astrometric_params_solved.isin([31, 95]).to_numpy()
-        # (1) per-star 3x3 = the vendored package on the builder's inputs, after the CSV round trip
+        # (1) per-star 3x3 = the vendored package on the builder's inputs (evaluated rows: in-domain stars + model quasars), after the
+        # CSV round trip
         o = GP.Package(PKG).evaluate(cap['df'], cap['q'], cap['n10'], cap['S'])
-        got = P.cov(C[has], P.P5)[:, 2:, 2:]
+        ev = C.source_id.isin(cap['df'].source_id).to_numpy()
+        assert np.array_equal(C.source_id[ev].to_numpy(), cap['df'].source_id.to_numpy())
+        assert ev.sum() == meta['kernel_terms']['n_noise_evaluated'] and (C.v3_domain | (C.value_source == 'qso'))[ev].all()
+        got = P.cov(C[ev], P.P5)[:, 2:, 2:]
         assert np.max(np.abs(got - o['cov']) / np.abs(o['cov']).max(axis=(1, 2))[:, None, None]) < 1e-12
         # (2) offsets: j2 values + package offsets = the model-free corrected values (corrvals: L21, 6p, qso_sys, real2p zp)
         cal2 = GC.load_kernel('real2p'); from bp3m.gaia_sys import gaia_v3 as GV3
-        star = has & C.value_source.isin(['calib_sample', 'extended']).to_numpy()
-        hs = np.where(star[has])[0]
+        star = ev & C.value_source.isin(['calib_sample', 'extended']).to_numpy()
+        hs = np.where(star[ev])[0]
         assert np.allclose(C.pmra[star] + o['dpmra'][hs], R.pmra[star], rtol=0, atol=1e-12)
         assert np.allclose(C.pmdec[star] + o['dpmdec'][hs], R.pmdec[star], rtol=0, atol=1e-12)
         zp2 = GV3.zp_star(cal2, C.gmag[star].to_numpy(float))
@@ -283,7 +287,7 @@ def test_builder_uses_the_package_only():
         # (4) the old models are untouched by a package build next to them
         w0 = GC.build(fp, ap, sp, models=['corrvals'], verbose=False, out_dir=tmp / 'old')
         assert pd.read_csv(w0['corrvals'][0]).equals(pd.read_csv(w['corrvals'][0]))
-        return dict(rows=int(has.sum()), n_bright_offsets=int((np.abs(o['dpmra'][hs]) > 0).sum()), q_excluded=int(qx.sum()))
+        return dict(rows=int(has.sum()), evaluated=int(ev.sum()), n_bright_offsets=int((np.abs(o['dpmra'][hs]) > 0).sum()), q_excluded=int(qx.sum()))
     finally:
         for k, v in env.items():
             if v is None:
