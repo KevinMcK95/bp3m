@@ -90,6 +90,27 @@ def read_popfit_posterior(run_dir, key):
     return out
 
 
+def _model_cal(model, bmeta, what):
+    """(cal, pkg) for the kernel of `model`: the real4c-era kernel JSON (sha-checked against the base modes file), or (11-23) the model
+    PACKAGE's kernel (bp3m.gaia_modes.package_cal: package kernel + identity noise law) whose params file sha256 must be the base file's."""
+    from .gaia_corrected import load_kernel, kernel_name, PACKAGE_KERNELS, _package, table_tag
+    if kernel_name(model) in PACKAGE_KERNELS:
+        from .gaia_modes import package_cal
+        pkg = _package(kernel_name(model)); cal = package_cal(pkg)
+        if bmeta['model'] != table_tag(model):
+            raise SystemExit(f'{what}: base modes are for {bmeta["model"]}, not {table_tag(model)}')
+        pf = pkg.manifest['params_file']
+        if bmeta['calibration'] != pf or bmeta['sha256_calibration'] != pkg.manifest['files'][pf]:
+            raise SystemExit(f'{what}: base modes calibration {bmeta["calibration"]} is not the package params {pf}')
+        return cal, pkg
+    if bmeta['model'] != model:
+        raise SystemExit(f'{what}: base modes are for {bmeta["model"]}, not {model}')
+    cal = load_kernel(kernel_name(model))
+    if Path(cal['path']).name != bmeta['calibration']:
+        raise SystemExit(f'{what}: model {model} kernel {Path(cal["path"]).name} != base modes calibration {bmeta["calibration"]}')
+    return cal, None
+
+
 def build_popfit_modes(base_npz, field_csvs, run_dir, key, gp_inputs_npz, out_npz, model, inflate=1.0, terms=ALL_TERMS, verbose=True):
     """Field-modes npz (build_modes format) for the sources of `base_npz` from the pop_fit posterior of `run_dir`/`key`."""
     import time
@@ -100,12 +121,7 @@ def build_popfit_modes(base_npz, field_csvs, run_dir, key, gp_inputs_npz, out_np
     if bad or not terms:
         raise SystemExit(f'pop_fit prior: terms {terms}: choose from {ALL_TERMS}')
     base = np.load(base_npz, allow_pickle=True); bmeta = json.loads(str(base['meta']))
-    if bmeta['model'] != model:
-        raise SystemExit(f'pop_fit prior: base modes {Path(base_npz).name} are for {bmeta["model"]}, not {model}')
-    from .gaia_corrected import load_kernel, kernel_name
-    cal = load_kernel(kernel_name(model))                     # sha-checked; its file must be the base file's calibration
-    if Path(cal['path']).name != bmeta['calibration']:
-        raise SystemExit(f'pop_fit prior: model {model} kernel {Path(cal["path"]).name} != base modes calibration {bmeta["calibration"]}')
+    cal, pkg = _model_cal(model, bmeta, f'pop_fit prior ({Path(base_npz).name})')     # sha-checked; the base file's calibration
     gi = np.load(gp_inputs_npz, allow_pickle=True)
     gi_cal = Path(str(gi['calib']))                                # pop_fit's copy of the kernel file: same content required (sha256)
     if not gi_cal.exists():
@@ -123,8 +139,21 @@ def build_popfit_modes(base_npz, field_csvs, run_dir, key, gp_inputs_npz, out_np
     N = len(G); ra, dec = G.ra.to_numpy(float), G.dec.to_numpy(float); Gm = G.gmag.to_numpy(float)
     sol = G.astrometric_params_solved.to_numpy(); six = sol == 95
     # ── rebuild pop_fit's GP (same code, same inputs) with the projection onto THESE sources ───────────────────────────────
+    q_S = gi['q_S']; qnote = None
+    if pkg is not None:
+        # 11-23 (package): pop_fit's conditioning noise = the package quasar noise on ITS conditioning QSOs (prod_v3j2cand11: every
+        # MILLIQUAS-vetted conditioning QSO is a quasar row, pending S32; real ipd_frac_multi_peak) -> the dump must carry q_mp
+        if 'q_mp' not in gi.files:
+            raise SystemExit('pop_fit prior (model package): the GP-input dump has no q_mp (ipd_frac_multi_peak of the conditioning QSOs); '
+                             're-dump with a fit.py that saves it (no fallback: mp = 0 would change the quasar noise)')
+        from .gaia_modes import package_qso_noise, _check_identity_noise
+        q_S = package_qso_noise(pkg, np.asarray(gi['q_ra'], float), np.asarray(gi['q_dec'], float), np.asarray(gi['q_G'], float),
+                                np.asarray(gi['q_sol']), np.asarray(gi['q_mp'], float), np.asarray(gi['q_S'], float))
+        _check_identity_noise(cal, q_S, np.asarray(gi['q_G'], float), np.asarray(gi['q_sol']))
+        qnote = ('package quasar noise on every dumped conditioning QSO (pop_fit convention: MILLIQUAS-vetted QSOs are quasar rows, '
+                 'pending S32; BP3M field modes condition on CRF3 members only)')
     gp = GV3.build_gp_v3(cal, np.asarray(gi['center'], float), float(gi['extent']), ra, dec, Gm, sol,
-                         gi['q_ra'], gi['q_dec'], gi['q_resid'], gi['q_S'], gi['q_G'], gi['q_sol'], n_rings=int(gi['n_rings']))
+                         gi['q_ra'], gi['q_dec'], gi['q_resid'], q_S, gi['q_G'], gi['q_sol'], n_rings=int(gi['n_rings']))
     # max_qso: build_gp_v3's default (the nearest 1500 QSOs), exactly as pop_fit calls it; the dump holds the QSOs before that cut
     m_Z, L_Z, W3, Wc = gp['m_Z'], gp['L_Z'], gp['W3'], gp['Wc']; n3 = len(m_Z)
     from .gaia_sys.qso_prep import inducing_points
@@ -187,7 +216,7 @@ def build_popfit_modes(base_npz, field_csvs, run_dir, key, gp_inputs_npz, out_np
     R = 0.5 * (R + np.transpose(R, (0, 2, 1)))
     out_npz = Path(out_npz); out_npz.parent.mkdir(parents=True, exist_ok=True)
     m6 = M[six].mean(0) if six.any() else np.full(3, np.nan); m5 = M[~six].mean(0) if (~six).any() else np.full(3, np.nan)
-    meta = dict(model=model, modes_version=bmeta['modes_version'], popfit_prior=True, calibration=bmeta['calibration'],
+    meta = dict(model=bmeta['model'], modes_version=bmeta['modes_version'], popfit_prior=True, calibration=bmeta['calibration'],
                 sha256_calibration=bmeta['sha256_calibration'], base_modes=Path(base_npz).name, sha256_base_modes=_sha(base_npz),
                 popfit_run=str(Path(run_dir).resolve()), popfit_key=key, popfit_trace=post['trace'].name, sha256_trace=post['sha256_trace'],
                 gp_inputs=str(Path(gp_inputs_npz).resolve()), sha256_gp_inputs=_sha(gp_inputs_npz), n_draws=post['n_draws'],
@@ -199,9 +228,11 @@ def build_popfit_modes(base_npz, field_csvs, run_dir, key, gp_inputs_npz, out_np
                 M_mean_6p=[float(x) for x in m6], M_mean_5p=[float(x) for x in m5],
                 post_mean_center=[float(x) for x in np.asarray(gp['post_mean_center'])], gp_center_draws_mean=[float(x) for x in cen.mean(0)],
                 field_csvs=[Path(f).name for f in field_csvs], sha256_field_csvs=[_sha(f) for f in field_csvs],
-                code={p.name: _sha(p) for p in (Path(__file__), Path(GV3.__file__))}, seconds_total=round(time.time() - t0, 1),
+                code=_code(pkg), seconds_total=round(time.time() - t0, 1),
                 created=datetime.datetime.now().isoformat(timespec='seconds'))
-    np.savez(out_npz, source_id=base['source_id'], M=M, W=W, R=R, qso_excluded=base['qso_excluded'], model=np.array(model),
+    if pkg is not None:
+        meta.update(gaia_package=pkg.provenance(), gaia_package_key=pkg.key(), qso_noise=qnote)
+    np.savez(out_npz, source_id=base['source_id'], M=M, W=W, R=R, qso_excluded=base['qso_excluded'], model=np.array(bmeta['model']),
              z_ra=np.asarray(zra, float), z_dec=np.asarray(zde, float),
              calibration=np.array(bmeta['calibration']), sha256_calibration=np.array(bmeta['sha256_calibration']),
              created=np.array(meta['created']), meta=np.array(json.dumps(meta)))
@@ -211,6 +242,28 @@ def build_popfit_modes(base_npz, field_csvs, run_dir, key, gp_inputs_npz, out_np
               f'{post["n_draws"]} draws; K = {K} of {B.shape[2]} ({meta["trace_fraction"]:.5f}); gp_sys_center reproduced to {dev:.1e}; '
               f'mean shift 6p ({m6[0]:+.4f}, {m6[1]:+.4f}) 5p ({m5[0]:+.4f}, {m5[1]:+.4f}) mas/yr; {meta["seconds_total"]} s', flush=True)
     return out_npz
+
+
+def _code(pkg=None) -> dict:
+    files = [Path(__file__), Path(GV3.__file__)]
+    if pkg is not None:                     # 11-23: + the package wrapper and the vendored package module
+        from . import gaia_package as GP
+        files += [Path(GP.__file__), Path(pkg.V.__file__)]
+    return {p.name: _sha(p) for p in files}
+
+
+def _base_model(base_npz):
+    return json.loads(str(np.load(base_npz, allow_pickle=True)['meta']))['model']
+
+
+def _pkg_key(model):
+    pk = _pkg_of(model)
+    return None if pk is None else pk.key()
+
+
+def _pkg_of(model):
+    from .gaia_corrected import kernel_name, PACKAGE_KERNELS, _package
+    return _package(kernel_name(model)) if kernel_name(model) in PACKAGE_KERNELS else None
 
 
 def popfit_modes_path(base_npz, key, inflate, terms):
@@ -225,7 +278,7 @@ def ensure_popfit_modes(base_npz, field_csvs, run_dir, key, gp_inputs_npz, model
         m = json.loads(side.read_text()); nc = Path(run_dir) / 'gal_fitting_results' / key / f'{key}_trace.nc'
         if (m.get('sha256_base_modes') == _sha(base_npz) and nc.exists() and m.get('sha256_trace') == _sha(nc)
                 and m.get('sha256_gp_inputs') == _sha(gp_inputs_npz) and m.get('terms') == list(terms) and float(m.get('inflate', -1)) == float(inflate)
-                and m.get('model') == model):
+                and m.get('model') == _base_model(base_npz) and m.get('gaia_package_key') == _pkg_key(model)):
             if verbose:
                 print(f'  pop_fit prior modes: reusing {out.name} (K = {m["K"]}, mean shift 6p {np.round(m["M_mean_6p"][:2], 4)} mas/yr)', flush=True)
             return out
@@ -264,12 +317,7 @@ def build_masked_export_modes(base_npz, field_csvs, export_npz, out_npz, model, 
     if bad or 'gp' not in terms:
         raise SystemExit(f"masked export: terms {terms}: choose from {ALL_TERMS}; 'gp' is required (one owner of the QSOs, M4.2)")
     base = np.load(base_npz, allow_pickle=True); bmeta = json.loads(str(base['meta']))
-    if bmeta['model'] != model:
-        raise SystemExit(f'masked export: base modes {Path(base_npz).name} are for {bmeta["model"]}, not {model}')
-    from .gaia_corrected import load_kernel, kernel_name
-    cal = load_kernel(kernel_name(model))
-    if Path(cal['path']).name != bmeta['calibration']:
-        raise SystemExit(f'masked export: model {model} kernel {Path(cal["path"]).name} != base modes calibration {bmeta["calibration"]}')
+    cal, pkg = _model_cal(model, bmeta, f'masked export ({Path(base_npz).name})')     # kernel only: no QSO conditioning here (M4.2)
     ex = np.load(export_npz, allow_pickle=True); meta_ex = json.loads(str(ex['meta_json']))
     if meta_ex.get('calib_sha256') != bmeta['sha256_calibration']:
         raise SystemExit(f'masked export: calibration sha {meta_ex.get("calib_sha256", "?")[:12]} != the field modes\' {bmeta["sha256_calibration"][:12]}')
@@ -331,7 +379,7 @@ def build_masked_export_modes(base_npz, field_csvs, export_npz, out_npz, model, 
     C_muz = np.einsum('si,sk->ik', mu - mu.mean(0), zw) / (S - 1)                   # (2, K): cov(mu, z) with z ~ N(0, I)
     out_npz = Path(out_npz); out_npz.parent.mkdir(parents=True, exist_ok=True)
     m6 = M[six].mean(0) if six.any() else np.full(3, np.nan); m5 = M[~six].mean(0) if (~six).any() else np.full(3, np.nan)
-    meta = dict(model=model, modes_version=bmeta['modes_version'], popfit_prior=True, masked_export=True, calibration=bmeta['calibration'],
+    meta = dict(model=bmeta['model'], modes_version=bmeta['modes_version'], popfit_prior=True, masked_export=True, calibration=bmeta['calibration'],
                 sha256_calibration=bmeta['sha256_calibration'], base_modes=Path(base_npz).name, sha256_base_modes=_sha(base_npz),
                 export=str(Path(export_npz).resolve()), sha256_export=_sha(export_npz), export_meta=meta_ex,
                 n_draws=S, terms=list(terms), inflate=inflate, n_inducing=int(nz), K=K, n_params=int(B.shape[2]),
@@ -340,11 +388,12 @@ def build_masked_export_modes(base_npz, field_csvs, export_npz, out_npz, model, 
                 theta_sd_tail=[float(x) for x in np.sqrt(np.diag(St))[-8:]], M_mean_6p=[float(x) for x in m6], M_mean_5p=[float(x) for x in m5],
                 popfit_mu_mean=[float(x) for x in mu.mean(0)], popfit_mu_sd=[float(x) for x in np.sqrt(np.diag(C_mu))],
                 field_csvs=[Path(f).name for f in field_csvs], sha256_field_csvs=[_sha(f) for f in field_csvs],
-                code={p.name: _sha(p) for p in (Path(__file__), Path(GV3.__file__))}, seconds_total=round(time.time() - t0, 1),
+                code=_code(pkg), seconds_total=round(time.time() - t0, 1),
                 created=datetime.datetime.now().isoformat(timespec='seconds'),
+                **({} if pkg is None else dict(gaia_package=pkg.provenance(), gaia_package_key=pkg.key())),
                 note='one owner of the QSOs (M4.2): no QSO-conditioned term of BP3M in this file; the pop-fit stage takes the joint (mu, z) prior '
                      'from popfit_mu_* with --mu_pop_prior_from_modes (M4.3)')
-    np.savez(out_npz, source_id=base['source_id'], M=M, W=W, R=R, qso_excluded=base['qso_excluded'], model=np.array(model),
+    np.savez(out_npz, source_id=base['source_id'], M=M, W=W, R=R, qso_excluded=base['qso_excluded'], model=np.array(bmeta['model']),
              z_ra=zra, z_dec=zde, calibration=np.array(bmeta['calibration']), sha256_calibration=np.array(bmeta['sha256_calibration']),
              created=np.array(meta['created']), meta=np.array(json.dumps(meta)),
              popfit_mu_mean=mu.mean(0), popfit_mu_cov=C_mu, popfit_mu_z_cov=C_muz)
@@ -367,7 +416,7 @@ def ensure_masked_export_modes(base_npz, field_csvs, export_npz, model, inflate=
     if out.exists() and side.exists():
         m = json.loads(side.read_text())
         if (m.get('sha256_base_modes') == _sha(base_npz) and m.get('sha256_export') == _sha(export_npz) and m.get('terms') == list(terms)
-                and float(m.get('inflate', -1)) == float(inflate) and m.get('model') == model):
+                and float(m.get('inflate', -1)) == float(inflate) and m.get('model') == _base_model(base_npz) and m.get('gaia_package_key') == _pkg_key(model)):
             if verbose:
                 print(f'  masked-export modes: reusing {out.name} (K = {m["K"]}, mean shift 6p {np.round(m["M_mean_6p"][:2], 4)} mas/yr)', flush=True)
             return out

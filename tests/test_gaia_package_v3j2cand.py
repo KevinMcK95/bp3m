@@ -284,6 +284,28 @@ def test_installed_kpos_table():
     return out
 
 
+def test_field_mode_conditioning_noise_from_package():
+    """11-23 (handoff 15 section 6 item 6): field-mode / pop_fit-prior QSO conditioning noise = the package quasar noise (V.evaluate,
+    is_qso True, quality_terms), passed through the vendored build_gp_v3 with an identity noise law (bitwise); kernel = the package's."""
+    from bp3m import gaia_modes as GMo
+    from bp3m.gaia_sys import gaia_v3 as GV3
+    p = _pkg(); r = np.random.default_rng(5); M = 40
+    ra, dec = 150 + r.normal(0, .5, M), 2 + r.normal(0, .5, M); G = r.uniform(17, 20.9, M); sol = r.choice([31, 95], M)
+    mp = r.choice([0., 0., 1., 4.], M); e = r.uniform(.1, 1., (M, 3)); S = np.einsum('ni,nj->nij', e, e) * (np.eye(3) + 0.1 * (1 - np.eye(3)))
+    N = GMo.package_qso_noise(p, ra, dec, G, sol, mp, S)
+    o = p.V.evaluate(p.m, dict(ra=ra, dec=dec, phot_g_mean_mag=G, astrometric_params_solved=sol, ruwe=np.full(M, np.nan), ipd_frac_multi_peak=mp,
+                               n10=np.full(M, np.nan), is_qso=np.ones(M, bool), cov_pop=S))
+    assert np.array_equal(N, o['cov'])
+    cal = GMo.package_cal(p)
+    assert np.array_equal(GV3.noise_cov(cal, N, G, np.zeros(M), sol), N)
+    assert not np.array_equal(GMo.package_qso_noise(p, ra, dec, G, sol, np.zeros(M), S), N)       # real multi-peak enters (shared)
+    real4c = GC.load_kernel('real4c')
+    for k in ('B_mid_pop', 'B_large_pop', 'theta_mid_deg', 'theta_large_deg', 'beta_pm', 'beta_plx', 'a6', 'G_ref'):
+        assert np.array_equal(np.asarray(cal[k]), np.asarray(real4c[k])), k                         # kernel unchanged from real4c
+    _raises(lambda: GMo.package_qso_noise(p, ra, dec, G, sol, np.full(M, np.nan), S), contains='non-finite')
+    return dict(max_rel_vs_real4c_law=float(np.max(np.abs(np.sqrt(np.einsum('nii->ni', N) / np.einsum('nii->ni', GV3.noise_cov(real4c, S, G, np.zeros(M), sol, np.ones(M)))) - 1))))
+
+
 def test_inputs_never_filled():
     p = _pkg()
     df = pd.DataFrame({'ra': [10., 20., 30.], 'dec': [-5., 5., 40.], 'gmag': [12., 17., 19.5], 'astrometric_params_solved': [31, 95, 31],

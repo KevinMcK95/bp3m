@@ -347,3 +347,59 @@ def ensure_quasar_ids(pkg: Package, out_dir, stem: str, sid, verbose: bool = Tru
 def n10_query_for(pkg: Package):
     """The package's n10_count template with a mirror's table name (for bp3m.gaia_n10.ensure(query_for=...))."""
     return lambda tab: pkg.adql('n10_count', table=tab)
+
+
+# -- 11-23: package inputs of the field-mode conditioning QSOs (template by_source_id on the main table) ----------------------------
+QSO_FEATURE_COLS = ('source_id', 'ipd_frac_multi_peak', 'ruwe', 'phot_g_mean_mag', 'astrometric_params_solved')
+FEATURE_MIRRORS = {'heidelberg': 'https://gaia.ari.uni-heidelberg.de/tap', 'esa': 'https://gea.esac.esa.int/tap-server/tap'}
+
+
+def _feature_chunk(pkg: Package, sid, retries=2):
+    import pyvo
+    from astropy.table import Table
+    from .pipeline.download_gaia import GAIA_MAXREC
+    q = pkg.adql('by_source_id', columns=', '.join(f'g.{c}' for c in QSO_FEATURE_COLS), table=pkg.manifest['gaia_inputs']['tables']['main'])
+    errors = []
+    for name, url in FEATURE_MIRRORS.items():
+        for k in range(retries):
+            try:
+                res = pyvo.dal.TAPService(url).run_sync(q, uploads={'ids': Table({'source_id': np.asarray(sid, np.int64)})},
+                                                        maxrec=GAIA_MAXREC, timeout=600)
+                if str(res.query_status).upper() != 'OK':
+                    raise RuntimeError(f'result status {res.query_status} (truncated)')
+                r = res.to_table().to_pandas(); r['source_id'] = r.source_id.astype(np.int64)
+                if len(r) != len(sid) or r.source_id.duplicated().any() or not np.isin(r.source_id, sid).all():
+                    raise RuntimeError(f'{len(r)} rows for {len(sid)} sources (missing / unknown / repeated)')
+                return r.set_index('source_id').loc[np.asarray(sid, np.int64)].reset_index(), name
+            except Exception as exc:                     # noqa: BLE001 - retry / next mirror, then hard error
+                errors.append(f'{name} attempt {k + 1}: {str(exc)[:160]}'); time.sleep(5 * (k + 1))
+    raise PackageError('by_source_id: all TAP mirrors failed: ' + ' | '.join(errors))
+
+
+def ensure_qso_features(pkg: Package, out_dir, stem: str, sid, verbose: bool = True) -> tuple[pd.DataFrame, Path]:
+    """Package inputs (ipd_frac_multi_peak, RUWE, G, solution type) of the field-mode conditioning QSOs, fetched by source_id through the
+    package template by_source_id (sync upload join, explicit MAXREC, status OK, every id returned), cached as
+    <stem>_<package tag>_qsofeat.parquet + sidecar (source-set sha256, query).  A cache whose sidecar does not verify is re-queried."""
+    from .gaia_n10 import set_key
+    sid = np.asarray(sid, np.int64)
+    if len(np.unique(sid)) != len(sid) or not (sid % 128 == 0).all():
+        raise PackageError('qso features: duplicate or non-int64-exact source_ids')
+    out_dir = Path(out_dir); out_dir.mkdir(parents=True, exist_ok=True)
+    out = out_dir / f'{stem}_{pkg.tag}_qsofeat.parquet'; side = Path(str(out) + '.json')
+    key = set_key(sid)
+    query = pkg.adql('by_source_id', columns=', '.join(f'g.{c}' for c in QSO_FEATURE_COLS), table=pkg.manifest['gaia_inputs']['tables']['main'])
+    if out.exists() and side.exists():
+        meta = json.loads(side.read_text())
+        if meta.get('source_set_sha256') == key and meta.get('sha256') == _sha(out) and meta.get('query') == query:
+            return pd.read_parquet(out).set_index('source_id').loc[sid].reset_index(), out
+    parts, used = [], []
+    for i in range(0, len(sid), QSO_CHUNK):
+        d, m = _feature_chunk(pkg, sid[i:i + QSO_CHUNK]); parts.append(d); used.append(m)
+    C = pd.concat(parts, ignore_index=True)
+    C.to_parquet(out)
+    side.write_text(json.dumps(dict(query=query, n_sources=len(sid), source_set_sha256=key, sha256=_sha(out), mirrors=sorted(set(used)),
+                                    model_id=pkg.model_id, version=pkg.version, manifest_sha256=pkg.manifest_sha256,
+                                    created=datetime.datetime.now().isoformat(timespec='seconds')), indent=1))
+    if verbose:
+        print(f'  QSO package inputs {out.name}: {len(sid):,} sources ({sorted(set(used))})', flush=True)
+    return C, out

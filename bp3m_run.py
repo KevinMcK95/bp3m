@@ -893,9 +893,8 @@ def main():
         if _pkg.model_id != _gc_PK[_gc_M[args.gaia_corrected][3]]:
             raise SystemExit(f'--gaia_corrected {args.gaia_corrected} needs package {_gc_PK[_gc_M[args.gaia_corrected][3]]}, got {_pkg.model_id}')
         _kc = _GP.set_kpos(_pkg, getattr(args, 'gaia_kpos', None))
-        if getattr(args, 'gaia_field_modes', False) or getattr(args, 'gaia_popfit_prior', None) or getattr(args, 'gaia_popfit_export', None):
-            raise SystemExit(f'--gaia_field_modes / --gaia_popfit_*: not yet ported to model packages ({_pkg.model_id}: the QSO conditioning '
-                             f'noise must come from the package; the vendored gaia_v3.build_gp_v3 would use real4c) - refused')
+        # 11-23: --gaia_field_modes / --gaia_popfit_* ported (bp3m.gaia_modes package_cal / package_qso_noise: package kernel, CRF3
+        # conditioning QSOs with the package quasar noise; the pop_fit prior rebuilds pop_fit's GP with the package quasar noise)
         print(f'  Gaia model package {_pkg.model_id} {_pkg.manifest.get("version")} (manifest {_pkg.manifest_sha256[:12]}, module '
               f'{_pkg.module_sha256[:12]}, frame {_pkg.frame_id}); self-test max cov rel '
               f'{max(v for k, v in _pkg.self_test.items() if k.startswith("cov")):.1e}; kpos {_kc["key"]}'
@@ -911,7 +910,7 @@ def main():
     if getattr(args, 'gaia_field_modes', False):
         from bp3m.gaia_corrected import MODELS as _gc_models
         if _gc_models.get(getattr(args, 'gaia_corrected', None) or '', (None,) * 4)[2] != 'v3_noise_cov':
-            raise SystemExit('--gaia_field_modes needs --gaia_corrected v3real3* / v3real2p* (the modes are conditioned in the v3 convention)')
+            raise SystemExit('--gaia_field_modes needs --gaia_corrected v3real4c* / v3real3* / v3real2p* / v3j2cand (the modes are conditioned in the v3 convention)')
     if getattr(args, 'gaia_popfit_export', None):
         if getattr(args, 'gaia_popfit_prior', None):
             raise SystemExit('--gaia_popfit_export and --gaia_popfit_prior are exclusive')
