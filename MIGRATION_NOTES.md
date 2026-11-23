@@ -217,6 +217,14 @@ The fit parametrises k_pos = 1 + exp(x) with x ≥ −6, so k ≥ 1.0025 (the bo
   - CI ALL PASS (12 tests, incl. the superseded table refused; `logs/tests_cons.log`); C4 refusals unchanged; shim 24/1 (pre-existing)/2.
   - HVS3 (`tools/c3_hvs3_kpos11cons.py`, `logs/c3_hvs3_kpos11cons.log`, figure `hvs3_1.1/fig_hvs3_kpos11cons_pos_err.png`): σ_pos ratio vs real4c, 5p G < 18 1.052 (16–84 1.030–1.094; fitted table 1.023); 5p 18–19 1.057 (1.051–1.065; was 1.012). All other bins unchanged. Position block = table law to 6e-16.
 
+## Production snapshot `euclid/src_1123_ev14` (11-23; ev13 kept as the record; not launched)
+- Built as ev13 + `gaia_j2cand_1120/ev13_to_ev14.patch` (`git diff 4a6461b 98aa567`, sha256 `9d11686d…`). Full patch vs f02b4b9: `gaia_j2cand_1.1_cons_vs_f02b4b9.patch` (sha256 `af1fc734…`).
+- The Gaia-model files equal branch 98aa567; the installed table is `kpos_hst_v3j2cand_1.1_cons.json` (f5edb8fa…). `README_ev14.txt` lists the switches (POST_PERSTAR for v1, second pass and v3j2cand), shas and MEM_GB.
+- **B4 v3j2cand OFF:** ev14 vs ev13 (`_vE14OFF` vs `_vE13OFFnc`): 0 files not byte-identical.
+- **B4 v3j2cand ON:** ALL switches + cons table (`_vE14J2ALLb`): rc 0, 1:26, 1.25 GiB; run_config kpos `_geom_cons`, installed True.
+  - `runs/v1_vE14J2ALL` holds only a refused mis-invocation (wrong package path; no results; NOTE.txt).
+- Rebuild plan (not launched): `gaia_j2cand_1120/REBUILD_PLAN.md`.
+
 ## Field modes and pop-fit prior (11-23, commit f7bf508; handoff §15 §6 items 6–7, §15.1)
 - **Kernel:** from the package (`V.kernel_params`), identical to the real4c kernel (B_mid, B_large, B_short, θ, β, a6, G_ref: max |diff| 0).
 - **QSO conditioning noise:** `gaia_modes.package_qso_noise` = `V.evaluate` with is_qso True under the package quality_terms (real ipd_frac_multi_peak, shared; RUWE and n10 star-only), on the raw published block as in the real4c recipe.
