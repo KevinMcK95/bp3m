@@ -22,9 +22,10 @@ PKG = Path(os.environ.get('BP3M_GAIA_PACKAGE_TEST', str(Path.home() / 'data_boot
 PKG_100 = Path.home() / 'data_bootes/bp3m/pop_fit_review/freeze_v3j2cand'          # 1.0.0: superseded, must be REFUSED
 WORK = Path(os.environ.get('BP3M_TEST_WORKDIR', str(Path.home() / 'data_bootes/bp3m/gaia_j2cand_1120/negtests')))
 MANIFEST_SHA = '693f059a325f93a29149ee86fea17e44a6849d6144d2d385e26ca9c678679b13'
-KPOS_SHA = '41d0e6b59945962608b8981b596abf0614be04d8ad26fa98b1213c368d3815f2'      # 11-23 installed table (hst_1123_v3j2cand_1.1_geom)
-KPOS_VERSION = 'hst_1123_v3j2cand_1.1_geom'
-INSTALLED_KEY = f'{KPOS_VERSION}:kpos_hst_v3j2cand_1.1.json:{KPOS_SHA}'
+KPOS_SHA = 'f5edb8fa594b640f432248b145b12eb5674bd4b38498329e98d3a98231a9dd57'      # 11-23 installed table (hst_1123_v3j2cand_1.1_geom_cons)
+KPOS_OLD_SHA = '41d0e6b59945962608b8981b596abf0614be04d8ad26fa98b1213c368d3815f2'   # hst_1123_v3j2cand_1.1_geom: superseded
+KPOS_VERSION = 'hst_1123_v3j2cand_1.1_geom_cons'
+INSTALLED_KEY = f'{KPOS_VERSION}:kpos_hst_v3j2cand_1.1_cons.json:{KPOS_SHA}'
 UNIQ = [(0, 0, 'pmra_pmra'), (1, 1, 'pmdec_pmdec'), (2, 2, 'plx_plx'), (0, 1, 'pmra_pmdec'), (0, 2, 'pmra_plx'), (1, 2, 'pmdec_plx')]
 
 from bp3m import gaia_package as GP          # noqa: E402
@@ -250,10 +251,16 @@ def test_installed_kpos_table():
     assert_compatible, is the default; a modified copy at the installed location and tables tied to another package are refused."""
     p = _pkg(); out = {}
     f = GP.installed_kpos(p)
-    assert f.name == 'kpos_hst_v3j2cand_1.1.json' and GP._sha(f) == KPOS_SHA
+    assert f.name == 'kpos_hst_v3j2cand_1.1_cons.json' and GP._sha(f) == KPOS_SHA
     t = json.loads(f.read_text())
     assert (t['model_id'], t['package_version'], t['package_manifest_sha256'], t['package_module_sha256'], t['version']) == \
         ('v3j2cand', '1.1.0', MANIFEST_SHA, p.module_sha256, KPOS_VERSION)
+    assert t['k_pos']['31'] == [1.357, 1.1185, 1.1904, 1.0845] and t['k_pos']['95'] == [1.3118, 1.0403, 1.1514, 1.2257]   # 5p bright = p84
+    assert [t['k_pos_16_84']['31'][g][1] for g in (0, 1)] == t['k_pos']['31'][:2]
+    old_tab = Path.home() / 'data_bootes/bp3m/gaia_j2cand_1120/kpos_refit_1.1/kpos_hst_v3j2cand_1.1.json'
+    if old_tab.exists():
+        assert GP._sha(old_tab) == KPOS_OLD_SHA
+        out['superseded fitted table (hst_1123_v3j2cand_1.1_geom)'] = _raises(lambda: GP.kpos_choice(p, str(old_tab)), contains='SUPERSEDED')
     c = GP.kpos_choice(p, str(f))
     assert c['installed'] and c['key'] == INSTALLED_KEY and c['sha256'] == KPOS_SHA and c['version'] == KPOS_VERSION
     assert c['terms'] == {KPOS_VERSION: 'v3j2cand'} and 'warning' not in c
@@ -273,7 +280,7 @@ def test_installed_kpos_table():
             out[f'table with another {k}'] = _raises(lambda: GP.kpos_choice(p, str(d / f'{k}.json')), contains=why)
         (d / 'kpm.json').write_text(json.dumps(dict(t, pm_block={'law': 'log1p', 'version': 'hst_1111_real4c_kpm'})))
         out['installed table + real4c k_pm block'] = _raises(lambda: GP.kpos_choice(p, str(d / 'kpm.json')), contains='hst_1111_real4c_kpm')
-        (d / 'other_ok.json').write_text(json.dumps(dict(t, version='hst_test_other')))
+        (d / 'other_ok.json').write_text(json.dumps(dict(t, version='hst_test_other', k_pos=dict(t['k_pos'], **{'95': [1.3, 1.0, 1.1, 1.2]}))))
         c2 = GP.kpos_choice(p, str(d / 'other_ok.json'))                   # another table fitted with this package: allowed, flagged
         assert not c2['installed'] and 'not the installed' in c2['warning']
     finally:
@@ -426,7 +433,7 @@ def test_builder_uses_the_package_only():
         K = pd.read_csv(wk['v3j2cand'][0], dtype={'source_id': 'int64'}); mk = json.loads(Path(str(wk['v3j2cand'][0]) + '.json').read_text())
         assert wk['v3j2cand'][0].name.endswith(f'_gaiacorr_v3j2cand_1.1.0_kpos{KPOS_SHA[:8]}.csv') and mk['model'] == f'v3j2cand_1.1.0_kpos{KPOS_SHA[:8]}'
         pt = mk['kernel_terms']['position_table'] if 'position_table' in mk.get('kernel_terms', {}) else mk['position_table']
-        assert (pt['file'], pt['sha256'], pt['version']) == ('kpos_hst_v3j2cand_1.1.json', KPOS_SHA, KPOS_VERSION)
+        assert (pt['file'], pt['sha256'], pt['version']) == ('kpos_hst_v3j2cand_1.1_cons.json', KPOS_SHA, KPOS_VERSION)
         assert mk['gaia_package']['kpos']['key'] == INSTALLED_KEY and mk['gaia_package']['kpos']['version'] == KPOS_VERSION
         Ak = json.loads(Path(str(wk['v3j2cand'][1]) + '.json').read_text())
         assert Ak['gaia_package']['kpos']['key'] == INSTALLED_KEY

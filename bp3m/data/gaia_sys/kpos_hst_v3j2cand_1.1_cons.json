@@ -1,5 +1,5 @@
 {
- "version": "hst_1123_v3j2cand_1.1_geom",
+ "version": "hst_1123_v3j2cand_1.1_geom_cons",
  "kernel": "j2cand",
  "g_edges": [
   18.0,
@@ -8,8 +8,8 @@
  ],
  "k_pos": {
   "31": [
-   1.0237,
-   1.0051,
+   1.357,
+   1.1185,
    1.1904,
    1.0845
   ],
@@ -417,7 +417,17 @@
   "supersedes": "hst_1108_real4c_n10 (isotropic floors, kpos_hst_real4c_1108_n10vis300.json)",
   "measured_original_text": "science_census/gaia_model_dev/kpos_real4c_1107/stage3d_real4c_floorgeom.py (2026-11-09; KPOS_AXIS=s) -> kpos_v3j2cand_floorgeom_iso_axiss_kmin1_nodes3_floorn10_d0_vis300_final.csv, 5 x kpos_v3j2cand_floorgeom_scan_axiss_kmin1_nodes3_floorn10_d0_vis300_final_s20?_6p_boot.npz; 2p: kpos_2p_1107/fit_2p_n10_geom.py radec -> fit_2p_n10_geom.json",
   "refit": "gaia_j2cand_1120/kpos_refit_1.1 (make_stage3j.py ports of kpos_corr_1110 stage3d / floorgeom): PM block = the v3j2cand package on C5c, in-domain stars only, labels shifted cgb21 -> cgb21j2; 2p block re-used from kpos_2p_1107 (2p rows carry no PM: not conditional on the PM law)",
-  "supersedes_for_packages": "hst_1109_real4c_geom"
+  "supersedes_for_packages": "hst_1109_real4c_geom",
+  "conservative_5p_bright": "user 11-23: conservative k_pos for 5p (sol 31) G < 18 and 18-19 = the bootstrap p84 (k_pos_16_84 upper) 1.357 and 1.1185 (fitted 1.0237 and 1.0051, kept here as fitted_k_pos_5p_bright), because their field bootstraps are bimodal at the k = 1 bound (KPOS_KMIN = 1; 5p G<18: 5/10 replicates k <= 1.025, 18-19: 6/10 k <= 1.006).  Every other entry (incl. 6p) as fitted.  Derived from kpos_hst_v3j2cand_1.1.json (hst_1123_v3j2cand_1.1_geom, sha256 41d0e6b59945962608b8981b596abf0614be04d8ad26fa98b1213c368d3815f2).",
+  "fitted_k_pos_5p_bright": [
+   1.0237,
+   1.0051
+  ],
+  "derived_from": {
+   "file": "kpos_hst_v3j2cand_1.1.json",
+   "version": "hst_1123_v3j2cand_1.1_geom",
+   "sha256": "41d0e6b59945962608b8981b596abf0614be04d8ad26fa98b1213c368d3815f2"
+  }
  },
  "model_id": "v3j2cand",
  "package_version": "1.1.0",

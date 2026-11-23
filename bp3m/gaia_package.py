@@ -14,7 +14,7 @@ bp3m/gaia_sys/<model_id>.py and checked by sha256 against the manifest:
     (hst_1111_real4c_kpm and every real4c-calibrated table are refused);
   - the Gaia position table (k_pos, position floors, RUWE nodes; env BP3M_GAIA_KPOS) must carry the package's model_id and
     manifest sha256 (user 11-20: refit on HST with the J2_CAND PM block FIRST; the real4c tables are never an interim).  Default:
-    the table installed for the pinned release (KPOS_INSTALLED, sha256-pinned; 11-23 hst_1123_v3j2cand_1.1_geom).  'none'
+    the table installed for the pinned release (KPOS_INSTALLED, sha256-pinned; 11-23 hst_1123_v3j2cand_1.1_geom_cons).  'none'
     (unit position factor, no floor) exists for tests only and is refused unless BP3M_GAIA_KPOS_NONE_TEST=1.
 Downloads (driven by the manifest gaia_inputs): required_columns(), n10 via the package template n10_count (bp3m.gaia_n10 machinery),
 is_qso via the template quasar_ids (gaiadr3.agn_cross_id; ensure_quasar_ids).  Never fills an input."""
@@ -36,10 +36,13 @@ DATA = Path(__file__).resolve().parent / 'data' / 'gaia_sys'
 # model_id -> the HST position table (k_pos, position floors, RUWE nodes, 2p block) INSTALLED for the pinned release: refit on HST with
 # that release's PM block, copied unchanged into bp3m/data/gaia_sys and pinned here by sha256 (a modified copy is refused).  It is the
 # table every run of the model uses unless --gaia_kpos names another table fitted with the same package (or 'none', TESTS ONLY).
-# 11-23 (user-approved): v3j2cand 1.1.0 -> hst_1123_v3j2cand_1.1_geom (gaia_j2cand_1120/kpos_refit_1.1, ssh job 446d, rc 0, 11-23 09:48).
-KPOS_INSTALLED = {'v3j2cand': dict(file='kpos_hst_v3j2cand_1.1.json', version='hst_1123_v3j2cand_1.1_geom',
-                                   sha256='41d0e6b59945962608b8981b596abf0614be04d8ad26fa98b1213c368d3815f2',
+# 11-23 (user decision): v3j2cand 1.1.0 -> hst_1123_v3j2cand_1.1_geom_cons = the refit hst_1123_v3j2cand_1.1_geom (ssh job 446d) with the
+# CONSERVATIVE bootstrap p84 k_pos for 5p G < 18 (1.357) and 18-19 (1.1185) (bimodal bootstraps at the k = 1 bound); everything else as fitted.
+KPOS_INSTALLED = {'v3j2cand': dict(file='kpos_hst_v3j2cand_1.1_cons.json', version='hst_1123_v3j2cand_1.1_geom_cons',
+                                   sha256='f5edb8fa594b640f432248b145b12eb5674bd4b38498329e98d3a98231a9dd57',
                                    package_manifest_sha256='693f059a325f93a29149ee86fea17e44a6849d6144d2d385e26ca9c678679b13')}
+# superseded installed tables (version -> sha256): refused everywhere (kept in git history only; 11-23 the fitted 5p bright k_pos was replaced)
+KPOS_SUPERSEDED = {'hst_1123_v3j2cand_1.1_geom': '41d0e6b59945962608b8981b596abf0614be04d8ad26fa98b1213c368d3815f2'}
 KPOS_INSTALLED_NAME = 'installed'    # --gaia_kpos installed (= unset): the KPOS_INSTALLED table of the loaded package
 # BP3M column name for each package input that BP3M stores under another name (the field / sample tables call G 'gmag')
 BP3M_NAMES = {'phot_g_mean_mag': 'gmag'}
@@ -264,6 +267,9 @@ def kpos_choice(pkg: Package, value: str | None) -> dict:
     if t.get('package_module_sha256') not in (None, pkg.module_sha256):
         raise PackageError(f'{p.name}: fitted with package module {t.get("package_module_sha256")}, not the loaded {pkg.module_sha256}')
     sha = _sha(p); ver = str(t.get('version'))
+    if ver in KPOS_SUPERSEDED or sha in KPOS_SUPERSEDED.values():
+        raise PackageError(f'{p.name}: position table {ver} ({sha[:12]}) is SUPERSEDED (11-23: conservative 5p bright k_pos); use the installed '
+                           f'{(KPOS_INSTALLED.get(pkg.model_id) or {}).get("file")}')
     rec = KPOS_INSTALLED.get(pkg.model_id) or {}
     inst = sha == rec.get('sha256')
     if inst and ver != rec.get('version'):

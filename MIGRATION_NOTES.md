@@ -207,6 +207,16 @@ The fit parametrises k_pos = 1 + exp(x) with x ≥ −6, so k ≥ 1.0025 (the bo
 - Impact (HVS3 5p): the floor carries 93 % (G < 18) and 66 % (18–19) of the position variance; k at the bootstrap p84 instead of the best fit would raise σ_pos by ×1.027 and ×1.040.
 - 10 replicates only: the quoted 16–84 % are coarse.
 
+## Conservative 5p bright k_pos: hst_1123_v3j2cand_1.1_geom_cons (user decisions 11-23)
+- **(b)** For 5p G < 18 and 18–19, k_pos = the bootstrap p84 (1.357 and 1.1185; fitted values were 1.0237 and 1.0051), because those bootstraps are bimodal at the k = 1 bound. Every other entry, including 6p, stays as fitted.
+  - Table `kpos_refit_1.1/kpos_hst_v3j2cand_1.1_cons.json` (the original is kept), sha256 `f5edb8fa594b640f432248b145b12eb5674bd4b38498329e98d3a98231a9dd57`. Its provenance records the note, the fitted values and the parent sha.
+  - Installed as `bp3m/data/gaia_sys/kpos_hst_v3j2cand_1.1_cons.json`; `KPOS_INSTALLED` re-pinned to it.
+  - The fitted `hst_1123_v3j2cand_1.1_geom` (41d0e6b5…) is removed from the tree (kept in git history, 993499c). It is listed in `KPOS_SUPERSEDED` and REFUSED everywhere, not only as the default.
+- **(a)** POST_PERSTAR is accepted for v3j2cand runs at the measured level (≤ 1.9e-11 normalised on B4).
+- **Evidence:**
+  - CI ALL PASS (12 tests, incl. the superseded table refused; `logs/tests_cons.log`); C4 refusals unchanged; shim 24/1 (pre-existing)/2.
+  - HVS3 (`tools/c3_hvs3_kpos11cons.py`, `logs/c3_hvs3_kpos11cons.log`, figure `hvs3_1.1/fig_hvs3_kpos11cons_pos_err.png`): σ_pos ratio vs real4c, 5p G < 18 1.052 (16–84 1.030–1.094; fitted table 1.023); 5p 18–19 1.057 (1.051–1.065; was 1.012). All other bins unchanged. Position block = table law to 6e-16.
+
 ## Field modes and pop-fit prior (11-23, commit f7bf508; handoff §15 §6 items 6–7, §15.1)
 - **Kernel:** from the package (`V.kernel_params`), identical to the real4c kernel (B_mid, B_large, B_short, θ, β, a6, G_ref: max |diff| 0).
 - **QSO conditioning noise:** `gaia_modes.package_qso_noise` = `V.evaluate` with is_qso True under the package quality_terms (real ipd_frac_multi_peak, shared; RUWE and n10 star-only), on the raw published block as in the real4c recipe.

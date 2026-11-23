@@ -480,7 +480,7 @@ def _parse_args():
                     help='11-20: Gaia position table for a model package (k_pos, position floors, RUWE nodes) fitted on HST WITH THAT '
                          'package (model_id + manifest sha256 inside; checked by the package assert_compatible).  Default (unset or '
                          '"installed", 11-23): the table installed for the pinned package release (bp3m/data/gaia_sys/'
-                         'kpos_hst_v3j2cand_1.1.json, hst_1123_v3j2cand_1.1_geom, sha256-pinned).  Real4c tables are refused.  '
+                         'kpos_hst_v3j2cand_1.1_cons.json, hst_1123_v3j2cand_1.1_geom_cons, sha256-pinned; the fitted _geom table is superseded).  Real4c tables are refused.  '
                          '"none" (unit factor, no floor) is TEST ONLY: refused unless BP3M_GAIA_KPOS_NONE_TEST=1.')
     bp.add_argument('--gaia_field_modes', action='store_true',
                     help='With --gaia_corrected v3real3* / v3real2p*: build (or reuse) the kernel-v3 Gaia field-mode file for the field '
