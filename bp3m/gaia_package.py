@@ -13,7 +13,8 @@ bp3m/gaia_sys/<model_id>.py and checked by sha256 against the manifest:
   - check_consumer_terms() passes every BP3M-side term with the model_id it was calibrated on to V.assert_compatible
     (hst_1111_real4c_kpm and every real4c-calibrated table are refused);
   - the Gaia position table (k_pos, position floors, RUWE nodes; env BP3M_GAIA_KPOS) must carry the package's model_id and
-    manifest sha256 (user 11-20: refit on HST with the J2_CAND PM block FIRST; the real4c tables are never an interim).  'none'
+    manifest sha256 (user 11-20: refit on HST with the J2_CAND PM block FIRST; the real4c tables are never an interim).  Default:
+    the table installed for the pinned release (KPOS_INSTALLED, sha256-pinned; 11-23 hst_1123_v3j2cand_1.1_geom).  'none'
     (unit position factor, no floor) exists for tests only and is refused unless BP3M_GAIA_KPOS_NONE_TEST=1.
 Downloads (driven by the manifest gaia_inputs): required_columns(), n10 via the package template n10_count (bp3m.gaia_n10 machinery),
 is_qso via the template quasar_ids (gaiadr3.agn_cross_id; ensure_quasar_ids).  Never fills an input."""
@@ -31,6 +32,15 @@ ENV_KPOS_NONE_TEST = 'BP3M_GAIA_KPOS_NONE_TEST'
 PINNED = {'v3j2cand': dict(manifest_sha256='693f059a325f93a29149ee86fea17e44a6849d6144d2d385e26ca9c678679b13', version='1.1.0', schema='2')}
 QUASAR_FLAG = {'gaia_crf3': 'gaiadr3.agn_cross_id'}      # the quasar definitions this consumer implements (manifest quasar_flag.source -> table)
 GAIA_SYS = Path(__file__).resolve().parent / 'gaia_sys'
+DATA = Path(__file__).resolve().parent / 'data' / 'gaia_sys'
+# model_id -> the HST position table (k_pos, position floors, RUWE nodes, 2p block) INSTALLED for the pinned release: refit on HST with
+# that release's PM block, copied unchanged into bp3m/data/gaia_sys and pinned here by sha256 (a modified copy is refused).  It is the
+# table every run of the model uses unless --gaia_kpos names another table fitted with the same package (or 'none', TESTS ONLY).
+# 11-23 (user-approved): v3j2cand 1.1.0 -> hst_1123_v3j2cand_1.1_geom (gaia_j2cand_1120/kpos_refit_1.1, ssh job 446d, rc 0, 11-23 09:48).
+KPOS_INSTALLED = {'v3j2cand': dict(file='kpos_hst_v3j2cand_1.1.json', version='hst_1123_v3j2cand_1.1_geom',
+                                   sha256='41d0e6b59945962608b8981b596abf0614be04d8ad26fa98b1213c368d3815f2',
+                                   package_manifest_sha256='693f059a325f93a29149ee86fea17e44a6849d6144d2d385e26ca9c678679b13')}
+KPOS_INSTALLED_NAME = 'installed'    # --gaia_kpos installed (= unset): the KPOS_INSTALLED table of the loaded package
 # BP3M column name for each package input that BP3M stores under another name (the field / sample tables call G 'gmag')
 BP3M_NAMES = {'phot_g_mean_mag': 'gmag'}
 CRF3_DIR = 'crf3'                    # Gaia/corrected_bp3m/crf3/<stem>_<model_id>_crf3.parquet (outside every Gaia-CSV pattern)
@@ -215,34 +225,59 @@ def _table_terms(t: dict) -> dict:
     return terms
 
 
+def installed_kpos(pkg: Package) -> Path:
+    """The installed position table of the loaded package release (KPOS_INSTALLED): file present, sha256 pinned, fitted with this
+    release (manifest sha256).  Hard error otherwise (no fallback)."""
+    rec = KPOS_INSTALLED.get(pkg.model_id)
+    if rec is None or rec['package_manifest_sha256'] != pkg.manifest_sha256:
+        raise PackageError(f'no position table installed for {pkg.model_id} manifest {pkg.manifest_sha256[:12]} (KPOS_INSTALLED); '
+                           f'refit k_pos on HST with this package first')
+    p = DATA / rec['file']
+    if not p.is_file():
+        raise PackageError(f'installed position table {p} missing')
+    if _sha(p) != rec['sha256']:
+        raise PackageError(f'installed position table {p.name} sha256 {_sha(p)} is not the pinned {rec["sha256"]} (never edit it)')
+    return p
+
+
 def kpos_choice(pkg: Package, value: str | None) -> dict:
-    """The position-table choice of a package run.  value: a k_pos table JSON fitted with this package (model_id + manifest
-    sha256 inside, checked through V.assert_compatible), or 'none' (TEST ONLY).  Returns a dict for provenance / cache keys:
-    {'choice', 'key', 'file', 'sha256', 'terms'}.  No default."""
-    if not value:
-        raise PackageError(f'Gaia position table required with a model package: --gaia_kpos <table fitted with {pkg.model_id}> | none '
-                           f'(none = tests only)')
+    """The position-table choice of a package run.  value: unset / 'installed' = the table installed for this package release
+    (KPOS_INSTALLED, sha256-pinned); a k_pos table JSON fitted with this package (model_id + manifest sha256 inside, checked through
+    V.assert_compatible); or 'none' (TEST ONLY).  Every table goes through the same checks.  Returns a dict for provenance / cache
+    keys: {'choice', 'key', 'file', 'sha256', 'version', 'installed', 'terms'}."""
     if value == 'none':
         if os.environ.get(ENV_KPOS_NONE_TEST) != '1':
             raise PackageError(f'--gaia_kpos none is for TESTS ONLY (unit position factor, no position floor): refused for '
                                f'production; set {ENV_KPOS_NONE_TEST}=1 in a test')
-        return dict(choice='none', key='none-TEST-ONLY', file=None, sha256=None, terms={},
-                    warning='TEST ONLY: Gaia positions not inflated, no position floor (k_pos not yet refitted on v3j2cand)')
-    p = Path(value).resolve()
+        return dict(choice='none', key='none-TEST-ONLY', file=None, sha256=None, version=None, installed=False, terms={},
+                    warning='TEST ONLY: Gaia positions not inflated, no position floor')
+    p = installed_kpos(pkg) if value in (None, '', KPOS_INSTALLED_NAME) else Path(value).resolve()
     if not p.is_file():
         raise PackageError(f'--gaia_kpos {p}: no such file')
     t = json.loads(p.read_text())
     terms = pkg.check_consumer_terms(_table_terms(t))          # real4c-calibrated tables (and their pm_block) are refused here
+    if t.get('model_id') != pkg.model_id:
+        raise PackageError(f'{p.name}: model_id {t.get("model_id")!r}, not the package {pkg.model_id}')
     if t.get('package_manifest_sha256') != pkg.manifest_sha256:
         raise PackageError(f'{p.name}: fitted with package manifest {t.get("package_manifest_sha256")}, not the loaded '
                            f'{pkg.manifest_sha256}')
-    sha = _sha(p)
-    return dict(choice='table', key=f'{p.name}:{sha}', file=str(p), sha256=sha, terms=terms)
+    if t.get('package_module_sha256') not in (None, pkg.module_sha256):
+        raise PackageError(f'{p.name}: fitted with package module {t.get("package_module_sha256")}, not the loaded {pkg.module_sha256}')
+    sha = _sha(p); ver = str(t.get('version'))
+    rec = KPOS_INSTALLED.get(pkg.model_id) or {}
+    inst = sha == rec.get('sha256')
+    if inst and ver != rec.get('version'):
+        raise PackageError(f'{p.name}: version {ver} is not the installed {rec.get("version")}')
+    out = dict(choice='table', key=f'{ver}:{p.name}:{sha}', file=str(p), sha256=sha, version=ver, installed=inst, terms=terms)
+    if not inst:
+        out['warning'] = f'not the installed position table ({rec.get("file")} {str(rec.get("sha256"))[:12]})'
+    return out
 
 
 def set_kpos(pkg: Package, value: str | None) -> dict:
+    """Record the choice for every stage / worker (environment: the resolved table path, or 'none')."""
     c = kpos_choice(pkg, value)
-    os.environ[ENV_KPOS] = value
+    os.environ[ENV_KPOS] = 'none' if c['choice'] == 'none' else c['file']
     return c
 
 

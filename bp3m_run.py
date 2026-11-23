@@ -476,10 +476,12 @@ def _parse_args():
                     help='11-20 (handoff 15): the Gaia systematics MODEL PACKAGE directory (e.g. pop_fit_review/freeze_v3j2cand) for '
                          '--gaia_corrected v3j2cand; also env BP3M_GAIA_PACKAGE.  Required (no default model, no fallback): strict load '
                          '(sha256 of every file, unknown terms / keys / frame ids refused) + the package self-test; recorded in run_config.')
-    bp.add_argument('--gaia_kpos', type=str, default=None, metavar='TABLE|none',
+    bp.add_argument('--gaia_kpos', type=str, default=None, metavar='installed|TABLE|none',
                     help='11-20: Gaia position table for a model package (k_pos, position floors, RUWE nodes) fitted on HST WITH THAT '
-                         'package (model_id + manifest sha256 inside; checked by the package assert_compatible).  Required with a package; '
-                         'real4c tables are refused.  "none" (unit factor, no floor) is TEST ONLY: refused unless BP3M_GAIA_KPOS_NONE_TEST=1.')
+                         'package (model_id + manifest sha256 inside; checked by the package assert_compatible).  Default (unset or '
+                         '"installed", 11-23): the table installed for the pinned package release (bp3m/data/gaia_sys/'
+                         'kpos_hst_v3j2cand_1.1.json, hst_1123_v3j2cand_1.1_geom, sha256-pinned).  Real4c tables are refused.  '
+                         '"none" (unit factor, no floor) is TEST ONLY: refused unless BP3M_GAIA_KPOS_NONE_TEST=1.')
     bp.add_argument('--gaia_field_modes', action='store_true',
                     help='With --gaia_corrected v3real3* / v3real2p*: build (or reuse) the kernel-v3 Gaia field-mode file for the field '
                          '(bp3m/gaia_modes.py; QSO-conditioned, BP3M anchors excluded) and fit its K shared coefficients '

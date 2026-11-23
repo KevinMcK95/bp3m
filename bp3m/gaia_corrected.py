@@ -307,8 +307,15 @@ def _code_hashes(package: bool = False) -> dict:
                                           Path(GP.__file__), *sorted((Path(__file__).parent / 'gaia_sys').glob('v3j2cand*.py'))]}
     return {p.name: _sha(p) for p in [Path(__file__), Path(P.__file__), Path(GV3.__file__), Path(P.__file__).parent / 'qso_sys.py',
                                       Path(__file__).parent / 'gaia_n10.py', Path(BF.__file__)]
-            + sorted(DATA.glob('gaia_dr3_kernel_v3_*.json')) + sorted(DATA.glob('kpos_hst*.json'))
+            + sorted(DATA.glob('gaia_dr3_kernel_v3_*.json')) + sorted(q for q in DATA.glob('kpos_hst*.json') if q.name not in _pkg_kpos_files())
             + [Path(__file__).parent / 'gaia_scan.py']}
+
+
+# 11-23: package position tables (gaia_package.KPOS_INSTALLED) are not inputs of the real4c-era kernels: kept out of their code hashes so
+# installing one does not invalidate every cached v3real* table (package tables carry their own sha256 in the package key)
+def _pkg_kpos_files() -> set:
+    from .gaia_package import KPOS_INSTALLED
+    return {r['file'] for r in KPOS_INSTALLED.values()}
 
 
 def ensure_n10_counts(field_csv, sample_csv, verbose=True, pkg=None):

@@ -22,6 +22,9 @@ PKG = Path(os.environ.get('BP3M_GAIA_PACKAGE_TEST', str(Path.home() / 'data_boot
 PKG_100 = Path.home() / 'data_bootes/bp3m/pop_fit_review/freeze_v3j2cand'          # 1.0.0: superseded, must be REFUSED
 WORK = Path(os.environ.get('BP3M_TEST_WORKDIR', str(Path.home() / 'data_bootes/bp3m/gaia_j2cand_1120/negtests')))
 MANIFEST_SHA = '693f059a325f93a29149ee86fea17e44a6849d6144d2d385e26ca9c678679b13'
+KPOS_SHA = '41d0e6b59945962608b8981b596abf0614be04d8ad26fa98b1213c368d3815f2'      # 11-23 installed table (hst_1123_v3j2cand_1.1_geom)
+KPOS_VERSION = 'hst_1123_v3j2cand_1.1_geom'
+INSTALLED_KEY = f'{KPOS_VERSION}:kpos_hst_v3j2cand_1.1.json:{KPOS_SHA}'
 UNIQ = [(0, 0, 'pmra_pmra'), (1, 1, 'pmdec_pmdec'), (2, 2, 'plx_plx'), (0, 1, 'pmra_pmdec'), (0, 2, 'pmra_plx'), (1, 2, 'pmdec_plx')]
 
 from bp3m import gaia_package as GP          # noqa: E402
@@ -218,7 +221,7 @@ def test_kpm_and_real4c_tables_refused():
     old = os.environ.pop(GP.ENV_KPOS_NONE_TEST, None)
     try:
         out['kpos none (production)'] = _raises(lambda: GP.kpos_choice(p, 'none'), contains='TESTS ONLY')
-        out['kpos unset'] = _raises(lambda: GP.kpos_choice(p, None), contains='required')
+        assert GP.kpos_choice(p, None)['key'] == GP.kpos_choice(p, 'installed')['key'] == INSTALLED_KEY   # unset = the installed table
         os.environ[GP.ENV_KPOS_NONE_TEST] = '1'
         assert GP.kpos_choice(p, 'none')['key'] == 'none-TEST-ONLY'
     finally:
@@ -239,6 +242,45 @@ def test_kpm_and_real4c_tables_refused():
         out['v3j2cand table, other manifest'] = _raises(lambda: GP.kpos_choice(p, str(d / 'other.json')), contains='fitted with package manifest')
     finally:
         shutil.rmtree(d, ignore_errors=True)
+    return out
+
+
+def test_installed_kpos_table():
+    """11-23: the installed HST position table of v3j2cand 1.1.0: sha256-pinned, model_id / manifest / module inside, passes
+    assert_compatible, is the default; a modified copy at the installed location and tables tied to another package are refused."""
+    p = _pkg(); out = {}
+    f = GP.installed_kpos(p)
+    assert f.name == 'kpos_hst_v3j2cand_1.1.json' and GP._sha(f) == KPOS_SHA
+    t = json.loads(f.read_text())
+    assert (t['model_id'], t['package_version'], t['package_manifest_sha256'], t['package_module_sha256'], t['version']) == \
+        ('v3j2cand', '1.1.0', MANIFEST_SHA, p.module_sha256, KPOS_VERSION)
+    c = GP.kpos_choice(p, str(f))
+    assert c['installed'] and c['key'] == INSTALLED_KEY and c['sha256'] == KPOS_SHA and c['version'] == KPOS_VERSION
+    assert c['terms'] == {KPOS_VERSION: 'v3j2cand'} and 'warning' not in c
+    assert p.key(c).endswith(f'|kpos={INSTALLED_KEY}') and p.provenance(kpos=c)['kpos']['version'] == KPOS_VERSION
+    WORK.mkdir(parents=True, exist_ok=True)
+    d = Path(tempfile.mkdtemp(prefix='kposinst_', dir=WORK)); old = GP.DATA
+    try:
+        tt = dict(t, k_pos=dict(t['k_pos'], **{'31': [1.0] * 4}))          # a modified copy at the installed location
+        (d / f.name).write_text(json.dumps(tt)); GP.DATA = d
+        out['modified installed copy'] = _raises(lambda: GP.kpos_choice(p, None), contains='not the pinned')
+        (d / f.name).unlink()
+        out['installed copy missing'] = _raises(lambda: GP.kpos_choice(p, 'installed'), contains='missing')
+        GP.DATA = old
+        for k, v, why in (('model_id', 'v3real4c', 'v3real4c'), ('package_manifest_sha256', '68fb395c' + '0' * 56, 'fitted with package manifest'),
+                          ('package_module_sha256', '0' * 64, 'fitted with package module')):
+            (d / f'{k}.json').write_text(json.dumps(dict(t, **{k: v})))
+            out[f'table with another {k}'] = _raises(lambda: GP.kpos_choice(p, str(d / f'{k}.json')), contains=why)
+        (d / 'kpm.json').write_text(json.dumps(dict(t, pm_block={'law': 'log1p', 'version': 'hst_1111_real4c_kpm'})))
+        out['installed table + real4c k_pm block'] = _raises(lambda: GP.kpos_choice(p, str(d / 'kpm.json')), contains='hst_1111_real4c_kpm')
+        (d / 'other_ok.json').write_text(json.dumps(dict(t, version='hst_test_other')))
+        c2 = GP.kpos_choice(p, str(d / 'other_ok.json'))                   # another table fitted with this package: allowed, flagged
+        assert not c2['installed'] and 'not the installed' in c2['warning']
+    finally:
+        GP.DATA = old
+        shutil.rmtree(d, ignore_errors=True)
+    # the real4c-era code hashes do not see the package table (installing it does not invalidate cached v3real* tables)
+    assert f.name not in GC._code_hashes(package=False)
     return out
 
 
@@ -349,7 +391,32 @@ def test_builder_uses_the_package_only():
         # (4) the quasar rows used their REAL multi-peak (quality_terms multi_peak shared)
         qe = cap['q']
         assert np.array_equal(cap['df'].ipd_frac_multi_peak.to_numpy(float)[qe], s.set_index('source_id').ipd_frac_multi_peak.loc[cap['df'].source_id[qe]].to_numpy(float))
-        return dict(rows=int(has.sum()), evaluated=int(ev.sum()), n_bright_offsets=int((np.abs(o['dpmra'][hs]) > 0).sum()), catalog_qso_as_stars=int(qx.sum()))
+        # (5) 11-23: the INSTALLED position table (default): table tag, sidecar position table (file, sha256, version), package kpos key;
+        # PM block / values identical to the kposnone build, positions scaled by the table (k_pos >= 1 + floors: never smaller)
+        os.environ.pop(GP.ENV_KPOS_NONE_TEST, None); GP.set_kpos(GP.load(), None)
+        F2 = F[(F.astrometric_params_solved.isin([31, 95]) & F.pmra.notna()) | (F.astrometric_params_solved == 3)]
+        scan = pd.DataFrame({'scan_direction_strength_k2': r.uniform(0.05, 0.6, len(F2)), 'scan_direction_mean_k2': r.uniform(-90, 90, len(F2))},
+                            index=pd.Index(F2.source_id.to_numpy(np.int64), name='source_id')); sf = tmp / 'T_scan.parquet'; scan.reset_index().to_parquet(sf)
+        n2 = pd.concat([n, pd.Series(r.integers(0, 40, int((F2.astrometric_params_solved == 3).sum())),
+                                     index=F2.source_id[F2.astrometric_params_solved == 3].to_numpy(np.int64))])
+        wk = GC.build(fp, ap, sp, models=['v3j2cand'], verbose=False, n10_all=n2, n10_file=nf, crf3=crf, crf3_file=cf, scan=scan, scan_file=sf,
+                      out_dir=tmp / 'kpos')
+        K = pd.read_csv(wk['v3j2cand'][0], dtype={'source_id': 'int64'}); mk = json.loads(Path(str(wk['v3j2cand'][0]) + '.json').read_text())
+        assert wk['v3j2cand'][0].name.endswith(f'_gaiacorr_v3j2cand_1.1.0_kpos{KPOS_SHA[:8]}.csv') and mk['model'] == f'v3j2cand_1.1.0_kpos{KPOS_SHA[:8]}'
+        pt = mk['kernel_terms']['position_table'] if 'position_table' in mk.get('kernel_terms', {}) else mk['position_table']
+        assert (pt['file'], pt['sha256'], pt['version']) == ('kpos_hst_v3j2cand_1.1.json', KPOS_SHA, KPOS_VERSION)
+        assert mk['gaia_package']['kpos']['key'] == INSTALLED_KEY and mk['gaia_package']['kpos']['version'] == KPOS_VERSION
+        Ak = json.loads(Path(str(wk['v3j2cand'][1]) + '.json').read_text())
+        assert Ak['gaia_package']['kpos']['key'] == INSTALLED_KEY
+        Kp, Cp = P.cov(K[ev], P.P5), P.cov(C[ev], P.P5)
+        assert np.max(np.abs(Kp[:, 2:, 2:] - Cp[:, 2:, 2:]) / np.abs(Cp[:, 2:, 2:]).max(axis=(1, 2))[:, None, None]) < 1e-12
+        for c_ in ('pmra', 'pmdec', 'parallax'):
+            assert np.array_equal(K[c_].to_numpy(float), C[c_].to_numpy(float), equal_nan=True)
+        st5 = ev & (C.value_source != 'qso').to_numpy()
+        rat = np.sqrt(Kp[st5[ev], 0, 0] / Cp[st5[ev], 0, 0])
+        assert (rat >= 1 - 1e-12).all() and (rat > 1.01).mean() > 0.5
+        return dict(rows=int(has.sum()), evaluated=int(ev.sum()), n_bright_offsets=int((np.abs(o['dpmra'][hs]) > 0).sum()), catalog_qso_as_stars=int(qx.sum()),
+                    installed_table_ra_err_ratio_median=float(np.median(rat)))
     finally:
         for k, v in env.items():
             if v is None:
