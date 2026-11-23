@@ -422,6 +422,13 @@ def _modes_code(pkg=None) -> dict:
     return {p.name: _sha(p) for p in files}
 
 
+COMPUTE_CODE_EXCLUDE = ('gaia_modes.py', 'gaia_package.py')   # wrapper modules: recorded, not part of the reuse key (see ensure_modes)
+
+
+def _compute_code(code: dict) -> dict:
+    return {k: v for k, v in code.items() if k not in COMPUTE_CODE_EXCLUDE}
+
+
 def ensure_modes(field_csvs, model_copies, centre, half_diag_deg, model, lib_dir=None, gaia_tap_server=None, image_files=None,
                  pad_arcsec=20.0) -> Path:
     """The field-mode npz for this field and model (built or reused: inputs sha256, code, MODES_VERSION must match), next to
@@ -468,13 +475,32 @@ def ensure_modes(field_csvs, model_copies, centre, half_diag_deg, model, lib_dir
     # pointing tests) used to rebuild and overwrite one file, and a later pop fit on the full set then failed in gaia_modes.align
     # ('N Gaia sources with a PM are not in the mode file'); the masked-export file derives its name from this one and inherits the key.
     out = model_copies[0].parent / f'{stem}_gaia_field_modes_{model}_fp{fp_key[:8]}.npz'
-    side = Path(str(out) + '.json')
-    if out.exists() and side.exists():
-        m = json.loads(side.read_text())
-        if (m.get('modes_version') == MODES_VERSION and m.get('footprint_key') == fp_key and m.get('footprint_pad_arcsec') == (pad_arcsec if polys else None) and m.get('sha256_field_csvs') == [_sha(f) for f in field_csvs]
-                and m.get('sha256_qso_sample') == _sha(qp) and m.get('anchors') == [a.name for a in anc]
-                and m.get('code') == _modes_code(pkg) and m.get('gaia_package_key') == (None if pkg is None else pkg.key())):
-            return out
+    # 11-23 (user rule: never overwrite a product): reuse = same inputs (field CSVs, QSO sample, anchors, footprints), MODES_VERSION, model /
+    # package key and the COMPUTATION code (vendored gaia_v3 / qso_prep; package module via the key).  The wrapper modules (this file,
+    # gaia_package.py) are recorded but not compared: an edit there that changes the output must bump MODES_VERSION.  When the canonical
+    # file exists and does not match, the rebuild goes to a NEW name <canonical stem>_r<key8>.npz (key = sha256 of the reuse key); an
+    # existing file is never rebuilt in place.
+    want = dict(modes_version=MODES_VERSION, footprint_key=fp_key, footprint_pad_arcsec=(pad_arcsec if polys else None),
+                sha256_field_csvs=[_sha(f) for f in field_csvs], sha256_qso_sample=_sha(qp), anchors=[a.name for a in anc],
+                code=_compute_code(_modes_code(pkg)), gaia_package_key=(None if pkg is None else pkg.key()))
+
+    def _matches(c):
+        sc = Path(str(c) + '.json')
+        if not (c.exists() and sc.exists()):
+            return False
+        m = json.loads(sc.read_text())
+        return all((_compute_code(m.get(k_) or {}) if k_ == 'code' else m.get(k_)) == v_ for k_, v_ in want.items())
+    import hashlib as _hl
+    key8 = _hl.sha256(json.dumps(want, sort_keys=True).encode()).hexdigest()[:8]
+    for c in [out, out.with_name(f'{out.stem}_r{key8}.npz')]:
+        if _matches(c):
+            return c
+    if out.exists() or Path(str(out) + '.json').exists():
+        out = out.with_name(f'{out.stem}_r{key8}.npz')
+        if out.exists() or Path(str(out) + '.json').exists():
+            raise SystemExit(f'field modes: {out.name} exists but does not match its own key; refusing to overwrite it')
+        print(f'  field modes: the existing {out.name[:-len(f"_r{key8}.npz")]}.npz does not match the inputs / code -> new file {out.name} '
+              f'(the existing file is kept)', flush=True)
     o = build_modes(field_csvs, anc, qp, mq, np.asarray(centre, float), half_diag_deg, out, model=model, footprints=polys, footprints_dropped=n_drop,
                     pad_arcsec=pad_arcsec if polys else None, **({} if pkg is None else dict(pkg=pkg, qso_inputs_dir=gdir / 'corrected_bp3m')))
     meta = json.loads(Path(str(o) + '.json').read_text()); meta['footprint_key'] = fp_key

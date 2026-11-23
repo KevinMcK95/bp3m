@@ -234,7 +234,12 @@ The fit parametrises k_pos = 1 + exp(x) with x ≥ −6, so k ≥ 1.0025 (the bo
   - With the real4c QSO noise the centre would move by 0.35 µas/yr, so the verification would fail.
 - **D. masked export:** accepted with the package params sha (centroid reproduced exactly); refused with another sha.
 - **CI:** `test_field_mode_conditioning_noise_from_package` (no network).
-- **Note:** the real4c modes cache check includes the code sha (unchanged behaviour). Because `gaia_modes.py` changed, the next real4c `--gaia_field_modes` run rebuilds its modes file under the same name. The pop-fit prior reuse check does not compare code (left as before).
+- **No overwrite (11-23 fix, coordinator / user hard rule):** `ensure_modes` reuses a modes file when inputs, footprints, MODES_VERSION, model / package key and the COMPUTATION code (vendored gaia_v3 / qso_prep; package module via the key) match. The wrapper modules `gaia_modes.py` / `gaia_package.py` are recorded but not compared (an output-changing edit there must bump MODES_VERSION).
+  - If the canonical file exists and does not match, the rebuild goes to a NEW name `<stem>_r<key8>.npz`; an existing file is never rebuilt in place (a non-matching `_r<key8>` file is a hard error).
+  - Evidence (`tools/modes_noclobber_hvs3.py`, `logs/modes_noclobber_hvs3.log`, HVS3 real4c copies in `port_1123/noclobber/`):
+    - S1: f02b4b9 builds the modes; this branch reuses it (same path; npz + sidecar sha and mtime unchanged).
+    - S2: an existing file recorded with another gaia_v3.py sha is kept untouched; the rebuild goes to `…_fpfull-tab_r715d9447.npz`, with arrays byte-identical to the existing file.
+  - The pop-fit prior / masked-export reuse checks do not compare code (as before), so they never rebuild on a code edit.
 
 ## Acceptance evidence for 1.1.0 (11-20)
 - **C1 / C2 / C4:** `tests/test_gaia_package_v3j2cand.py` ALL PASS (10 tests; log `gaia_j2cand_1120/logs/tests_1.1.log`).
@@ -279,7 +284,7 @@ The fit parametrises k_pos = 1 + exp(x) with x ≥ −6, so k ≥ 1.0025 (the bo
   - J2 (`--gaia_corrected v3j2cand`, kpos none TEST ONLY): runs end to end (rc 0, 13 min including the package downloads, 1.18 GiB peak). `run_config` records `gaia_package`.
 
 ## Production snapshot BUILT: `euclid/src_1123_ev13` (11-23; not launched)
-- `src_1119_ev12` copied (ev12 untouched) and patched with `gaia_j2cand_1120/gaia_j2cand_1.1_kpos_ports_vs_f02b4b9.patch` (`git diff f02b4b9 f7bf508 -- bp3m tests bp3m_run.py`, sha256 `e96e7ef1…`).
+- `src_1119_ev12` copied (ev12 untouched) and patched with `gaia_j2cand_1120/gaia_j2cand_1.1_kpos_ports_vs_f02b4b9.patch` (`git diff f02b4b9 <head> -- bp3m tests bp3m_run.py`; regenerated after the no-overwrite fix, see below).
   - Clean `patch -p1` (run_alignment offset −158; bp3m_run +43/+48/+83); the `.orig` backups were removed.
   - The installed table sha is verified in the snapshot.
 - `README_ev13.txt` covers: switches, package path + manifest sha, kpos table + sha, MEM_GB (pop fit ~8, solve 12–14).
