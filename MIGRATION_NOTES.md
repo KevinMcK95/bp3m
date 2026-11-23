@@ -294,6 +294,7 @@ The fit parametrises k_pos = 1 + exp(x) with x ≥ −6, so k ≥ 1.0025 (the bo
   - **v3j2cand ON:** B4 with ev13 + ALL switches + package + installed table: rc 0, 1.25 GiB.
     - Against the no-switch worktree run: sigmas ≤ 2.2e-16 relative; `v_cov_marginalised` ≤ 1.9e-11 normalised. The exception is 452 near-zero-variance entries (σ < 1e-8), which differ by roundoff from the POST_PERSTAR summation order.
     - B1 / B2 ON were not run: they need a v3j2cand alignment of the bench field first.
+  - **After the no-overwrite fix (9386702):** ev13 updated with the incremental `gaia_modes.py` diff (now equal to the branch head). Full patch regenerated: `gaia_j2cand_1.1_kpos_ports_noclobber_vs_f02b4b9.patch`, sha256 `6c7300df…`. B4 OFF rerun (`_vE13OFFnc`): 0 files not byte-identical vs ev12 OFF12.
 
 ## Production snapshot for the restart: v3j2cand 1.1.0 + the ev12 switches (MEMOPT / LU / POST_PERSTAR, SATFRAG) (PLAN of 11-20; executed as src_1123_ev13 above)
 - **Adopted switches (user 11-20 00:21; `euclid/src_1119_ev12/README_ev12.txt`):**
