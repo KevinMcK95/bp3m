@@ -105,7 +105,6 @@ All outputs and evidence are in `~/data_bootes/bp3m/gaia_j2cand_1120/`.
 - **Package setup (:885-902; set_package at :890):**
   - strict load and self-test before any worker pool exists;
   - the kpos choice is checked;
-  - `--gaia_field_modes` / `--gaia_popfit_*` are refused for packages (not ported);
   - package flags or env without `--gaia_corrected v3j2cand` are refused.
 - **Indv cache key (C4):** `gaia_package_key` is written by `_indv_extra_cfg` (:1753) and must match in `_indv_cached` (:1867).
 
@@ -123,7 +122,7 @@ All outputs and evidence are in `~/data_bootes/bp3m/gaia_j2cand_1120/`.
 - Runs without pytest (bp3m-test has none).
 
 ## Flags and environment
-- `--gaia_corrected v3j2cand --gaia_model_package <freeze_v3j2cand_1.1> --gaia_kpos <kpos_hst_v3j2cand_1.1.json | none>`.
+- `--gaia_corrected v3j2cand --gaia_model_package <freeze_v3j2cand_1.1> [--gaia_kpos installed | <table> | none]` (unset = installed = `kpos_hst_v3j2cand_1.1.json`, 11-23).
   - The env equivalents are `BP3M_GAIA_PACKAGE` and `BP3M_GAIA_KPOS`.
   - `none` needs `BP3M_GAIA_KPOS_NONE_TEST=1` (tests only).
 - `BP3M_GAIA_SYNC=1` as usual.
@@ -133,7 +132,6 @@ All outputs and evidence are in `~/data_bootes/bp3m/gaia_j2cand_1120/`.
 ## Unreachable for v3j2cand (assert / hard error, never a silent branch)
 - `gaia_v3.py`, `bright_frame.py`, the kernel JSONs and `load_kernel` / `kernel_path`.
 - Real4c k_pos / k_pm tables (`hst_1111_real4c_kpm`, `hst_1109_real4c_geom`).
-- `gaia_modes` / `gaia_popfit_prior` (they call `load_kernel` and assert).
 - Canonical or real4c Gaia tables while a package is set.
 
 ## Test commands
@@ -146,27 +144,97 @@ bash ~/data_bootes/bp3m/gaia_j2cand_1120/tools/bench_chain_1.1.sh               
 ```
 
 ## What remains
-1. **k_pos refit (user 11-20: FIRST; NOT queued — the coordinator queues it after acceptance).**
-   - The 1.1 scripts are in `gaia_j2cand_1120/kpos_refit_1.1/`: `make_stage3j.py` (asserted ports of the kpos_corr_1110 stage3d / floorgeom / stage3f scripts), `run_refit_v3j2cand.sh` (rc captured at every step), `step0_crf3.py` and `finalize_table.py`.
-   - `kpos_refit/` holds the cancelled 1.0.0 record.
-   - The output is `kpos_hst_v3j2cand_1.1.json` (version `hst_MMDD_v3j2cand_1.1_geom`), carrying model_id, package version and the manifest and module sha.
-   - **Dry run (11-20, data → package PM block → selection → domain cut, no fit): 6 s, 0.8 GB.**
-     - 241,494 stars; 55 are CRF3 quasars (real multi-peak).
-     - 181,431 were evaluated in the domain.
-     - The frame-support cut keeps 202,663. After the domain cut, 149,855 stars are selected.
-     - The 1.0.0 dry run sat >50 min in a no-op `groupby.transform(lambda v: v)` placeholder (`_spv`, never read). The 1.1 generator removes it by an asserted substitution, so the selection is unchanged.
-   - Until it exists, production v3j2cand runs are refused (kpos `none` is test only).
-2. **Field-mode files (`--gaia_field_modes`) and the Gaia pop-fit prior/export:** these are not ported.
-   - The QSO conditioning noise must come from `Package.evaluate` (quasar rule).
-   - The vendored `gaia_v3.build_gp_v3` computes it with real4c.
-   - They are refused today.
-   - After the port, rebuild per field: kernel unchanged, so only the QSO noise changes.
+1. **k_pos refit: DONE and INSTALLED (11-23, commit 993499c).** See "Installed HST position table" below.
+2. **Field modes (`--gaia_field_modes`) and the Gaia pop-fit prior / masked export: PORTED (11-23, commit f7bf508).** See "Field modes and pop-fit prior" below.
+   - After the port, rebuild per field: kernel unchanged, so only the QSO noise and the conditioning set (CRF3 only) change.
 3. **Per field:** rebuild the corrected tables and QSO-anchor files with v3j2cand (new names; nothing deleted), then re-align once per arm (C4 keys force indv refits).
 4. **The Euclid snapshot port** (`euclid/src_*`) and Pedro's `handoff-pedro` branch: neither touched; port this branch's diff.
 5. **Decisions recorded:**
    - Non-CRF3 vetted QSOs are stars (1.1 `quasar_flag`; HVS3 3/7, Leo I 6/33, Draco 12/126).
    - Out-of-domain rows are not evaluated (conditioned published block, no astrometry downstream).
    - The 1.0.0 status-string inconsistency is fixed in 1.1: the loader checks version against status.
+
+## Installed HST position table (11-23, commit 993499c)
+- **File:** `bp3m/data/gaia_sys/kpos_hst_v3j2cand_1.1.json`, byte copy of `gaia_j2cand_1120/kpos_refit_1.1/` (ssh job 446d, rc 0, 11-23 09:48; user-approved).
+  - version `hst_1123_v3j2cand_1.1_geom`; sha256 `41d0e6b59945962608b8981b596abf0614be04d8ad26fa98b1213c368d3815f2`; model_id v3j2cand; package manifest `693f059a…`, module `7b8d4945…`.
+  - `bp3m/data` is gitignored: the file is force-added.
+- **`gaia_package.KPOS_INSTALLED`** pins it (file, version, sha256, package manifest).
+  - `--gaia_kpos` unset or `installed` = this table. A modified or missing installed copy is refused.
+  - Every table (installed or an explicit path) still goes through `V.assert_compatible`, the model_id, and the manifest (+ module) sha checks. Tables tied to another model or package are refused; `none` stays TEST ONLY.
+  - An explicit table fitted with the same package but not the installed one is accepted with a warning (future refits).
+- **Provenance:** kpos key = `<version>:<file>:<sha256>` (package key → indv cache key `gaia_package_key`); the `kpos` dict (version, sha256, installed) is in run_config `gaia_package` and in every table / anchors / modes sidecar; table sidecars also carry `position_table` (file, sha256, version, all terms).
+- The real4c-era code hashes exclude the package table, so installing it does not invalidate cached v3real* tables.
+
+### Evidence (11-23)
+- **CI:** `tests/test_gaia_package_v3j2cand.py` ALL PASS (12 tests; `logs/tests_port1123.log`): installed table pinned / default / tampered copy refused / other model, manifest or module refused / real4c k_pm block refused; builder with the installed table (PM block and values identical to kposnone, positions only scaled).
+- **C4:** `hst_1111_real4c_kpm`, the 1109 geom table, kpos `none` without the test env: refused (same test).
+- **Shim Gaia tests:** 24 passed, 1 failed (pre-existing `test_real3_uses_all_source_counts`), 2 skipped: unchanged.
+- **HVS3 end to end** (`tools/c3_hvs3_kpos11.py`, `logs/c3_hvs3_kpos11.log`, figure `hvs3_1.1/fig_hvs3_kpos11_pos_err.png`): table `…_gaiacorr_v3j2cand_1.1.0_kpos41d0e6b5.csv`.
+  - PM block and values identical to the 1.1 kposnone table (max |diff| 0); position block = the table law by hand to 6e-16.
+  - ESA TAP was down (non-VOTable replies); the scan moments are the science cache of the same source set (cross-checked 11-09), equal to a fresh Heidelberg download 840/840.
+  - σ_pos = sqrt((σ_ra² + σ_dec²)/2), in-domain stars, vs the real4c table (`hst_1111_real4c_kpm`); medians (16–84 %):
+
+  | sol | G | n | σ r4c (mas) | σ j2+kpos (mas) | ratio |
+  |---|---|---|---|---|---|
+  | 5p | < 18 | 195 | 0.173 | 0.177 | 1.023 (1.022–1.023) |
+  | 5p | 18–19 | 94 | 0.217 | 0.219 | 1.012 (1.007–1.016) |
+  | 5p | 19–20 | 58 | 0.356 | 0.352 | 0.994 (0.983–0.998) |
+  | 5p | ≥ 20 | 28 | 0.561 | 0.562 | 1.002 (0.987–1.003) |
+  | 6p | < 18 | 2 | 0.329 | 0.414 | 1.261 |
+  | 6p | 18–19 | 24 | 0.288 | 0.314 | 1.090 (1.060–1.125) |
+  | 6p | 19–20 | 74 | 0.435 | 0.433 | 0.997 (0.965–1.037) |
+  | 6p | ≥ 20 | 134 | 0.919 | 0.906 | 0.994 (0.982–1.010) |
+
+  - Provenance: table sidecar `position_table` (file, sha, version) and `gaia_package.kpos`; anchors sidecar; run_config `gaia_package.kpos` (installed True); indv key ends `kpos=hst_1123_v3j2cand_1.1_geom:kpos_hst_v3j2cand_1.1.json:41d0e6b5…`. The kposnone copy is refused with the installed table set.
+- **B4 v1 (NGC_6638, `bench_b4/validation`):** OFF12 (old model, this branch) vs REF (clean f02b4b9): 0 files not byte-identical. J2K (v3j2cand + installed table, no test env): rc 0, 1:39, 1.25 GiB peak; run_config kpos installed True. (ESA down: scan moments = the science cache of the same source set.)
+
+### CAVEAT: k_pos at its lower bound (KPOS_KMIN = 1)
+The fit parametrises k_pos = 1 + exp(x) with x ≥ −6, so k ≥ 1.0025 (the bound). Bootstrap = 10 field-resampled replicates per solution type (5p: `…iso_axiss…final_5p_boot.npz`; 6p: 5 seeds × 2, `…scan_axiss…final_s20?_6p_boot.npz`).
+
+| bin | best k | boot median | 16–84 % | replicates at the bound (k < 1.003) | k < 1.01 | below best |
+|---|---|---|---|---|---|---|
+| 5p G < 18 | 1.0237 | 1.104 | 1.024–1.357 | 1/10 | 1/10 | 2/10 |
+| 5p 18–19 | 1.0051 | 1.006 | 1.005–1.119 | 0/10 | 6/10 | 3/10 |
+| 5p 19–20 | 1.1904 | 1.182 | 1.090–1.212 | 0/10 | 0 | 6/10 |
+| 5p 20–21 | 1.0845 | 1.069 | 1.039–1.100 | 1/10 | 1/10 | 8/10 |
+| 6p G < 18 | 1.3118 | 1.315 | 1.009–1.648 | 2/10 | 2/10 | 5/10 |
+| 6p 18–19 | 1.0403 | 1.015 | 1.003–1.047 | **4/10** | 5/10 | 6/10 |
+| 6p 19–20 | 1.1514 | 1.130 | 1.060–1.156 | 1/10 | 1/10 | 7/10 |
+| 6p 20–21 | 1.2257 | 1.212 | 1.205–1.263 | 0/10 | 0 | 6/10 |
+
+- 5p G < 18 and 18–19: the best fit sits at the lower edge of the interval. The replicates are bimodal: 5p G < 18 has 5/10 at k ≤ 1.025 (one exactly at the bound) and 5/10 at 1.18–1.53; 5p 18–19 has 6/10 at k ≤ 1.006 and 4/10 at 1.09–1.14. The fit is pressing on KPOS_KMIN = 1 (published errors not overestimated); k is degenerate with the n10-class position floor, which dominates bright stars.
+- The same holds for 6p 18–19 (4/10 replicates at the bound), which the user did not flag.
+- Impact (HVS3 5p): the floor carries 93 % (G < 18) and 66 % (18–19) of the position variance; k at the bootstrap p84 instead of the best fit would raise σ_pos by ×1.027 and ×1.040.
+- 10 replicates only: the quoted 16–84 % are coarse.
+
+## Field modes and pop-fit prior (11-23, commit f7bf508; handoff §15 §6 items 6–7, §15.1)
+- **Kernel:** from the package (`V.kernel_params`), identical to the real4c kernel (B_mid, B_large, B_short, θ, β, a6, G_ref: max |diff| 0).
+- **QSO conditioning noise:** `gaia_modes.package_qso_noise` = `V.evaluate` with is_qso True under the package quality_terms (real ipd_frac_multi_peak, shared; RUWE and n10 star-only), on the raw published block as in the real4c recipe.
+  - The vendored `gaia_v3.build_gp_v3` (never edited) does the kriging. It gets the package covariance as q_S with an identity noise law (`package_cal`: k = 1, no floor, crowding or short term), asserted to return q_S bit for bit.
+- **Conditioning set (BP3M field modes):** Gaia-CRF3 members only (manifest quasar_flag; pop_fit notes the CRF3-only flag is for external consumers). Other MILLIQUAS-vetted candidates are dropped and counted in the sidecar (`n_not_crf3_dropped`).
+  - Their package inputs come by source_id through the package template `by_source_id` (`gaia_package.ensure_qso_features`, cached + sidecar; G cross-check at 1e-5 mag, since the TAP G is float32); CRF3 via `quasar_ids`.
+- **Names / reuse:** `ensure_modes` uses the package table tag (anchors and modes names `…_v3j2cand_1.1.0_kpos41d0e6b5…`) and the package key in its reuse check; sidecars carry `gaia_package` + key.
+- **Pop-fit prior (`--gaia_popfit_prior`):** rebuilds pop_fit's GP with the package quasar noise on the dumped conditioning QSOs. pop_fit 1.1 makes every MILLIQUAS-vetted conditioning QSO a quasar row (pending S32), so the prior follows pop_fit's set, not CRF3 only.
+  - The dump must carry `q_mp`; without it the run is a hard error.
+  - **OPEN:** pop_fit 1.1 `fit.py --dump-gp-inputs` does not save q_mp yet, and no 1.1 dump exists (the 11-20 dump lane died). Until the pop_fit side adds it, `--gaia_popfit_prior` cannot run with v3j2cand.
+- **Masked export (`--gaia_popfit_export`):** kernel only (no QSO conditioning, M4.2); the export's `calib_sha256` must equal the package params sha.
+- **bp3m_run:** the package refusal of `--gaia_field_modes` / `--gaia_popfit_*` is removed.
+
+### Evidence (HVS3, `tools/port_modes_prior_hvs3.py`, `logs/port_modes_prior_hvs3.log`, figure `port_1123/fig_port_modes_prior_hvs3.png`)
+- **A. real4c path:** real4c field modes + a synthetic real4c pop-fit-prior file built by the clean f02b4b9 snapshot and by this branch: all 10 arrays of each byte-identical, meta identical (timings / created / code hashes excluded).
+- **B. package modes:**
+  - 209 vetted QSOs, 197 CRF3 used (12 dropped).
+  - Conditioning noise == the FROZEN package module (imported from the package dir) `evaluate()` bitwise.
+  - The whole conditioning == pop_fit's own 1.1 `build_gp_v3` (q_mp) on the same inputs: m_Z 5e-16, L_Z 9e-17, W3 / FITC 0, centre posterior 3e-16 relative.
+  - QSO σ_pmra package / real4c law: median 0.998 (0.956–1.083; mp > 0 for 8 %).
+  - vs real4c modes: K 57 → 57; centre field (4.36, −0.79, −4.79) → (5.49, −1.05, −5.09) µas(/yr) ± ~(18, 20, 11); M pmra median shift +1.2 µas/yr; field sd unchanged (ratio 1.000).
+- **C. package prior:**
+  - Synthetic trace + dump from pop_fit's 1.1 GP: gp_sys_center draws reproduced to 3.5e-18 mas/yr.
+  - A dump without q_mp is refused.
+  - With the real4c QSO noise the centre would move by 0.35 µas/yr, so the verification would fail.
+- **D. masked export:** accepted with the package params sha (centroid reproduced exactly); refused with another sha.
+- **CI:** `test_field_mode_conditioning_noise_from_package` (no network).
+- **Note:** the real4c modes cache check includes the code sha (unchanged behaviour). Because `gaia_modes.py` changed, the next real4c `--gaia_field_modes` run rebuilds its modes file under the same name. The pop-fit prior reuse check does not compare code (left as before).
 
 ## Acceptance evidence for 1.1.0 (11-20)
 - **C1 / C2 / C4:** `tests/test_gaia_package_v3j2cand.py` ALL PASS (10 tests; log `gaia_j2cand_1120/logs/tests_1.1.log`).
@@ -210,7 +278,19 @@ bash ~/data_bootes/bp3m/gaia_j2cand_1120/tools/bench_chain_1.1.sh               
   - OFF (this branch, old model) vs REF (clean f02b4b9): all 11 data files and `run_config.json` are byte-identical.
   - J2 (`--gaia_corrected v3j2cand`, kpos none TEST ONLY): runs end to end (rc 0, 13 min including the package downloads, 1.18 GiB peak). `run_config` records `gaia_package`.
 
-## Production snapshot for the restart: v3j2cand 1.1.0 + the ev12 switches (MEMOPT / LU / POST_PERSTAR, SATFRAG) (PLAN, not merged)
+## Production snapshot BUILT: `euclid/src_1123_ev13` (11-23; not launched)
+- `src_1119_ev12` copied (ev12 untouched) and patched with `gaia_j2cand_1120/gaia_j2cand_1.1_kpos_ports_vs_f02b4b9.patch` (`git diff f02b4b9 f7bf508 -- bp3m tests bp3m_run.py`, sha256 `e96e7ef1…`).
+  - Clean `patch -p1` (run_alignment offset −158; bp3m_run +43/+48/+83); the `.orig` backups were removed.
+  - The installed table sha is verified in the snapshot.
+- `README_ev13.txt` covers: switches, package path + manifest sha, kpos table + sha, MEM_GB (pop fit ~8, solve 12–14).
+- **Tests in ev13:** CI ALL PASS; shim 24/1 (pre-existing)/2.
+- **Validation** (`tools/validate_ev13.sh`, memprof_1119 benches, new suffixes `_vE13*`, logs `logs/validate_ev13_B*.log`, figure `ev13_validation/fig_ev13_validation.png`):
+  - With v3j2cand OFF, ev13 vs ev12 with the same switches gives 0 files not byte-identical on B1 (OFF / LU / PS / ALL), B2 (OFF / LU / PS) and B4 (OFF / LU / PS / ALL). ALL compares against an ev12 ALL run made here (`_vALL12`).
+  - **v3j2cand ON:** B4 with ev13 + ALL switches + package + installed table: rc 0, 1.25 GiB.
+    - Against the no-switch worktree run: sigmas ≤ 2.2e-16 relative; `v_cov_marginalised` ≤ 1.9e-11 normalised. The exception is 452 near-zero-variance entries (σ < 1e-8), which differ by roundoff from the POST_PERSTAR summation order.
+    - B1 / B2 ON were not run: they need a v3j2cand alignment of the bench field first.
+
+## Production snapshot for the restart: v3j2cand 1.1.0 + the ev12 switches (MEMOPT / LU / POST_PERSTAR, SATFRAG) (PLAN of 11-20; executed as src_1123_ev13 above)
 - **Adopted switches (user 11-20 00:21; `euclid/src_1119_ev12/README_ev12.txt`):**
   - `BP3M_MEMOPT=1` and `BP3M_MEMOPT_LU=1`: second-pass solves, pop fits and v1.
   - `BP3M_POST_PERSTAR=1`: second-pass solves and v1, NOT the pop fit.
