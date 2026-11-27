@@ -12,7 +12,8 @@ and the exposure's orbit geometry from its JIT file (Latitude/Longitude track + 
 Re-implements the trainer's design matrices in numpy/scipy (no dependence on the research repo).
 """
 from __future__ import annotations
-import glob, json, os
+import glob
+import re, json, os
 from pathlib import Path
 import numpy as np
 import scipy.sparse as sp
@@ -84,6 +85,37 @@ class _CTEPar:
         return sp.csr_matrix(np.column_stack([sg * d * 10 ** (0.4 * al * dmc) * skr ** (-gm) * f for d, sg in dirs for al in self.alphas for gm in self.gammas for f in tf]))
 
 
+def _amp(x, chip):
+    """amplifier index 0..3 = A, B, C, D: ext 4 (top chip, reads at y_chip 2048) x < 2048 -> A, >= 2048 -> B; ext 1 -> C, D."""
+    return np.where(chip == 4, 0, 2) + (x >= 2048)
+
+
+class _CTEParAmp(_CTEPar):
+    """2026-11-26 (user: per amplifier, by effect properties): _CTEPar with one coefficient set PER AMPLIFIER (A, B, C, D) instead of
+    one set shared by the four amplifiers with only the readout sign flipped (FLC residual CTE differs by amplifier, short-vs-long
+    edge test explen_test/amp_distance_fit.py).  Same column function (sign x distance x flux power x sky power x time), masked to
+    the row's amplifier; layout [amp][direction][alpha][gamma][time].  No per-amplifier offsets (no physical offset between amps)."""
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k); self.n_amp1 = self.n; self.n = 4 * self.n_amp1
+    def rows(self, c):
+        R = super().rows(c).toarray(); a = _amp(c['x'], c['chip']); out = np.zeros((len(a), self.n))
+        for k in range(4):
+            m = a == k; out[m, k * self.n_amp1:(k + 1) * self.n_amp1] = R[m]
+        return sp.csr_matrix(out)
+
+
+class _DmUniform:
+    """2026-11-26 OPTIONAL (spec 'dm_uniform': list of alpha; off unless set): per-chip uniform flux-dependent shift
+    f(dm) = 10^(0.4 alpha (dm - dm_ref)) - 10^(0.4 alpha (0 - dm_ref)) (zero at dm = 0), no spatial or readout dependence.
+    CAUTION: a uniform magnitude term is the one most able to absorb a Gaia magnitude-dependent position systematic."""
+    def __init__(self, alphas, dm_ref=4.0): self.alphas = list(alphas); self.dm_ref = dm_ref; self.n = 2 * len(self.alphas)
+    def rows(self, c):
+        dmc = np.clip(c['dm'], -3, 8) - self.dm_ref; c4 = c['chip'] == 4; out = np.zeros((len(dmc), self.n)); na = len(self.alphas)
+        for i, al in enumerate(self.alphas):
+            f = 10 ** (0.4 * al * dmc) - 10 ** (0.4 * al * (-self.dm_ref)); out[~c4, i] = f[~c4]; out[c4, na + i] = f[c4]
+        return sp.csr_matrix(out)
+
+
 class _Phase:
     def __init__(self, K): self.K = K; self.nf = (2 * K + 1) ** 2 - 1; self.n = 2 * self.nf
     def rows(self, c):
@@ -120,10 +152,13 @@ class _Model:
             for c in (1, 4): self.blocks.append((name, c, off, s)); off += s.n
         self.timelin = _TimeLin(spec['spans'], spec['knot_yr'], spec.get('fit_ranges')); self.tl_off = off; off += self.timelin.n
         self.extras = []
-        if spec.get('cte'): a_, g_, to_ = (list(spec['cte']) + [2])[:3]; self.extras.append(_CTEPar(a_, g_, to_, INSTALL.get(spec.get('key')), serial=spec.get('cte_serial', True)))
+        if spec.get('cte'):     # 11-26: spec 'cte_amp' = one CTE coefficient set per amplifier (absent/False = the shared set, unchanged)
+            a_, g_, to_ = (list(spec['cte']) + [2])[:3]
+            self.extras.append((_CTEParAmp if spec.get('cte_amp') else _CTEPar)(a_, g_, to_, INSTALL.get(spec.get('key')), serial=spec.get('cte_serial', True)))
         if spec.get('phase_K'): self.extras.append(_Phase(spec['phase_K']))
         if spec.get('orbit_features'): self.extras.append(_OrbitLin(spec.get('orbit_feature_list', ORBIT_FEATURES)))
         if spec.get('era_delta'): self.extras.append(_EraDelta(spec['era_delta']['bounds'], spec['era_delta'].get('h', 512.0)))
+        if spec.get('dm_uniform'): self.extras.append(_DmUniform(spec['dm_uniform']))      # 11-26 optional, appended last (off by default)
         self.extra_off = []
         for b in self.extras: self.extra_off.append(off); off += b.n
         self.ncol = off
@@ -254,7 +289,9 @@ class PosCorrBasis:
     def __init__(self, spec: str):
         """spec = 'DIR' (all basis_*.json in DIR), 'DIR:TAG', or 'DIR:TAG:noorbit' (orbit-conditioned terms left out;
         for tests of the rest of the correction while the orbit block is being validated)."""
-        spec, _, mlp_dir = str(spec).split('#')[0].partition('+mlp:')   # 10-21 (GDC v8): 'DIR:TAG+mlp:RUN_DIR' adds the MLP residual g of ml/v8; a '#gauge=...' suffix is the gauge wrapper's
+        if '#' in str(spec):     # 11-27 (user): never drop a '#' suffix silently; the gauge wrapper is applied by make_pos_corr only
+            raise ValueError(f'PosCorrBasis: spec {spec!r} carries a "#" suffix; load it through make_pos_corr (gauge wrapper)')
+        spec, _, mlp_dir = str(spec).partition('+mlp:')   # 10-21 (GDC v8): 'DIR:TAG+mlp:RUN_DIR' adds the MLP residual g of ml/v8
         parts = str(spec).split(':'); d = parts[0]; tag = parts[1] if len(parts) > 1 else ''; self.use_orbit = not (len(parts) > 2 and parts[2] == 'noorbit')
         self.mlp = {}
         if mlp_dir:
@@ -319,7 +356,9 @@ class PosCorrBasis:
         x = np.asarray(tbl['x'], float); y = np.asarray(tbl['y'], float)
         chip = np.asarray(tbl['chip_ext'], int) if 'chip_ext' in tbl.dtype.names else np.where(y >= 2048, 4, 1)
         y_chip = np.where(chip == 4, y - (2051.0 if inst == 'WFC3' else 2048.0), y)              # as extract_header_frame
-        m0 = self.mag0.get(f'{key}/{filt}', np.nan); dm = np.clip(np.asarray(tbl['mag'], float) - m0, -3, 8)
+        # 2026-11-26 (user): per-model faint clamp dm <= spec['dm_clamp_hi'] (the key's training-data limit; absent = the old cap 8);
+        # the clamped dm also feeds the MLP residual, as in the training builder (hst_dist_corr/ml/v12j2b/src_l6/mlp_data_star_j2c.py).
+        m0 = self.mag0.get(f'{key}/{filt}', np.nan); dm = np.clip(np.asarray(tbl['mag'], float) - m0, -3, min(8.0, float(spec.get('dm_clamp_hi', 8.0))))
         mjd = 0.5 * (float(hdr['EXPSTART']) + float(hdr.get('EXPEND') or hdr['EXPSTART'])); year = 2000.0 + (mjd - 51544.5) / 365.25
         t = np.full(n, (year - 2016.0) / 10.0)
         lsky = np.log10(np.clip(np.nan_to_num(np.asarray(tbl['sky'], float), nan=1.0), 0.1, None)) if 'sky' in tbl.dtype.names else None
@@ -384,10 +423,40 @@ def area_mag(bias_fn, tbl, h=4.0):
     return -2.5 * np.log10(np.clip(det, 1e-6, None))
 
 
+# 11-27 (user): learned corrections trained in the v7+ self-calibration (v7*, v8, v10+, v12*, v13*: the per-image affine part is
+# not pinned to the header, e.g. no ACS TDD skew) MUST be applied with the gauge wrapper and a gauge reference; without it the
+# zero-centred per-image skew/scale priors bias multi-epoch PMs (Leo I J2c, 11-27: member-PM error field 250-460 uas/yr; v7dX+MLP
+# at r4c priors ~(-10,+8) uas/yr).  '#gauge=none' is the explicit, logged opt-out (diagnostics / reproducing old runs only).
+_GAUGE_REQUIRED_RE = re.compile(r'/ml/(v7[^/]*|v8[^/]*|v9[^/]*|v1[0-9][^/]*)/')
+
+
+def requires_gauge(base_spec: str) -> bool:
+    d = os.path.realpath(str(base_spec).partition('+mlp:')[0].partition(':')[0]) + '/'
+    return bool(_GAUGE_REQUIRED_RE.search(d))
+
+
 def make_pos_corr(spec: str):
-    """factory used by the loaders: a basis model dir (basis_*.json) or an MLP model dir (*_shared_*.json)."""
-    d = str(spec).partition(':')[0]
-    if glob.glob(os.path.join(d, 'basis_*.json')):
-        return PosCorrBasis(spec)
-    from bp3m.pos_corr_model import PosCorrModel
-    return PosCorrModel(spec)
+    """factory used by the loaders: a basis model dir (basis_*.json) or an MLP model dir (*_shared_*.json).
+    A '#gauge=affine6|affine8[,gauge_ref=SPEC]' suffix wraps it in pos_corr_gauge.GaugeFixedPosCorr (per-image affine
+    part removed, or replaced by the reference model's)."""
+    from bp3m.pos_corr_gauge import split_spec, GaugeFixedPosCorr
+    base_spec, gauge, ref = split_spec(spec, with_ref=True)
+    if requires_gauge(base_spec):
+        explicit_none = re.search(r'#(.*,)?\s*gauge\s*=\s*none\s*(,|$)', str(spec), re.I) is not None
+        if explicit_none:
+            print(f'  WARNING pos_corr: {base_spec} is a v7+ learned correction applied WITHOUT the gauge (#gauge=none, explicit opt-out)', flush=True)
+        elif not gauge or not ref:
+            raise ValueError(f'pos_corr spec {spec!r}: v7+ learned corrections require the gauge wrapper with a reference, e.g. '
+                             f'#gauge=affine8,gauge_ref=prior:<hst_dist_corr>/ml/v5oct/optionC/prior_model.json (or #gauge=none to opt out explicitly)')
+
+    def _load(sp):
+        d = sp.partition(':')[0]
+        if glob.glob(os.path.join(d, 'basis_*.json')):
+            return PosCorrBasis(sp)
+        from bp3m.pos_corr_model import PosCorrModel
+        return PosCorrModel(sp)
+    m = _load(base_spec)
+    if ref and ref.startswith('prior:'):                 # option C: learned per-image affine prior centres
+        from bp3m.pos_corr_prior import PriorCentreRef
+        return GaugeFixedPosCorr(m, gauge, spec=str(spec), ref=PriorCentreRef(ref[len('prior:'):])) if gauge else m
+    return GaugeFixedPosCorr(m, gauge, spec=str(spec), ref=_load(ref) if ref else None) if gauge else m
