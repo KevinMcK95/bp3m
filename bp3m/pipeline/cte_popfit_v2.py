@@ -606,8 +606,16 @@ class _NewtonCTE:
             out[o:o + nf] += F[m].T @ V[m, 0]; out[o + nf:o + 2 * nf] += F[m].T @ V[m, 1]
 
     def _frame_response(self):
-        """frozen-r: per-image B_j (nr x ngam) = alignment response (with image priors) to the CTE displacement."""
-        B = {}
+        """frozen-r: per-image B_j (nr x ngam) = alignment response (with image priors) to the CTE displacement.
+
+        11-28 calib_priors: with the same-visit sibling prior on (solver._sib_groups: hierarchical group precision D, see
+        bp3m/solver.py), the image priors couple sibling images, so the response is the JOINT one: [blockdiag(H_j) + D] B = Q
+        over each sibling group (same N_R parameterisation, widths and grouping as the dense / sparse / pop-fit solves;
+        gamma is not part of r and is not coupled).  A group member that is not in this CTE set (unsupported camera / no
+        Y_orig) is never moved by frame(), so it is held fixed: D restricted to the moving members (the conditional
+        precision).  An image of a group with no gamma rows now responds through its siblings (B_j != 0).  No groups
+        (prior off) = the per-image solve below, unchanged."""
+        B, H_img, Q_img = {}, {}, {}
         for img, p in self.per.items():
             d = self.s._img_data[img]; uf = d['use_for_fit'] & p['shift']
             ufa = d['use_for_fit']
@@ -615,13 +623,39 @@ class _NewtonCTE:
             H = np.einsum('nia,nij,njb->ab', X[ufa], W[ufa], X[ufa]) + d['C_r_prior_inv']
             rows = np.flatnonzero(uf)
             if len(rows) == 0:
-                B[img] = np.zeros((self.nr, self.ngam)); continue
-            L = np.einsum('nij,njk->nik', self._M(img, self.r_base, rows), p['Jg'][rows])        # raw -> sky
-            T = np.einsum('nia,nij,njk->nak', X[rows], W[rows], L)                               # (n, nr, 2)
-            Q = np.zeros((self.nr, self.ngam))
-            for a in range(self.nr):
-                col = np.zeros(self.ngam); self._accumulate(p, rows, T[:, a, :], col); Q[a] = col
-            B[img] = np.linalg.solve(H, Q)
+                Q = None                          # no gamma rows: no direct response (B_j = 0 unless a sibling moves it)
+            else:
+                L = np.einsum('nij,njk->nik', self._M(img, self.r_base, rows), p['Jg'][rows])        # raw -> sky
+                T = np.einsum('nia,nij,njk->nak', X[rows], W[rows], L)                               # (n, nr, 2)
+                Q = np.zeros((self.nr, self.ngam))
+                for a in range(self.nr):
+                    col = np.zeros(self.ngam); self._accumulate(p, rows, T[:, a, :], col); Q[a] = col
+            H_img[img], Q_img[img] = H, Q
+        sib = getattr(self.s, '_sib_groups', None) or []
+        if not sib:
+            for img, H in H_img.items():
+                Q = Q_img[img]
+                B[img] = np.zeros((self.nr, self.ngam)) if Q is None else np.linalg.solve(H, Q)
+            return B
+        names = self.s.image_names; nr = self.nr
+        comps = []; grouped = set()
+        for idx, D in sib:
+            keep = [k for k, j in enumerate(idx) if names[j] in H_img]
+            if keep:
+                comps.append(([names[idx[k]] for k in keep], D[np.ix_(self.s._sib_pos(keep, nr), self.s._sib_pos(keep, nr))]))
+                grouped.update(names[idx[k]] for k in keep)
+        comps += [([img], None) for img in H_img if img not in grouped]
+        for mem, Dm in comps:
+            Hc = np.zeros((len(mem) * nr, len(mem) * nr)); Qc = np.zeros((len(mem) * nr, self.ngam))
+            for k, img in enumerate(mem):
+                Hc[k * nr:(k + 1) * nr, k * nr:(k + 1) * nr] = H_img[img]
+                if Q_img[img] is not None:
+                    Qc[k * nr:(k + 1) * nr] = Q_img[img]
+            if Dm is not None:
+                Hc += Dm
+            Bc = np.linalg.solve(Hc, Qc) if Qc.any() else np.zeros_like(Qc)
+            for k, img in enumerate(mem):
+                B[img] = Bc[k * nr:(k + 1) * nr]
         return B
 
     def shift_positions(self, gamma):

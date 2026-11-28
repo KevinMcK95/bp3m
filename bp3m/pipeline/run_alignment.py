@@ -505,7 +505,9 @@ def run_alignment(  # noqa: C901
     # Skew prior: with a learned GDC correction the ACS time-dependent skew is
     # removed and the Phase D width applies; without one the raw TDD (~1e-4) must
     # stay free (instrument_config, 2026-09-30).  CLI --prior_sigma_skew overrides.
-    if prior_sigma_skew is None and pos_corr_model:
+    from bp3m.hst_prior import model_path as _hp_path, check_consistent as _hp_check
+    _hp_check(pos_corr_model)   # 11-27: widths only with the correction + gauge_ref they were measured for
+    if prior_sigma_skew is None and pos_corr_model and _hp_path() is None:   # 11-27: with --hst_prior_model the per-detector skew width applies
         from bp3m.instrument_config import SIGMA_SKEW_CORRECTED
         prior_sigma_skew = SIGMA_SKEW_CORRECTED
         print(f"  skew prior: pos_corr_model applied -> sigma_skew = {prior_sigma_skew:g}")
@@ -963,6 +965,7 @@ def _apply_indv_init(solver, image_names, data_root, field_name):
         stats['fallback_reasons'][reason] = \
             stats['fallback_reasons'].get(reason, 0) + n
 
+    _hst_unverified: list = []
     bases: dict[str, list] = {}
     for img in image_names:
         base = img[:-3] if img.endswith(('_hi', '_lo')) else img
@@ -1011,6 +1014,12 @@ def _apply_indv_init(solver, image_names, data_root, field_name):
             _fb(f"Gaia model package {_cfg.get('gaia_package_key')} != {_pk_now}", len(subs)); continue
         if _pk_now is not None and _cfg.get('gaia_csv_override_md5') != _gm_md5(_gm_ov()):
             _fb('Gaia model table changed since the indv fit (md5)', len(subs)); continue
+        # 11-28: HST noise model / prior model / sibling prior of the indv fit must be this run's (hard error otherwise:
+        # its outlier flags and transforms were made under another error / prior model); pre-11-28 indv fits do not
+        # record them -> counted and warned once below
+        from bp3m.hst_prior import check_recorded as _hst_check_rec
+        if _hst_check_rec(_cfg, 'bp3m v1 (--use_indv_outputs)', f'indv fit {base}'):
+            _hst_unverified.append(base)
 
         it = _pd.read_csv(d_indv / 'image_transformations.csv').set_index('image_name')
         try:
@@ -1093,6 +1102,10 @@ def _apply_indv_init(solver, image_names, data_root, field_name):
           f"{stats['n_fallback']} images fell back")
     for r, n in sorted(stats['fallback_reasons'].items()):
         print(f"    fallback [{r}]: {n} images")
+    if _hst_unverified:
+        print(f"  WARNING: {len(_hst_unverified)} indv fit(s) predate the recording of hst_noise_model / hst_prior_model / "
+              f"hst_sibling_prior (11-28): their HST settings could NOT be verified against this run "
+              f"(e.g. {', '.join(_hst_unverified[:3])})")
     return stats
 
 
@@ -1470,6 +1483,20 @@ def _save_results(output_dir, solver, images, gaia_catalog, image_names,
             'sigma_pair_pointing_mas': solver._prior_sigma_pair_pointing,
             'sigma_chip_px':           getattr(solver, '_prior_sigma_chip_px', None),
         },
+        # 11-27: the CLI-level widths (None = per-image value from the image meta, i.e. instrument_config / --hst_prior_model);
+        # later stages (v2, pop fit) inherit THESE, so per-detector widths are not replaced by the global defaults above
+        'prior_hyperparams_cli': {
+            'sigma_rot_deg':           solver._sigma_rot_deg_cli,
+            'sigma_scale':             solver._sigma_scale_cli,
+            'sigma_skew':              solver._sigma_skew_cli,
+            'sigma_pointing_mas':      solver._sigma_pointing_cli,
+            'use_pair_prior':          solver._use_pair_prior,
+            'sigma_pair_rot_deg':      solver._sigma_pair_rot_deg_cli,
+            'sigma_pair_scale':        solver._sigma_pair_scale_cli,
+            'sigma_pair_skew':         solver._sigma_pair_skew_cli,
+            'sigma_pair_pointing_mas': solver._sigma_pair_pointing_cli,
+            'sigma_chip_px':           getattr(solver, '_sigma_chip_px_cli', None),
+        },
         # Per-image prior: mean vector r_prior and precision matrix C_r_prior_inv
         # (C_r_prior_inv varies per image because the Jacobian depends on rotation)
         'image_priors': {
@@ -1481,6 +1508,12 @@ def _save_results(output_dir, solver, images, gaia_catalog, image_names,
             if img in solver._img_data
         },
     }
+    # 11-28: the HST noise / prior models and the RESOLVED sibling-prior setting in force for this fit (the environment carries
+    # them from bp3m_run / the inheriting stage).  Before this only the indv cache key list named them, so the joint v1 / v2
+    # run_config never recorded them and v2 / pop fit could not inherit them.  Explicit run_config keys still win.
+    from bp3m import hst_noise as _hn, hst_prior as _hp
+    config.update({'hst_noise_model': _hn.model_path(), 'hst_prior_model': _hp.model_path(),
+                   'hst_sibling_prior': _hp.sibling_on()})
     if run_config:
         config.update(run_config)
     from bp3m.command_record import write_command_record

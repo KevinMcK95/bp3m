@@ -323,6 +323,12 @@ def _read_image_meta(img_dir: Path, img_name: str,
         except Exception:
             pass  # catalog absent or malformed — fall back to shared pointing
 
+    # 11-27 (calib_priors): calibrated upper-chip offset prior (detector px; solver maps it to the pseudo-image frame)
+    from bp3m.hst_prior import chip_prior_det as _hp_chip
+    _cp = _hp_chip(instrument, detector, hst_time_mjd)
+    if _cp is not None:
+        meta["chip_prior_det"] = _cp
+
     return meta
 
 
@@ -435,13 +441,12 @@ def _build_stars_df(img_dir: Path, img_name: str,
     qfit   = cat_qfit[hst_idx]
     n_sat  = cat_n_sat[hst_idx]
 
-    # Convert covariance to σ and correlation
-    sig_x = np.sqrt(np.maximum(cov_xx, 0.0))
-    sig_y = np.sqrt(np.maximum(cov_yy, 0.0))
-
-    # Positional systematics floor, in quadrature (preserves relative weights)
-    sig_x = np.sqrt(sig_x**2 + pos_err_floor**2)
-    sig_y = np.sqrt(sig_y**2 + pos_err_floor**2)
+    # Positional systematics floor, in quadrature (preserves relative weights); with an HST noise model
+    # (bp3m.hst_noise, 11-27 v13c round-1 noise) the covered keys get k^2 (C + 1e-6) + c_floor + floor^2 instead
+    from bp3m.hst_noise import covariance as _hst_cov
+    cov_xx, cov_yy, cov_xy = _hst_cov(meta, mag, cov_xx, cov_yy, cov_xy, pos_err_floor)
+    sig_x = np.sqrt(cov_xx)
+    sig_y = np.sqrt(cov_yy)
 
     denom = sig_x * sig_y
     corr  = np.where(denom > 0, cov_xy / denom, 0.0)
@@ -550,10 +555,12 @@ def _build_delve_only_stars_df(
         hst_idx       = hst_idx[valid]
         gaia_ids      = gaia_ids[valid]
 
-    sig_x = np.sqrt(np.maximum(cat_cov_xx[hst_idx], 0.0) + pos_err_floor**2)
-    sig_y = np.sqrt(np.maximum(cat_cov_yy[hst_idx], 0.0) + pos_err_floor**2)
+    from bp3m.hst_noise import covariance as _hst_cov       # 11-27: HST noise model (see _build_stars_df)
+    _cxx, _cyy, _cxy = _hst_cov(meta, cat_mag[hst_idx], cat_cov_xx[hst_idx], cat_cov_yy[hst_idx], cat_cov_xy[hst_idx], pos_err_floor)
+    sig_x = np.sqrt(_cxx)
+    sig_y = np.sqrt(_cyy)
     denom = sig_x * sig_y
-    corr  = np.where(denom > 0, cat_cov_xy[hst_idx] / denom, 0.0)
+    corr  = np.where(denom > 0, _cxy / denom, 0.0)
     corr  = np.clip(corr, -0.9999, 0.9999)
 
     half_width  = 3

@@ -909,6 +909,20 @@ def load_master_v2(
             flux_arr[k]  = fits_data["flux"][ci]
             ok_sat[k]    = (fits_data["n_sat"][ci] / window_area) < _MAX_SAT_FRAC
 
+        # 11-27: HST noise model (bp3m.hst_noise, v13c round-1 noise): covered keys get
+        # k^2 (C + 1e-6) + c_floor + floor^2 instead of C + floor^2 (same as the v1 loader)
+        from bp3m.hst_noise import covers as _hn_covers, covariance as _hn_cov
+        _meta_hn = images.get(sub_name)
+        if _meta_hn is not None and _hn_covers(_meta_hn.get("instrument", ""), _meta_hn.get("detector", ""), _meta_hn.get("filter", "")):
+            _ok = cidx >= 0
+            if _ok.any():
+                _ci = cidx[_ok]
+                _cxx, _cyy, _cxy = _hn_cov(_meta_hn, fits_data["mag"][_ci], fits_data["cov_xx"][_ci],
+                                           fits_data["cov_yy"][_ci], fits_data["cov_xy"][_ci], pos_err_floor)
+                x_err[_ok] = np.sqrt(_cxx); y_err[_ok] = np.sqrt(_cyy)
+                _den = x_err[_ok] * y_err[_ok]
+                xy_cor[_ok] = np.clip(np.where(_den > 0, _cxy / np.where(_den > 0, _den, 1.0), 0.0), -0.9999, 0.9999)
+
         # Pseudo-GDC centroid correction (PSF-model bias), same tables and
         # same in-memory application as the v1 loader (data_loader_flc): the
         # bias is evaluated at the raw (x, y, flux) and subtracted from x_gdc.

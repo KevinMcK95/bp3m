@@ -879,7 +879,9 @@ def run_alignment_v2(
               "using transformation.csv initialization.")
 
     # ── Initialise solver ─────────────────────────────────────────────────────
-    if prior_sigma_skew is None and pos_corr_model:      # as run_alignment (2026-09-30)
+    from bp3m.hst_prior import model_path as _hp_path, check_consistent as _hp_check
+    _hp_check(pos_corr_model)   # 11-27: widths only with the correction + gauge_ref they were measured for
+    if prior_sigma_skew is None and pos_corr_model and _hp_path() is None:      # as run_alignment (2026-09-30); 11-27 not with --hst_prior_model
         from bp3m.instrument_config import SIGMA_SKEW_CORRECTED
         prior_sigma_skew = SIGMA_SKEW_CORRECTED
         print(f"  skew prior: pos_corr_model applied -> sigma_skew = {prior_sigma_skew:g}")

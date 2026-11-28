@@ -350,7 +350,26 @@ def _parse_args():
                          'refined by the joint tests). Requires indv fits '
                          'run on the SAME cross-match outputs (checked per '
                          'image; mismatches fall back with a warning).')
-    bp.add_argument('--bp3m_pos_err_floor', type=float, default=0.05,
+    bp.add_argument('--hst_noise_model', type=str, default=None,
+                    help='HST per-detection noise model fitted with the GDC correction (bp3m/hst_noise.py; starH json, e.g. '
+                         'hst_dist_corr/ml/v13a/v13cA/noise_starH_r1.json): covered INST/DET/FILT keys get k^2(mag) (C + 1e-6) '
+                         '+ c_floor, and --bp3m_pos_err_floor becomes an EXTRA floor (default 0 with a model). Default: the '
+                         'hst_noise_model key of $BP3M_HOME/config.toml; "none" disables. Recorded in run_config.json (v2 / pop fit inherit).')
+    bp.add_argument('--hst_prior_model', type=str, default=None,
+                    help='Per-image prior WIDTHS per INST/DET measured with the GDC correction (bp3m/hst_prior.py, e.g. '
+                         'hst_dist_corr/ml/v13a/v13cA/priorC/bp3m_prior_widths_v13c_8p.json); valid only with the pos_corr_model + '
+                         'gauge_ref it names (hard error otherwise). Default: config.toml hst_prior_model; "none" disables. '
+                         'Explicit --prior_sigma_* still override. Recorded in run_config.json (v2 / pop fit inherit).')
+    _sib = bp.add_mutually_exclusive_group()
+    _sib.add_argument('--hst_sibling_prior', dest='hst_sibling_prior', action='store_true', default=None,
+                      help='Same-visit, same-orbit SIBLING coupling prior with the calibrated widths of --hst_prior_model (its '
+                           '"sibling" block): each image\'s plate / pointing / chip terms about its orbit mean (bp3m/solver.py; '
+                           'all solve paths incl. CTE / rotation / CTE v2). DEFAULT ON (11-28) whenever the hst_prior_model in use '
+                           'carries sibling widths; this flag makes it a hard error if it does not. Resolved value recorded in '
+                           'run_config.json (v2 / pop fit inherit).')
+    _sib.add_argument('--no_hst_sibling_prior', dest='hst_sibling_prior', action='store_false', default=None,
+                      help='Explicit opt-out of the default-on sibling prior (logged as a WARNING; recorded as false).')
+    bp.add_argument('--bp3m_pos_err_floor', type=float, default=None,
                     help='Per-detection positional systematics floor in pixels, added '
                          'IN QUADRATURE to the HST uncertainties before BP3M '
                          '(default 0.05 px = 2.5 mas ACS/WFC, 2.0 mas WFC3/UVIS, '
@@ -885,6 +904,30 @@ def main():
             print(f'  pos_corr_model (config.toml default): {args.pos_corr_model}')
     if args.pos_corr_model is not None and str(args.pos_corr_model).strip().lower() == 'none':
         args.pos_corr_model = None
+    # 11-27 HST noise model (bp3m/hst_noise.py): CLI > config.toml hst_noise_model > none.  With a model the scalar
+    # --bp3m_pos_err_floor is an extra floor that defaults to 0; without one it keeps its 0.05 px default.
+    if args.hst_noise_model is None:
+        args.hst_noise_model = _config_value('hst_noise_model')
+        if args.hst_noise_model:
+            print(f'  hst_noise_model (config.toml default): {args.hst_noise_model}')
+    from bp3m.hst_noise import set_model as _hn_set
+    args.hst_noise_model = _hn_set(args.hst_noise_model)
+    if args.hst_prior_model is None:
+        args.hst_prior_model = _config_value('hst_prior_model')
+    from bp3m.hst_prior import set_model as _hp_set, check_consistent as _hp_check
+    args.hst_prior_model = _hp_set(args.hst_prior_model)
+    if args.hst_prior_model:
+        _hp_check(args.pos_corr_model); print(f'  hst_prior_model: {args.hst_prior_model}')
+    # 11-28: sibling prior ON by default with a prior model that has sibling widths; --no_hst_sibling_prior opts out (warning)
+    from bp3m.hst_prior import resolve_sibling as _hp_sib_resolve
+    try:
+        args.hst_sibling_prior = _hp_sib_resolve(args.hst_sibling_prior)
+    except ValueError as _e_sib:
+        raise SystemExit(str(_e_sib))
+    if args.bp3m_pos_err_floor is None:
+        args.bp3m_pos_err_floor = 0.0 if args.hst_noise_model else 0.05
+    if args.hst_noise_model:
+        print(f'  hst_noise_model: {args.hst_noise_model} (extra scalar floor {args.bp3m_pos_err_floor} px)')
     if args.pos_corr_model and getattr(args, 'pos_corr_gauge', None) not in (None, 'none') and '#gauge=' not in str(args.pos_corr_model):
         args.pos_corr_model = f'{args.pos_corr_model}#gauge={args.pos_corr_gauge}'
         print(f'  pos_corr_model with gauge fix: {args.pos_corr_model}')
@@ -1839,6 +1882,9 @@ def main():
                 'inflate_hst_errors': not args.no_inflate_hst_errors,
                 'two_phase_align': args.two_phase_align,
                 'pos_err_floor': args.bp3m_pos_err_floor,
+                'hst_noise_model': args.hst_noise_model,
+                'hst_prior_model': args.hst_prior_model,
+                'hst_sibling_prior': bool(args.hst_sibling_prior),
                 'pos_corr_model': (str(args.pos_corr_model) if args.pos_corr_model else None),
                 'indv_fit_version': INDV_FIT_VERSION,
             }
@@ -1875,7 +1921,8 @@ def main():
                     return False
                 if _cfg.get('gaia_package_key') != _gaia_pkey:     # 11-20: another model package / none (C4)
                     return False
-                return all(_cfg.get(_k) == _v
+                # 11-28: an indv fit written before 'hst_sibling_prior' was recorded ran without it (absent = False)
+                return all(_cfg.get(_k, False if _k == 'hst_sibling_prior' else None) == _v
                            for _k, _v in _want_params.items())
 
             _n_all = len(_indv_names)

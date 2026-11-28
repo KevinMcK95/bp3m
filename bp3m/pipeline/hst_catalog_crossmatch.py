@@ -295,6 +295,23 @@ def load_v1_good_pairs(v1_bp3m_dir: Optional[Path]) -> set[tuple[str, int]]:
     return pairs
 
 
+def inherit_hst_settings(run_cfg, upstream) -> dict:
+    """11-28: the HST noise / prior model / sibling settings of the alignment whose posterior this cross-match projects
+    with (bp3m.hst_prior.inherit_settings; an environment value that differs is a hard error; a run_config without the keys
+    leaves the process state as it was, with a WARNING)."""
+    from bp3m.hst_prior import inherit_settings
+    return inherit_settings(run_cfg, 'hst_catalog_crossmatch', upstream)
+
+
+def noise_covariances(meta, mag_all, cxx, cyy, cxy, idx, pos_err_floor):
+    """(cxx, cyy, cxy) copies with rows idx replaced by bp3m.hst_noise.covariance (the alignment loader's per-detection
+    model, catalogue 'mag' column as there; pos_err_floor = its extra floor).  A covered row without a magnitude is an error."""
+    from bp3m.hst_noise import covariance
+    cxx, cyy, cxy = np.array(cxx, float), np.array(cyy, float), np.array(cxy, float)
+    cxx[idx], cyy[idx], cxy[idx] = covariance(meta, np.asarray(mag_all, float)[idx], cxx[idx], cyy[idx], cxy[idx], pos_err_floor)
+    return cxx, cyy, cxy
+
+
 def _load_all_detections(field_dir: Path,
                          bp3m_results_dir: Optional[Path] = None,
                          v1_good_pairs: Optional[set] = None) -> Optional[pd.DataFrame]:
@@ -350,6 +367,10 @@ def _load_all_detections(field_dir: Path,
     except Exception:
         pass
     _floor = float(_run_cfg.get('pos_err_floor') or 0.0)
+    # 11-28: the source alignment's HST noise model (and prior / sibling settings) -- an environment value that differs is
+    # a hard error.  With a noise model, the per-detection covariances of the projected positions are the model's (as in
+    # the alignment's loader, bp3m.hst_noise.covariance; pos_err_floor is then its extra floor), not catalogue + floor.
+    _noise_on = inherit_hst_settings(_run_cfg, bp3m_dir.name)['hst_noise_model'] is not None
     _pc_set, _pcm = None, None
     if _run_cfg.get('pos_corr_table'):
         from bp3m.pos_corr import PseudoGDCSet
@@ -616,7 +637,7 @@ def _load_all_detections(field_dir: Path,
                 _am = _pcm.area_mag(tbl, _hdr_pcm)
                 if _am is not None:
                     _dm_area = np.nan_to_num(_am, nan=0.0)
-        if _floor > 0:
+        if _floor > 0 and not _noise_on:
             cat_cov_xx = cat_cov_xx + _floor ** 2
             cat_cov_yy = cat_cov_yy + _floor ** 2
         cat_mag_cal = np.asarray(tbl['mag_st_gdc'], float) + _dm_area
@@ -697,6 +718,10 @@ def _load_all_detections(field_dir: Path,
         idx = np.where(mask)[0]
         if len(idx) == 0:
             return None
+        if _noise_on:                       # 11-28: the alignment's HST noise model on the projected detections
+            cat_cov_xx, cat_cov_yy, cat_cov_xy = noise_covariances(
+                dict(instrument=instrument, detector=detector, filter=flt), np.asarray(tbl['mag'], float),
+                cat_cov_xx, cat_cov_yy, cat_cov_xy, idx, _floor)
 
         r_j, C_r_j = r_vecs[sub_name]
 
