@@ -298,6 +298,15 @@ class PosCorrBasis:
             for jf in sorted(glob.glob(os.path.join(mlp_dir, 'mlp_*.json'))):
                 if '_epoch' in os.path.basename(jf): continue
                 jm = json.load(open(jf)); zm = np.load(jf[:-5] + '.npz'); nl = len([k for k in zm.files if k.startswith('W')])
+                fv = int(jm.get('feat_version', 1))
+                if fv not in _MLP_NF: raise ValueError(f'pos_corr_basis: {jf}: unknown MLP feature version {fv}')
+                if int(jm.get('nf', _MLP_NF[fv])) != _MLP_NF[fv] or zm['W0'].shape[0] != _MLP_NF[fv] + len(jm['filters']):
+                    raise ValueError(f'pos_corr_basis: {jf}: feature version {fv} expects {_MLP_NF[fv]} inputs + {len(jm["filters"])} filters, '
+                                     f'the network has {zm["W0"].shape[0]}')
+                if fv >= 2:     # 11-27 (v13 MLP): must be applied on the basis it was trained on (dir + tag)
+                    bd, _, bt = str(jm['basis']).rpartition(':')
+                    if os.path.realpath(bd) != os.path.realpath(d) or bt != tag:
+                        raise ValueError(f'pos_corr_basis: MLP {jf} was trained on {jm["basis"]}, not on this basis {d}:{tag}')
                 self.mlp[jm['det']] = (jm, [(zm[f'W{i}'], zm[f'b{i}']) for i in range(nl)])
             if not self.mlp: raise FileNotFoundError(f'pos_corr_basis: no mlp_*.json in {mlp_dir}')
         files = sorted(glob.glob(os.path.join(d, f'basis_*_{tag or "*"}.json')))
@@ -381,13 +390,27 @@ class PosCorrBasis:
         return area_mag(lambda t: self.bias(t, hdr, orbit=orbit), tbl, h=h)
 
 
+_MLP_NF = {1: 19, 2: 25}      # MLP input features per feature version (+ the filter one-hot)
+
+
+def _mlp_amp_features(x, y_chip, chip):
+    """Feature version 2 (v13 MLP, hst_dist_corr/ml/v13a/src_mlp/feat_v13.py): amplifier one-hot A-D (_amp), parallel readout
+    distance (ext 1: y_chip, ext 4: 2048 - y_chip) / 2048 and serial readout distance min(x, 4096 - x) / 2048 (= _readout)."""
+    n = len(x); a = _amp(x, chip); oh = np.zeros((n, 4)); oh[np.arange(n), a] = 1.0
+    return np.column_stack([oh, np.where(chip == 1, y_chip, 2048.0 - y_chip) / 2048.0, np.minimum(x, 4096.0 - x) / 2048.0])
+
+
 def _mlp_residual(mm, filt, x, y_chip, chip, year, dm, lsky, oz):
     """GDC v8 residual g (px, raw frame) of the ml/v8 MLP on top of a basis: features exactly as ml/v8/mlp_data.features
     (x/4096, y_chip/2048, c4, (yr-2016)/10, dm/8, lsky, sin/cos 2pi phase x/y, 9 scaled orbit features) + filter one-hot;
-    g = MLP(z) - MLP(z_anchor) with the anchor at x 2048, y_chip 1024, chip 1, dm 0, phase 0 (t, sky, orbit kept)."""
+    g = MLP(z) - MLP(z_anchor) with the anchor at x 2048, y_chip 1024, chip 1, dm 0, phase 0 (t, sky, orbit kept).
+    Feature version 2 (11-27, v13 MLP): + amplifier one-hot and parallel / serial readout distance (_mlp_amp_features), the anchor
+    (from the run's json) sets them consistently (amp D, 0.5, 1.0)."""
     jm, params = mm; n = len(x); phx = np.mod(x, 1.0); phy = np.mod(y_chip, 1.0)
     Z = np.column_stack([x / 4096.0, y_chip / 2048.0, (chip == 4).astype(float), np.full(n, (year - 2016.0) / 10.0), dm / 8.0, lsky,
                          np.sin(2 * np.pi * phx), np.cos(2 * np.pi * phx), np.sin(2 * np.pi * phy), np.cos(2 * np.pi * phy), oz]).astype(float)
+    if int(jm.get('feat_version', 1)) >= 2:
+        Z = np.c_[Z, _mlp_amp_features(x, y_chip, chip)]
     oh = np.zeros((n, len(jm['filters']))); oh[:, jm['filters'].index(filt)] = 1.0; Z = np.c_[Z, oh]
     Za = Z.copy()
     for c, v in jm['anchor'].items(): Za[:, int(c)] = v
