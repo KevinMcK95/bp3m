@@ -1,0 +1,225 @@
+"""Settings provenance of a BP3M stage (11-28 settings-propagation audit, Phase 1, fix 3: A14, A15, E1, E3, E4, F3, F12, F13).
+
+The rule (user 11-28): a result-affecting setting is recorded at the stage that sets it and inherited downstream; a downstream
+value that DIFFERS from the record is a hard error.  Old run_configs without the key keep today's behaviour with a WARNING.
+
+This module covers the two kinds of setting that had no record before:
+
+* BP3M_* environment variables.  env_record() (written as run_config 'bp3m_env') lists EVERY BP3M_* variable in effect,
+  split into
+    result_affecting : change the ALIGNMENT result (ALIGN_ENV).  Any stage that reuses an alignment (v2, cross-match, pop
+                       fit, standalone CTE / rotation) must run with the same values: check_env() hard-errors on a
+                       difference (a variable set on one side only is a difference).  Many are read at import time, so the
+                       downstream stage cannot "inherit" them by setting the environment: it must be started with them.
+    managed          : have their own recorded key and resolver (Gaia model / files / package, HST noise / prior / sibling,
+                       telescopes, Gaia-only stars): recorded here for provenance, compared by their own resolver.
+    stage            : result-affecting only in the stage that reads them (pop-fit membership switches, the LVD directory):
+                       recorded in that stage's run_config, never compared with the alignment's.
+    other            : known not to change results (memory / speed switches, caches, log paths), recorded only.
+    unknown          : BP3M_* names this module does not know: recorded, and a difference downstream is a WARNING (add the
+                       name to one of the lists).
+* Model files.  model_files() (run_config 'model_file_sha256': {role: {path: sha256}}) hashes the HST noise model, the HST
+  prior model, every file of the learned GDC correction (basis / MLP / normalization / gauge reference), the Euclid store
+  sidecars / calibration and the QSO anchor files.  check_files() hard-errors when a recorded file changed or vanished.
+"""
+from __future__ import annotations
+
+import glob
+import hashlib
+import os
+from pathlib import Path
+
+ALIGN_ENV = frozenset((
+    'BP3M_EUCLID_ALLQUADS', 'BP3M_EUCLID_ALLUNITS', 'BP3M_EUCLID_ANCHOR', 'BP3M_EUCLID_ANCHOR_LABEL',
+    'BP3M_EUCLID_ANCHOR_PMTOL', 'BP3M_EUCLID_ANCHOR_RESCUE', 'BP3M_EUCLID_CLASSMATCH', 'BP3M_EUCLID_EXPFRAME',
+    'BP3M_EUCLID_EXTRA_DIR', 'BP3M_EUCLID_FLOOR_MAS', 'BP3M_EUCLID_GAIA2P', 'BP3M_EUCLID_GAIA_LIST',
+    'BP3M_EUCLID_GROUP_SIGMA', 'BP3M_EUCLID_MAGGATE', 'BP3M_EUCLID_MAGGATE_HSTCOLOUR', 'BP3M_EUCLID_ONLY',
+    'BP3M_EUCLID_QUAD_LIST', 'BP3M_EUCLID_SATFRAG', 'BP3M_EUCLID_TEST3', 'BP3M_EUCLID_TEST3_CLASSES',
+    'BP3M_EUCLID_TEST3_PT', 'BP3M_EUCLID_V2', 'BP3M_EV2_GATE_PMAX', 'BP3M_EV2_NO_PREFILTER', 'BP3M_EV2_RECOVERED_META',
+    'BP3M_EV2_SEED_MAXERR_AS', 'BP3M_EV2_SEED_NDET2', 'BP3M_EV2_SEED_TRUTH', 'BP3M_GAIA_MAGGATE', 'BP3M_GAIA_POSGATE',
+    'BP3M_GAIA_POSGATE_LABEL', 'BP3M_GAIA_POSGATE_N', 'BP3M_LEGACY_GROUND_PRIOR',
+))
+MANAGED_ENV = frozenset((
+    'BP3M_GAIA_MODEL', 'BP3M_GAIA_FILES', 'BP3M_GAIA_PACKAGE', 'BP3M_GAIA_KPOS', 'BP3M_HST_NOISE_MODEL',
+    'BP3M_HST_NOISE_UNCOVERED_FLOOR', 'BP3M_HST_PRIOR_MODEL', 'BP3M_HST_SIBLING_PRIOR', 'BP3M_TELESCOPES',
+    'BP3M_GAIA_ONLY_STARS', 'BP3M_GAIA_ONLY_CENTRE', 'BP3M_GAIA_ONLY_RADIUS_DEG', 'BP3M_GAIA_ONLY_VETO_MISSING',
+    'BP3M_ACK_LEGACY_REFERENCE_DOMAIN',
+))
+STAGE_ENV = frozenset((
+    'BP3M_MEMBER_COND_PLX', 'BP3M_MEMBER_MAX_RELL_RH', 'BP3M_MEMBER_RELL_KEY', 'BP3M_MEMBER_RELL_SHAPE',
+    'BP3M_POPFIT_NO_MEMBER_FALLBACK', 'BP3M_LVD_DIR',
+))
+OTHER_ENV = frozenset((
+    'BP3M_HOME', 'BP3M_KALL_CHUNK_GB', 'BP3M_MEMOPT', 'BP3M_MEMOPT_CHOL', 'BP3M_MEMOPT_LU', 'BP3M_POST_PERSTAR',
+    'BP3M_SCHUR_PAIR_MAJOR', 'BP3M_REQUIRE_CACHED', 'BP3M_GAIA_SYNC', 'BP3M_GAIA_SYNC_TIMEOUT', 'BP3M_XMATCH_RETRY_FAILED',
+    'BP3M_POPFIT_OUT_TAG', 'BP3M_PERSPECTIVE_CHECK', 'BP3M_EUCLID_SATFRAG_LOG', 'BP3M_EV2_FARLINK_DIAG',
+    'BP3M_GAIAHUB_ROOT', 'BP3M_GAIA_KPOS_NONE_TEST',
+    'BP3M_READMIT_DOMAIN',          # 11-28 (E2): the re-admitted-row domain cut is unconditional; the switch is a no-op now
+))
+_CLASSES = (('result_affecting', ALIGN_ENV), ('managed', MANAGED_ENV), ('stage', STAGE_ENV), ('other', OTHER_ENV))
+
+
+def env_record(environ=None) -> dict:
+    """Every BP3M_* variable in effect, by class (see the module docstring).  Unknown names are listed under 'unknown'."""
+    env = os.environ if environ is None else environ
+    allv = {k: str(v) for k, v in env.items() if k.startswith('BP3M_')}
+    out = {name: {k: allv[k] for k in sorted(allv) if k in names} for name, names in _CLASSES}
+    out['unknown'] = {k: allv[k] for k in sorted(allv) if not any(k in names for _, names in _CLASSES)}
+    if out['unknown']:
+        print(f"  WARNING: BP3M_* environment variable(s) not classified in bp3m.run_provenance (recorded under 'unknown', "
+              f"not enforced downstream): {sorted(out['unknown'])}")
+    return out
+
+
+def check_env(cfg, stage: str, upstream: str, environ=None) -> list:
+    """Hard error unless the result-affecting BP3M_* environment equals the one the upstream stage recorded ('bp3m_env').
+    A run_config without the record (before 11-28): WARNING (not verifiable).  Returns the list of differing UNKNOWN names
+    (a WARNING, not an error)."""
+    env = os.environ if environ is None else environ
+    rec = (cfg or {}).get('bp3m_env')
+    cur = {k: str(env[k]) for k in ALIGN_ENV if k in env}
+    if rec is None:
+        print(f"  WARNING: {stage}: the {upstream} run_config.json records no bp3m_env (run before 11-28): the result-affecting "
+              f"BP3M_* environment could NOT be verified against it (in effect now: "
+              f"{', '.join(f'{k}={v}' for k, v in sorted(cur.items())) or 'none'})")
+        return []
+    r = {k: str(v) for k, v in (rec.get('result_affecting') or {}).items()}
+    diff = [(k, r.get(k), cur.get(k)) for k in sorted(set(r) | set(cur)) if r.get(k) != cur.get(k)]
+    if diff:
+        raise SystemExit(f"{stage}: result-affecting BP3M_* environment differs from the {upstream} alignment's record "
+                         + '; '.join(f"{k}: recorded {a!r}, now {b!r}" for k, a, b in diff)
+                         + " (unset = None).  Run this stage with exactly the alignment's environment.")
+    ru = {k: str(v) for k, v in (rec.get('unknown') or {}).items()}
+    cu = {k: str(v) for k, v in env.items() if k.startswith('BP3M_') and not any(k in n for _, n in _CLASSES)}
+    udiff = [k for k in sorted(set(ru) | set(cu)) if ru.get(k) != cu.get(k)]
+    if udiff:
+        print(f"  WARNING: {stage}: unclassified BP3M_* variable(s) differ from the {upstream} record: {udiff} "
+              f"(classify them in bp3m.run_provenance)")
+    return udiff
+
+
+def sha256(path) -> str:
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(1 << 20), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _hash_paths(paths) -> dict:
+    out = {}
+    for p in paths:
+        if p and os.path.isfile(str(p)):
+            rp = os.path.realpath(str(p))
+            out[rp] = sha256(rp)
+    return out
+
+
+def gdc_model_files(spec) -> list:
+    """Every file the learned GDC correction spec reads: 'DIR[:TAG[:noorbit]][+mlp:MLPDIR][#gauge=...,gauge_ref=REF]'.
+    REF = 'prior:PATH' (prior-centre model; its own base_ref is followed) or another correction spec."""
+    if not spec or str(spec).strip().lower() == 'none':
+        return []
+    from bp3m.pos_corr_gauge import split_spec
+    base, _mode, ref = split_spec(str(spec), with_ref=True)
+    base, _, mlp = str(base).partition('+mlp:')
+    parts = base.split(':'); d = parts[0]; tag = parts[1] if len(parts) > 1 else ''
+    files = []
+    if glob.glob(os.path.join(d, 'basis_*.json')):
+        for jf in sorted(glob.glob(os.path.join(d, f'basis_*_{tag or "*"}.json'))):
+            files += [jf, jf[:-5] + '.npz']
+        files.append(os.path.join(d, 'normalization.json'))
+    else:                                                   # MLP / other model dir: everything at its top level
+        files += sorted(glob.glob(os.path.join(d, '*.json')) + glob.glob(os.path.join(d, '*.npz')))
+    if mlp:
+        files += sorted(glob.glob(os.path.join(mlp, 'mlp_*.json')) + glob.glob(os.path.join(mlp, 'mlp_*.npz')))
+    if ref:
+        if ref.startswith('prior:'):
+            pth = ref[len('prior:'):]
+            files.append(pth)
+            try:
+                import json
+                bref = json.load(open(pth)).get('base_ref')
+            except Exception:
+                bref = None
+            if bref:
+                files += gdc_model_files(bref)
+        else:
+            files += gdc_model_files(ref)
+    return [f for f in files if os.path.isfile(f)]
+
+
+def store_files(root) -> list:
+    """Euclid / ground store sidecars and calibration files at the store root (units.csv + every top-level *.json)."""
+    if not root or not os.path.isdir(str(root)):
+        return []
+    r = str(root)
+    return sorted([os.path.join(r, 'units.csv')] + glob.glob(os.path.join(r, '*.json')))
+
+
+def model_files(pos_corr_model=None, ground_roots=(), qso_anchor_files=(), extra=None) -> dict:
+    """{role: {realpath: sha256}} of the model files in force (empty roles omitted)."""
+    from bp3m import hst_noise, hst_prior
+    roles = {
+        'hst_noise_model': _hash_paths([hst_noise.model_path()]),
+        'hst_prior_model': _hash_paths([hst_prior.model_path()]),
+        'gdc_model': _hash_paths(gdc_model_files(pos_corr_model)),
+        'ground_stores': _hash_paths([f for r in (ground_roots or ()) for f in store_files(r)]),
+        'qso_anchors': _hash_paths([str(p) for p in (qso_anchor_files or ())]),
+    }
+    for k, v in (extra or {}).items():
+        roles[k] = _hash_paths(v)
+    return {k: v for k, v in roles.items() if v}
+
+
+def check_files(cfg, stage: str, upstream: str, roles=None) -> None:
+    """Hard error when a model file recorded by the upstream stage changed (sha256) or no longer exists.  roles: restrict to
+    these roles (None = all).  No record (before 11-28): WARNING."""
+    rec = (cfg or {}).get('model_file_sha256')
+    if rec is None:
+        print(f"  WARNING: {stage}: the {upstream} run_config.json records no model_file_sha256 (run before 11-28): the model "
+              f"files (HST noise / prior, GDC, stores, anchors) could NOT be verified by content")
+        return
+    bad = []
+    for role, files in rec.items():
+        if roles is not None and role not in roles:
+            continue
+        for p, h in files.items():
+            if not os.path.isfile(p):
+                bad.append(f'{role}: {p} missing')
+            elif sha256(p) != h:
+                bad.append(f'{role}: {p} changed (sha256)')
+    if bad:
+        raise SystemExit(f"{stage}: model file(s) recorded by the {upstream} alignment changed since it ran: " + '; '.join(bad[:10])
+                         + (f' (+{len(bad) - 10} more)' if len(bad) > 10 else '') + ' -- re-align instead')
+
+
+def check_upstream(cfg, stage: str, upstream: str, roles=None) -> None:
+    """check_env + check_files (the usual pair for a stage that reuses an alignment)."""
+    check_env(cfg, stage, upstream)
+    check_files(cfg, stage, upstream, roles=roles)
+
+
+def announce_gaia_env(stage: str) -> None:
+    """F18 (11-28): say when the Gaia model / Gaia files come from the ENVIRONMENT (not a CLI flag): they silently changed every
+    Gaia-reading call of the process before."""
+    for k in ('BP3M_GAIA_MODEL', 'BP3M_GAIA_FILES'):
+        if os.environ.get(k):
+            print(f"  {stage}: {k} is set in the environment: {os.environ[k]}")
+
+
+def setting_from_record(cfg, key, cli_value, stage: str, upstream: str, legacy, same=None):
+    """Generic inheritance of one recorded setting (the 11-28 rule).
+      recorded + CLI given + differs -> SystemExit;  recorded -> the recorded value;
+      not recorded -> the CLI value if given, else `legacy` (the stage's pre-11-28 value) with a WARNING.
+    same(a, b): equality (default ==)."""
+    eq = same or (lambda a, b: a == b)
+    if key in (cfg or {}):
+        rec = cfg[key]
+        if cli_value is not None and not eq(cli_value, rec):
+            raise SystemExit(f"{stage}: {key} = {cli_value!r} (CLI) differs from the {upstream} alignment's recorded {rec!r}")
+        return rec
+    val = cli_value if cli_value is not None else legacy
+    print(f"  WARNING: {stage}: the {upstream} run_config.json records no {key} (run before 11-28): using {val!r} "
+          f"({'CLI' if cli_value is not None else 'pre-11-28 behaviour of this stage'}; not verifiable)")
+    return val

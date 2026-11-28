@@ -210,6 +210,10 @@ def main():
     if _v1_cfg_path.exists():
         import json as _json
         _v1_cfg = _json.load(open(_v1_cfg_path))
+    # 11-28 (fix 3): the v1 alignment's result-affecting BP3M_* environment and model files must be this run's
+    from bp3m import run_provenance as _prov
+    _prov.announce_gaia_env('bp3m-v2')
+    _prov.check_upstream(_v1_cfg if _v1_cfg_path.exists() else None, 'bp3m-v2', f'v1 ({bp3m_v1_dir.name})')
     from bp3m.gaia_model import resolve_inherited, resolve_inherited_files
     resolve_inherited_files(args.gaia_csv_override, _v1_cfg if _v1_cfg_path.exists() else None, 'bp3m-v2', 'v1 (BP3M_results)')
     resolve_inherited(args.gaia_model, _v1_cfg if _v1_cfg_path.exists() else None, 'bp3m-v2', 'v1 (BP3M_results)')

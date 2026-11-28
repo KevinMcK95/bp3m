@@ -1538,6 +1538,26 @@ def run_alignment_v2(
             "hst_enable_iter":   hst_enable_iter,
             "hst_max_pm_unc":    hst_max_pm_unc,
             "hst_max_per_image": hst_max_per_image,
+            # 11-28 (fix 2 / fix 3): the inherited v1 fit settings and this stage's provenance
+            "two_phase_align":   bool(two_phase_align),
+            "prefit_clean_iters": prefit_clean_iters,
+            "prefit_clean_sigma": prefit_clean_sigma,
+            "inflate_hst_errors": bool(inflate_hst_errors),
+            "no_align_prior":    bool(no_align_prior),
+            "exclude_2p_from_alignment": bool(exclude_2p_from_alignment),
+            "test_hysteresis_delta": test_hysteresis_delta,
+            "min_align_demote":  min_align_demote,
+            "use_sparse":        bool(use_sparse),
+            "no_prefilter":      bool(no_prefilter),
+            "use_qso_anchors":   bool(qso_anchors_files),
+            "qso_anchors_files": [str(p) for p in (qso_anchors_files or [])],
+            "qso_anchors_injected": len(_qso_injected),
+            "v1_results_name":   _rd.v1(),
+            "xmatch_dir_name":   _rd.xmatch(),
+            "inherited_from_v1": inherited,
+            "bp3m_env":          __import__("bp3m.run_provenance", fromlist=["env_record"]).env_record(),
+            "model_file_sha256": __import__("bp3m.run_provenance", fromlist=["model_files"]).model_files(
+                pos_corr_model=pos_corr_model, qso_anchor_files=qso_anchors_files or ()),
         },
     )
 

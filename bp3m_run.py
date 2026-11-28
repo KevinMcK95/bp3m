@@ -941,6 +941,8 @@ def _run_indv_one(img_name, run_kw, indv_root, extra_cfg):
 
 
 def main():
+    from bp3m.run_provenance import announce_gaia_env as _announce_gaia_env
+    _announce_gaia_env('bp3m')         # 11-28 (F18): Gaia model / files inherited from the ENVIRONMENT are said out loud
     args = _parse_args()
     # 11-24 (src_1124_ev16) telescope mode: Gaia + the listed telescopes (bp3m.pipeline.telescopes); without hst every HST stage is off
     from bp3m.pipeline.telescopes import parse_telescopes as _tel_parse, uses_hst as _tel_hst

@@ -2446,6 +2446,9 @@ def run_pop_fit(
     gaia_model: "str | None" = None,
     gaia_csv_override: "list | None" = None,
     perspective: "dict | None" = None,
+    lvd_key: "str | None" = None,
+    lvd_dir: "str | None" = None,
+    lvd_params: "dict | None" = None,
 ) -> Path:
     """
     Run population PM fitting.
@@ -2495,6 +2498,11 @@ def run_pop_fit(
         )
     with open(_cfg_path) as _f:
         v1_cfg = json.load(_f)
+    # 11-28 (fix 3): the source alignment's result-affecting BP3M_* environment and model files must be this run's (the pop
+    # fit re-reads the environment and the model files itself: a difference used to change its results silently)
+    from bp3m import run_provenance as _prov
+    _prov.announce_gaia_env('bp3m-pop-fit')
+    _prov.check_upstream(v1_cfg, 'bp3m-pop-fit', bp3m_dir.name)
     # Gaia error model: the alignment's (recorded in its run_config), set before any worker pool exists
     from bp3m.gaia_model import resolve_inherited, resolve_inherited_files
     resolve_inherited_files(gaia_csv_override, v1_cfg, 'bp3m-pop-fit', bp3m_dir.name)
@@ -2650,8 +2658,17 @@ def run_pop_fit(
             _gs = v1_cfg.get('ground_surveys') or []
             if not _gs:
                 raise SystemExit('pop fit: the v1 run (telescopes without hst) records no ground_surveys')
-            gaia_catalog, _ = _tel_seed(data_root, field_name, _gcsv)
-            imgs, filtered_spi, gaia_catalog, _maps = _tel_join(data_root, field_name, gaia_catalog, stores_from_config(_gs))
+            # 11-28 (audit A11): seed from the Gaia tables the alignment RECORDED (telescope_gaia_tables); the resolved list must
+            # equal it (hard error otherwise).  Old run_configs without the record: the previous resolution + a WARNING.
+            _tg_rec = v1_cfg.get('telescope_gaia_tables')
+            gaia_catalog, _tg_now = _tel_seed(data_root, field_name, _tg_rec if _tg_rec else _gcsv)
+            if _tg_rec is None:
+                print("  WARNING: pop fit: the alignment recorded no telescope_gaia_tables: Gaia tables re-resolved (not verifiable)")
+            elif sorted(map(str, _tg_now)) != sorted(map(str, _tg_rec)):
+                raise SystemExit(f"pop fit: telescope-mode Gaia tables {_tg_now} differ from the alignment's {_tg_rec}")
+            _stores_tel = stores_from_config(_gs)
+            check_euclid_stores(v1_cfg, [st for st, _i in _stores_tel], bp3m_dir.name)    # 11-28: same store calibration
+            imgs, filtered_spi, gaia_catalog, _maps = _tel_join(data_root, field_name, gaia_catalog, _stores_tel)
             star_id_to_idx, image_names, star_in_image = _maps
             _miss = sorted(set(image_names) - set(v1_image_names)) if v1_image_names else []
             if _miss:
@@ -4537,6 +4554,39 @@ def run_pop_fit(
             **__import__('bp3m.hst_prior', fromlist=['current_settings']).current_settings(),   # 11-28 (inherited)
             'member_sigma_clip': member_sigma_clip,
             **({} if _PERSP is None else {'perspective': _PERSP['meta']}),
+            # 11-28 (audit F12 / F13): provenance of the pop fit's own inputs and switches
+            'source_alignment_dir': str(bp3m_dir),
+            'source_alignment_run_config_sha256': _prov.sha256(_cfg_path),
+            'data_source': data_source,
+            'member_seed_csv': (str(member_seed_csv) if member_seed_csv is not None else None),
+            'member_seed_md5': (__import__('hashlib').md5(Path(member_seed_csv).read_bytes()).hexdigest()
+                                if member_seed_csv is not None and Path(member_seed_csv).exists() else None),
+            'membership_options': {
+                'use_member_seed': bool(use_member_seed), 'freeze_member_seed': bool(freeze_member_seed),
+                'seed_preclip': seed_preclip, 'seed_preclip_max_sigma': seed_preclip_max_sigma,
+                'photometric_veto': (str(photometric_veto) if photometric_veto else None),
+                'z_threshold': z_threshold, 'member_sigma_clip': member_sigma_clip, 'pm_sys_floor': pm_sys_floor,
+                'max_sigma_free_pm': max_sigma_free_pm, 'fit_members_only': bool(fit_members_only),
+                'members_hst_only': bool(members_hst_only), 'members_5p_only': bool(members_5p_only),
+                'member_prior_csv': member_prior_csv, 'member_prior_col': member_prior_col,
+                'member_prior_id_col': member_prior_id_col, 'member_prior_clip': member_prior_clip,
+                'member_prior_missing': member_prior_missing, 'member_prior_bg_floor': member_prior_bg_floor,
+                'keep_untrusted_members': bool(keep_untrusted_members), 'member_bp_rp_min': member_bp_rp_min,
+                'member_bp_rp_max': member_bp_rp_max, 'mu_pop_prior_from_modes': bool(mu_pop_prior_from_modes),
+                'freeze_mu_pop_init': bool(freeze_mu_pop_init)},
+            'lvd_key': lvd_key, 'lvd_dir': lvd_dir, 'lvd_params': lvd_params,
+            'mu_pop_init': (list(map(float, mu_pop_init)) if mu_pop_init is not None else None),
+            'mu_pop_init_source': mu_pop_init_source,
+            'n_iter_alpha': n_iter_alpha, 'n_iter_phase4': n_iter_phase4, 'phase4_mode': phase4_mode,
+            'fit_plx_offset': bool(fit_plx_offset),
+            'cte': {'fit_cte': bool(fit_cte), 'fit_cte_v2': bool(fit_cte_v2), 'cte_v2_n_iter': cte_v2_n_iter,
+                    'cte_v2_time_order': cte_v2_time_order, 'cte_v2_group': cte_v2_group,
+                    'cte_v2_sigma_gamma': cte_v2_sigma_gamma, 'cte_v2_method': cte_v2_method,
+                    'cte_v2_sigma_filter': cte_v2_sigma_filter, 'cte_mag_poly_order': cte_mag_poly_order,
+                    'cte_spatial_order': cte_spatial_order, 'cte_time_poly_order': cte_time_poly_order,
+                    'cte_n_iter': cte_n_iter},
+            'exclude_2p_from_alignment': v1_exclude_2p, 'inflate_hst_errors': v1_inflate,
+            'bp3m_env': _prov.env_record(),
             'mu_pop_ra': float(mu_pop_current[0]),
             'mu_pop_dec': float(mu_pop_current[1]),
             'n_members': int(len(member_sidx)),
@@ -5289,6 +5339,9 @@ def main(argv=None):
         gaia_model=args.gaia_model,
         gaia_csv_override=args.gaia_csv_override,
         perspective=_perspective,
+        lvd_key=args.lvd_key,
+        lvd_dir=(_lvd_dir if args.lvd_key is not None else None),
+        lvd_params=({k: (list(v) if isinstance(v, tuple) else v) for k, v in _lvd.items()} if _lvd else None),
     )
 
     # Save the command only on successful completion so interrupted runs
