@@ -44,11 +44,15 @@ def test_image_prior_chip_off_identical_and_on_mapped():
 
 def _fake_solver(names, metas, n_chip=2):
     s = BP3MSolver.__new__(BP3MSolver); s.image_names = names; s.images = dict(zip(names, metas)); s.N_CHIP = n_chip; s.N_R = 6 + n_chip
-    s._img_data = {n: dict(r_prior=np.arange(s.N_R, dtype=float) * (i + 1) * 1e-3) for i, n in enumerate(names)}
+    s._img_data = {}
+    for i, (n, m) in enumerate(zip(names, metas)):          # 11-28: the hierarchical sibling form needs the per-image priors
+        rp, P = _make_image_prior(m, n_chip=n_chip)
+        s._img_data[n] = dict(r_prior=rp + np.arange(s.N_R, dtype=float) * (i + 1) * 1e-6, C_r_prior_inv=P)
     return s
 
 
 def test_sibling_grouping_and_weights():
+    """11-28 (H11): groups as before; the group precision is the hierarchical one (per-image marginal = the image prior)."""
     HP.set_model(F)
     t0 = MJD(2015.0); mn = 1 / 1440
     names = ['jabc01a1q', 'jabc01a2q', 'jabc01a3q', 'jabc01b1q', 'jabc01b2q', 'jabc02a1q', 'jabc01c1q']
@@ -56,17 +60,19 @@ def test_sibling_grouping_and_weights():
              _meta(mjd=t0 + 95 * mn), _meta(mjd=t0 + 105 * mn),                        # orbit 2 (gap 75 min): 2 images
              _meta(mjd=t0 + 5 * mn),                                                   # other visit: alone
              _meta(mjd=t0 + 15 * mn, filt='F814W')]                                    # other filter: alone
-    HP.set_sibling(False); s = _fake_solver(names, metas); s._build_sibling_couplings(); assert s._sib_couplings == []   # off = none
+    HP.set_sibling(False); s = _fake_solver(names, metas); s._build_sibling_couplings(); assert s._sib_groups == []   # off = none
     HP.set_sibling(True); s = _fake_solver(names, metas); s._build_sibling_couplings()
-    pairs = sorted((i, j) for i, j, _ in s._sib_couplings)
-    assert pairs == [(0, 1), (0, 2), (1, 2), (3, 4)], pairs
-    w = json.load(open(F))['per_det']['ACS/WFC']['sibling']; L = s._sibling_precision(metas[0], w)
-    for i, j, Lc in s._sib_couplings:
-        assert np.allclose(Lc, L / (3 if i < 3 else 2))
-    # pointing and chip blocks
-    assert np.isclose(L[4, 4], w['sigma_pointing_mas'] ** -2)
-    th = 30 * DEG2RAD; A = np.array([[np.cos(th), np.sin(th)], [-np.sin(th), np.cos(th)]])
-    assert np.allclose(L[6:, 6:], np.linalg.inv(A @ np.diag(np.array(w['sigma_chip_px']) ** 2) @ A.T))
+    assert [list(g[0]) for g in s._sib_groups] == [[0, 1, 2], [3, 4]]
+    nr = s.N_R
+    for idx, D in s._sib_groups:                            # prior-only covariance of the group = each image's own prior
+        Hg = D.copy()
+        for k, j in enumerate(idx):
+            Hg[k*nr:(k+1)*nr, k*nr:(k+1)*nr] += s._img_data[names[j]]['C_r_prior_inv']
+        C = np.linalg.inv(Hg)
+        for k, j in enumerate(idx):
+            Ck = C[k*nr:(k+1)*nr, k*nr:(k+1)*nr]
+            T = np.linalg.inv(s._img_data[names[j]]['C_r_prior_inv']); dd = np.sqrt(np.outer(np.diag(T), np.diag(T)))
+            assert np.allclose(Ck / dd, T / dd, rtol=0, atol=1e-8)
     HP.set_sibling(False); HP.set_model(None)
 
 
@@ -74,19 +80,19 @@ def test_sibling_H_rhs_are_the_quadratic_prior():
     HP.set_model(F); HP.set_sibling(True)
     t0 = MJD(2015.0); names = ['jabc01a1q', 'jabc01a2q', 'jabc01a3q']
     s = _fake_solver(names, [_meta(mjd=t0 + k / 1440) for k in range(3)]); s._build_sibling_couplings(); nr = s.N_R
-    rng = np.random.default_rng(3); r = rng.normal(size=3 * nr) * 1e-3
+    rng = np.random.default_rng(3); r = np.concatenate([s._img_data[n]['r_prior'] for n in names]) + rng.normal(size=3 * nr) * 1e-5
     def E(r):
         e = 0.0
-        for i, j, L in s._sib_couplings:
-            di = r[i*nr:(i+1)*nr] - s._img_data[names[i]]['r_prior']; dj = r[j*nr:(j+1)*nr] - s._img_data[names[j]]['r_prior']
-            e += 0.5 * (di - dj) @ L @ (di - dj)
+        for idx, D in s._sib_groups:
+            dev = np.concatenate([r[j*nr:(j+1)*nr] - s._img_data[names[j]]['r_prior'] for j in idx])
+            e += 0.5 * dev @ D @ dev
         return e
     H = np.zeros((3 * nr, 3 * nr)); s._sib_add_H(H, nr); rhs = np.zeros(3 * nr); s._sib_add_rhs(rhs, r, nr)
-    h = 1e-7; g = np.array([(E(r + h * np.eye(3 * nr)[k]) - E(r - h * np.eye(3 * nr)[k])) / (2 * h) for k in range(3 * nr)])
-    assert np.allclose(rhs, -g, rtol=1e-5, atol=1e-6 * np.abs(g).max())
-    assert np.allclose(H @ np.ones(3 * nr) * 0, 0) and np.allclose(H, H.T)
-    # H equals the Hessian of E (E is quadratic): check on a random direction
-    v = rng.normal(size=3 * nr); assert np.isclose(v @ H @ v, 2 * (E(r + v) - E(r) - (-rhs) @ v), rtol=1e-6)
+    D = s._sib_groups[0][1]
+    dev = np.concatenate([r[j*nr:(j+1)*nr] - s._img_data[names[j]]['r_prior'] for j in range(3)])
+    assert np.allclose(H, D) and np.allclose(H, H.T) and np.allclose(rhs, -D @ dev)
+    v = rng.normal(size=3 * nr) * 1e-5                     # E is the quadratic with Hessian H and gradient -rhs
+    assert np.isclose(E(r + v) - E(r), (-rhs) @ v + 0.5 * v @ H @ v, rtol=1e-8)
     HP.set_sibling(False); HP.set_model(None)
 
 

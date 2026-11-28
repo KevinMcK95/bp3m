@@ -191,9 +191,11 @@ class BP3MSolverSparse(BP3MSolver):
                 _coo_block(cs2, cs,  -block.T)
 
         # 11-27 calib_priors: same-visit sibling coupling prior (dense blocks via COO; rhs as the dense solver)
-        for i_s, j_s, L_s in getattr(self, "_sib_couplings", ()):
-            a_s, b_s = i_s * nr, j_s * nr
-            _coo_block(a_s, a_s, L_s); _coo_block(b_s, b_s, L_s); _coo_block(a_s, b_s, -L_s); _coo_block(b_s, a_s, -L_s)
+        # (11-28: hierarchical group precision D, bp3m/solver.py _sibling_group_precision; block (a, b) of the group)
+        for idx_s, D_s in getattr(self, "_sib_groups", ()):
+            for a_k, i_s in enumerate(idx_s):
+                for b_k, j_s in enumerate(idx_s):
+                    _coo_block(i_s * nr, j_s * nr, D_s[a_k * nr:(a_k + 1) * nr, b_k * nr:(b_k + 1) * nr])
         self._sib_add_rhs(rhs, r_current, nr)
 
         # Build sparse CSC matrix

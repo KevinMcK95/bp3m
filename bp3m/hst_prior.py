@@ -12,6 +12,11 @@ per-image priors from it: v1 / v2 loaders, pop fit), and the scalar "skew with a
 (SIGMA_SKEW_CORRECTED for all images) is not applied.  Explicit --prior_sigma_* CLI values still win (logged).
 check_consistent(pos_corr_model) makes it a hard error to use the widths with another correction or gauge reference.
 The path travels in the environment (BP3M_HST_PRIOR_MODEL) and run_config.json ('hst_prior_model'; v2 / pop fit inherit).
+
+Same-visit SIBLING coupling prior (11-27; default ON since 11-28 whenever the model carries 'sibling' widths,
+resolve_sibling(); --no_hst_sibling_prior opts out with a warning): BP3M_HST_SIBLING_PRIOR in the environment, resolved value
+in run_config.json ('hst_sibling_prior').  Implemented in every solve path: dense / sparse solver, pop fit, rotation pop fit,
+CTE joint solve and the CTE v2 frozen-frame response.
 """
 from __future__ import annotations
 import json
@@ -125,11 +130,141 @@ def set_sibling(on):
     return bool(on)
 
 
+def sibling_on():
+    """The sibling prior setting in force (the environment carries it to workers / sub-stages)."""
+    return os.environ.get(SIB_ENV) == '1'
+
+
+def has_sibling_widths():
+    """True when an HST prior model is set and at least one of its detectors carries a 'sibling' block."""
+    return model_path() is not None and any(e.get('sibling') is not None for e in _STATE['spec']['per_det'].values())
+
+
+def resolve_sibling(requested):
+    """Resolve and set the sibling prior (11-28, user-approved: ON by default with a model that has sibling widths).
+
+    requested: True (--hst_sibling_prior), False (--no_hst_sibling_prior), None (default).
+      no prior model         -> off (unchanged behaviour); True is a hard error (nothing to take the widths from)
+      model, requested False -> off, with a WARNING (explicit opt-out)
+      model with sibling widths, None / True -> on
+      model WITHOUT any sibling widths: True -> hard error; None -> off (the default applies only to models that carry them)
+    Returns the resolved bool (record it in run_config.json as 'hst_sibling_prior')."""
+    if model_path() is None:
+        if requested:
+            raise ValueError('--hst_sibling_prior needs --hst_prior_model (calibrated sibling widths)')
+        return set_sibling(False)
+    if requested is False:
+        print(f'  WARNING: --no_hst_sibling_prior: the calibrated same-visit sibling prior of {_STATE["path"]} is OFF '
+              f'(explicit opt-out; the default with this model is on)')
+        return set_sibling(False)
+    if not has_sibling_widths():
+        if requested:
+            raise ValueError(f'--hst_sibling_prior: hst_prior_model {_STATE["path"]} has no "sibling" widths for any detector')
+        print(f'  hst_sibling_prior: off (hst_prior_model {_STATE["path"]} carries no sibling widths)')
+        return set_sibling(False)
+    print(f'  hst_sibling_prior: on ({"explicit" if requested else "default with this hst_prior_model"})')
+    return set_sibling(True)
+
+
 def sibling_widths(instrument, detector):
-    """dict of SIB_KEYS (one image about its visit mean) when the sibling prior is on and the model has them, else None."""
-    if os.environ.get(SIB_ENV) != '1':
+    """dict of SIB_KEYS (one image about its visit mean) when the sibling prior is on, else None.
+    On: a detector absent from the model's per_det gets no coupling (as it gets no per-detector widths, overlay());
+    a detector the model DOES calibrate but without a 'sibling' block is a hard error (no silent partial prior)."""
+    if not sibling_on():
         return None
     if model_path() is None:
         raise ValueError(f'{SIB_ENV}=1 needs an hst_prior_model with sibling widths')
     e = _STATE['spec']['per_det'].get(f'{instrument}/{detector}')
-    return None if e is None else e.get('sibling')
+    if e is None:
+        return None
+    if e.get('sibling') is None:
+        raise ValueError(f'hst sibling prior is on but hst_prior_model {_STATE["path"]} has no sibling widths for '
+                         f'{instrument}/{detector} (run with --no_hst_sibling_prior, or add the block to the model)')
+    return e['sibling']
+
+
+# ── 11-28: inheritance of the HST noise / prior / sibling settings by every consumer of an alignment ────────────────────
+HST_KEYS = ('hst_noise_model', 'hst_prior_model', 'hst_sibling_prior')
+_KEEP = 'keep'
+
+
+def _norm_model(v):
+    if v is None or str(v).strip().lower() in ('', 'none'):
+        return None
+    return os.path.realpath(str(v))
+
+
+def current_settings():
+    """The HST noise model, prior model and sibling setting in force in this process (as _save_results records them)."""
+    from bp3m import hst_noise
+    return {'hst_noise_model': hst_noise.model_path(), 'hst_prior_model': model_path(), 'hst_sibling_prior': sibling_on()}
+
+
+def inherit_settings(cfg, stage, upstream, cli=None, legacy=_KEEP):
+    """Set this process's HST noise model / prior model / sibling prior from the upstream alignment's run_config (user
+    11-28: a downstream stage uses EXACTLY the alignment's settings, as prior_hyperparams_cli is inherited).
+
+    cfg      : the upstream run_config.json dict (None / {} = no run_config).
+    stage    : name of this stage (messages); upstream: which run_config (messages).
+    cli      : explicit values given to this stage, {key: value}; None / absent = not given.  Models: a path or 'none';
+               sibling: True / False.  The environment at call time counts as explicit too (BP3M_HST_NOISE_MODEL /
+               BP3M_HST_PRIOR_MODEL set, BP3M_HST_SIBLING_PRIOR=1).
+    legacy   : for a key the run_config does not record (runs before 11-28): 'keep' (leave the process state, i.e. the
+               stage's behaviour before 11-28) or {key: value} to set (the stage's pre-11-28 action).  A WARNING says the
+               setting could not be verified.
+
+    Recorded key + an explicit value that differs -> SystemExit (never a silent override: re-align instead).
+    Returns current_settings() after resolution."""
+    from bp3m import hst_noise
+    cfg = cfg or {}
+    cli = dict(cli or {})
+    env = {'hst_noise_model': os.environ.get(hst_noise.ENV) or None, 'hst_prior_model': os.environ.get(ENV) or None,
+           'hst_sibling_prior': True if os.environ.get(SIB_ENV) == '1' else None}
+    setters = {'hst_noise_model': hst_noise.set_model, 'hst_prior_model': set_model, 'hst_sibling_prior': set_sibling}
+    missing = []
+    for k in HST_KEYS:                                   # models first: the sibling check needs the prior model
+        if k in cfg:
+            rec = bool(cfg[k]) if k == 'hst_sibling_prior' else _norm_model(cfg[k])
+            for src, val in (('CLI', cli.get(k)), ('environment', env[k])):
+                if val is None:
+                    continue
+                v = bool(val) if k == 'hst_sibling_prior' else _norm_model(val)
+                if v != rec:
+                    raise SystemExit(f'{stage}: {k} = {v!r} ({src}) differs from the {upstream} alignment\'s recorded '
+                                     f'{rec!r}; a downstream stage must use exactly the alignment\'s settings (re-align '
+                                     f'from indv with the new setting instead)')
+            if k == 'hst_sibling_prior' and rec and model_path() is None:
+                raise SystemExit(f'{stage}: {upstream} run_config records hst_sibling_prior=true without an hst_prior_model')
+            setters[k](rec)
+            if k == 'hst_sibling_prior' and rec and not has_sibling_widths():
+                raise SystemExit(f'{stage}: {upstream} ran with the sibling prior but hst_prior_model {model_path()} '
+                                 f'now carries no sibling widths')
+        else:
+            missing.append(k)
+            if legacy != _KEEP and k in legacy:
+                setters[k](legacy[k])
+    if missing:
+        how = 'process state left as is' if legacy == _KEEP else 'pre-11-28 behaviour of this stage'
+        print(f'  WARNING: {stage}: the {upstream} run_config.json records no {", ".join(missing)} (run before 11-28): '
+              f'these HST settings could NOT be verified against the alignment ({how}: '
+              + ', '.join(f'{k}={v}' for k, v in current_settings().items() if k in missing) + ')')
+    res = current_settings()
+    rec_k = [k for k in HST_KEYS if k in cfg]
+    if rec_k:
+        print(f'  {stage}: HST settings from the {upstream} alignment: ' + ', '.join(f'{k}={res[k]}' for k in rec_k))
+    return res
+
+
+def check_recorded(cfg, stage, upstream):
+    """11-28: for a stage that runs with its OWN settings but takes results from an upstream fit (the joint v1 warm-started
+    from indv fits): the upstream's recorded HST settings must equal the ones in force here (SystemExit otherwise).
+    Returns the keys the upstream run_config does not record (pre-11-28: not verifiable; the caller warns)."""
+    cur = current_settings(); missing = []
+    for k in HST_KEYS:
+        if k not in (cfg or {}):
+            missing.append(k); continue
+        rec = bool(cfg[k]) if k == 'hst_sibling_prior' else _norm_model(cfg[k])
+        if rec != cur[k]:
+            raise SystemExit(f'{stage}: {upstream} was fitted with {k}={rec!r} but this run uses {cur[k]!r}; refit it '
+                             f'(--force_indv_refit) or run with its settings')
+    return missing

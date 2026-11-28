@@ -30,6 +30,15 @@ import sys
 from pathlib import Path
 
 
+def inherit_hst_settings(v1_cfg, hst_noise_model_cli=None):
+    """11-28: the v1 alignment's HST noise model / prior model / sibling prior (bp3m.hst_prior.inherit_settings); a
+    --hst_noise_model that differs from the recorded one is a hard error.  Pre-11-28 v1 run_configs: the old v2 behaviour
+    (noise: --hst_noise_model else none; prior model: none; sibling: off) + a WARNING."""
+    from bp3m.hst_prior import inherit_settings
+    return inherit_settings(v1_cfg, 'bp3m-v2', 'v1 (BP3M_results)', cli={'hst_noise_model': hst_noise_model_cli},
+                            legacy={'hst_noise_model': hst_noise_model_cli, 'hst_prior_model': None, 'hst_sibling_prior': False})
+
+
 def main():
     parser = argparse.ArgumentParser(
         prog='bp3m-v2',
@@ -75,7 +84,8 @@ def main():
                              'the v1 run\'s value from BP3M_results/run_config.json, else 0.05')
     parser.add_argument('--hst_noise_model', type=str, default=None,
                         help='HST noise model (bp3m --hst_noise_model, bp3m/hst_noise.py). Default: the v1 run\'s value '
-                             'from BP3M_results/run_config.json; "none" disables.')
+                             'from BP3M_results/run_config.json; a value that differs from the recorded one is a hard '
+                             'error (11-28: v2 uses exactly the v1 settings).')
     parser.add_argument('--pos_corr_table', type=str, default=None,
                         help='Comma-separated pseudo-GDC npz table(s) (bp3m --pos_corr_table), '
                              'applied in memory at catalog load. Default: whatever the v1 run '
@@ -203,13 +213,11 @@ def main():
     from bp3m.gaia_model import resolve_inherited, resolve_inherited_files
     resolve_inherited_files(args.gaia_csv_override, _v1_cfg if _v1_cfg_path.exists() else None, 'bp3m-v2', 'v1 (BP3M_results)')
     resolve_inherited(args.gaia_model, _v1_cfg if _v1_cfg_path.exists() else None, 'bp3m-v2', 'v1 (BP3M_results)')
-    # 11-27: HST noise model mirrors v1 (an explicit --hst_noise_model, or 'none', overrides it)
-    from bp3m.hst_noise import set_model as _hn_set
-    if args.hst_noise_model is None:
-        args.hst_noise_model = _v1_cfg.get('hst_noise_model')
-        if args.hst_noise_model:
-            print(f"  hst_noise_model not specified — using v1 value: {args.hst_noise_model}")
-    args.hst_noise_model = _hn_set(args.hst_noise_model)
+    # 11-28: HST noise model / prior model / sibling prior = exactly the v1 alignment's (recorded in its run_config);
+    # an explicit --hst_noise_model (or environment value) that differs is a hard error.  v1 run_configs from before
+    # 11-28 do not record them: pre-11-28 behaviour (noise: --hst_noise_model else none; prior model: none; sibling:
+    # off) with a WARNING that they could not be verified.
+    args.hst_noise_model = inherit_hst_settings(_v1_cfg, args.hst_noise_model)['hst_noise_model']
     for _key, _default in (('poly_order', 1), ('pos_err_floor', 0.05), ('pos_corr_table', None),
                            ('fit_chip_offset', False), ('pos_corr_model', None),
                            ('n_iter', 20), ('clip_sigma', 4.5)):
@@ -242,12 +250,7 @@ def main():
     # corrected skew width when a model is set and v1 recorded nothing.
     # 11-27: the v1 CLI-level widths (None -> per-image meta / --hst_prior_model); pre-11-27 runs: the resolved values (old behaviour)
     _hp = (_v1_cfg['prior_hyperparams_cli'] if 'prior_hyperparams_cli' in _v1_cfg else _v1_cfg.get('prior_hyperparams')) or {}
-    from bp3m.hst_prior import set_model as _hp_set
-    if _hp_set(_v1_cfg.get('hst_prior_model')):
-        print(f"  hst_prior_model from v1: {_v1_cfg.get('hst_prior_model')}")
-    from bp3m.hst_prior import set_sibling as _hp_sib
-    if _hp_sib(bool(_v1_cfg.get('hst_sibling_prior', False))):
-        print("  hst_sibling_prior from v1: on")
+    # (hst_prior_model / hst_sibling_prior: set above from v1 by inherit_settings, 11-28)
     _prior_kw = {k_out: _hp[k_in] for k_in, k_out in (
         ('sigma_rot_deg', 'prior_sigma_rot_deg'), ('sigma_scale', 'prior_sigma_scale'),
         ('sigma_skew', 'prior_sigma_skew'), ('sigma_pointing_mas', 'prior_sigma_pointing'),

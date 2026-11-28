@@ -438,6 +438,16 @@ def compute_rotation_offsets_jacobian(
 # This is exact for fixed rotation (fit_f=False, fit_theta=False).
 # The 4D extension for free f/θ is deferred.
 
+def inherit_hst_settings(v1_cfg, pos_corr_model, upstream='BP3M_results'):
+    """11-28: as run_pop_fit.inherit_hst_settings, but a pre-11-28 run_config leaves the process state untouched (this
+    path never set these before) + a WARNING."""
+    from bp3m.hst_prior import inherit_settings, check_consistent
+    res = inherit_settings(v1_cfg, 'bp3m-pop-fit-rotation', upstream)
+    if res['hst_prior_model'] and 'hst_prior_model' in (v1_cfg or {}):   # inherited widths: only with their correction model
+        check_consistent(pos_corr_model)
+    return res
+
+
 def _joint_solve_pop_rot(
     solver,
     image_names: list[str],
@@ -595,8 +605,6 @@ def _joint_solve_pop_rot(
         if not fix_r:
             XCsX = np.einsum('nki,nkl,nlj->ij',
                              X[use_fit], Cs_inv[use_fit], X[use_fit])
-            if getattr(solver, '_sib_couplings', None):   # 11-27: sibling prior not implemented in this solve path (fail loudly)
-                raise NotImplementedError('the calibrated sibling prior (--hst_sibling_prior) is not implemented in this solve path')
             H_rr_block[cs:cs + nr, cs:cs + nr] += XCsX + d['C_r_prior_inv']
             XCs_xresid[img] = np.einsum('nki,nkl,nl->ni',
                                          X[use_fit], Cs_inv[use_fit], x_resid[use_fit])
@@ -623,6 +631,14 @@ def _joint_solve_pop_rot(
               - sigma_pm_inv_sq * n_mem * mu_pop_current)
 
     if not fix_r:
+        # 11-28 calib_priors: same-visit sibling coupling prior, exactly as run_pop_fit._joint_solve_pop (H and rhs of the r
+        # block, which is first in the shared vector).  The rotation model changes only the per-STAR member prior centre;
+        # r is the solver's N_R-per-image vector, so the coupling is the solver's unchanged.  With fix_r (incl. the f / theta
+        # fits) r is not solved and the prior does not enter, as in the pop fit.  No couplings (prior off) = no change.
+        _sib_on = bool(getattr(solver, '_sib_groups', None))
+        if _sib_on:
+            solver._sib_check_order(image_names)
+            solver._sib_add_H(H_rr_block, nr)
         Lambda[idx_r,  idx_r]  = H_rr_block
         Lambda[idx_mu, idx_mu] = H_mu
         for j_idx, img in enumerate(image_names):
@@ -633,6 +649,8 @@ def _joint_solve_pop_rot(
             rhs[cs:cs + nr] += d['C_r_prior_inv'] @ (d['r_prior'] - r_current[cs:cs + nr])
             if img in XCs_xresid:
                 rhs[cs:cs + nr] += XCs_xresid[img].sum(axis=0)
+        if _sib_on:
+            solver._sib_add_rhs(rhs, r_current, nr)
     else:
         Lambda[:2, :2] = H_mu
 
@@ -1222,7 +1240,16 @@ def run_pop_fit_rotation(
     min_stars_split_ccd = int(v1_cfg.get('min_stars_split_ccd') or 20)   # v2 run_configs record null = default
     poly_order          = int(v1_cfg.get('poly_order', 1))
 
-    _v1_hp = v1_cfg.get('prior_hyperparams', {})
+    # 11-28: inherit the source alignment's HST noise / prior model / sibling prior and its CLI-level prior widths, exactly
+    # as run_pop_fit does (until 11-28 this path inherited none of them: the per-detector widths of --hst_prior_model
+    # were replaced by the resolved global defaults, and the noise model / sibling prior were whatever the environment
+    # held).  Old run_configs (no keys) are unchanged: environment as is + a WARNING; prior_hyperparams as before.
+    inherit_hst_settings(v1_cfg, pos_corr_model, bp3m_dir.name)
+    if 'prior_hyperparams_cli' in v1_cfg:
+        _v1_hp = v1_cfg['prior_hyperparams_cli'] or {}
+    else:
+        _v1_hp = v1_cfg.get('prior_hyperparams', {})
+        print("  WARNING: source run_config has no prior_hyperparams_cli (pre-11-27): its resolved global prior widths are used")
     v1_prior_sigma_rot_deg       = _v1_hp.get('sigma_rot_deg',           None)
     v1_prior_sigma_scale         = _v1_hp.get('sigma_scale',              None)
     v1_prior_sigma_skew          = _v1_hp.get('sigma_skew',               None)
@@ -2151,6 +2178,7 @@ def run_pop_fit_rotation(
             'n_members': int(len(member_sidx)),
             'split_ccd': v1_split_ccd,
             'fit_chip_offset': v1_fit_chip_offset,
+            **__import__('bp3m.hst_prior', fromlist=['current_settings']).current_settings(),   # 11-28 (inherited)
             'f_star_mult': float(f_current),
             'sigma_f_star_mult': None if np.isnan(sigma_f_final) else float(sigma_f_final),
             'theta_offset_deg': float(np.degrees(theta_current)),

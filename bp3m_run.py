@@ -359,10 +359,15 @@ def _parse_args():
                          'hst_dist_corr/ml/v13a/v13cA/priorC/bp3m_prior_widths_v13c_8p.json); valid only with the pos_corr_model + '
                          'gauge_ref it names (hard error otherwise). Default: config.toml hst_prior_model; "none" disables. '
                          'Explicit --prior_sigma_* still override. Recorded in run_config.json (v2 / pop fit inherit).')
-    bp.add_argument('--hst_sibling_prior', action='store_true',
-                    help='Same-visit, same-orbit SIBLING coupling prior with the calibrated widths of --hst_prior_model (its '
-                         '"sibling" block): each image\'s plate / pointing / chip terms about its orbit mean (bp3m/solver.py). '
-                         'Recorded in run_config.json (v2 / pop fit inherit). Off by default.')
+    _sib = bp.add_mutually_exclusive_group()
+    _sib.add_argument('--hst_sibling_prior', dest='hst_sibling_prior', action='store_true', default=None,
+                      help='Same-visit, same-orbit SIBLING coupling prior with the calibrated widths of --hst_prior_model (its '
+                           '"sibling" block): each image\'s plate / pointing / chip terms about its orbit mean (bp3m/solver.py; '
+                           'all solve paths incl. CTE / rotation / CTE v2). DEFAULT ON (11-28) whenever the hst_prior_model in use '
+                           'carries sibling widths; this flag makes it a hard error if it does not. Resolved value recorded in '
+                           'run_config.json (v2 / pop fit inherit).')
+    _sib.add_argument('--no_hst_sibling_prior', dest='hst_sibling_prior', action='store_false', default=None,
+                      help='Explicit opt-out of the default-on sibling prior (logged as a WARNING; recorded as false).')
     bp.add_argument('--bp3m_pos_err_floor', type=float, default=None,
                     help='Per-detection positional systematics floor in pixels, added '
                          'IN QUADRATURE to the HST uncertainties before BP3M '
@@ -902,10 +907,12 @@ def main():
     args.hst_prior_model = _hp_set(args.hst_prior_model)
     if args.hst_prior_model:
         _hp_check(args.pos_corr_model); print(f'  hst_prior_model: {args.hst_prior_model}')
-    from bp3m.hst_prior import set_sibling as _hp_sib
-    if args.hst_sibling_prior and not args.hst_prior_model:
-        raise SystemExit('--hst_sibling_prior needs --hst_prior_model (calibrated sibling widths)')
-    _hp_sib(args.hst_sibling_prior)
+    # 11-28: sibling prior ON by default with a prior model that has sibling widths; --no_hst_sibling_prior opts out (warning)
+    from bp3m.hst_prior import resolve_sibling as _hp_sib_resolve
+    try:
+        args.hst_sibling_prior = _hp_sib_resolve(args.hst_sibling_prior)
+    except ValueError as _e_sib:
+        raise SystemExit(str(_e_sib))
     if args.bp3m_pos_err_floor is None:
         args.bp3m_pos_err_floor = 0.0 if args.hst_noise_model else 0.05
     if args.hst_noise_model:
@@ -1881,7 +1888,8 @@ def main():
                     return False
                 if _cfg.get('gaia_csv_md5') is not None and _cfg['gaia_csv_md5'] != _gaia_md5:
                     return False
-                return all(_cfg.get(_k) == _v
+                # 11-28: an indv fit written before 'hst_sibling_prior' was recorded ran without it (absent = False)
+                return all(_cfg.get(_k, False if _k == 'hst_sibling_prior' else None) == _v
                            for _k, _v in _want_params.items())
 
             _n_all = len(_indv_names)

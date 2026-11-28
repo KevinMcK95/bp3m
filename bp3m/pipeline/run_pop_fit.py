@@ -554,6 +554,19 @@ def _restrict_images(names, imgs, restrict_filters, restrict_instdet, restrict_i
 
 # ── Joint population solve ────────────────────────────────────────────────────
 
+def inherit_hst_settings(v1_cfg, pos_corr_model, upstream='BP3M_results'):
+    """11-28: the source alignment's HST noise model / prior model / sibling prior (bp3m.hst_prior.inherit_settings): the
+    pop fit never re-aligns, so it uses exactly those; an environment value that differs is a hard error.  Pre-11-28
+    run_configs: the old pop-fit behaviour (all three off: set_model(None) / sibling off) + a WARNING.  The prior widths
+    must match the correction model they were measured with (check_consistent)."""
+    from bp3m.hst_prior import inherit_settings, check_consistent
+    res = inherit_settings(v1_cfg, 'bp3m-pop-fit', upstream,
+                           legacy={'hst_noise_model': None, 'hst_prior_model': None, 'hst_sibling_prior': False})
+    if res['hst_prior_model']:
+        check_consistent(pos_corr_model)
+    return res
+
+
 def _joint_solve_pop(
     solver,
     image_names: list[str],
@@ -756,7 +769,12 @@ def _joint_solve_pop(
                   - sigma_pm_inv_sq * np.einsum('nki,nk->i', _A_mem, _m_mem))
 
     if not fix_r:
-        solver._sib_add_H(H_rr_block, nr)        # 11-27 calib_priors: same-visit sibling coupling prior (none unless enabled)
+        # 11-28: only touch the sibling machinery when couplings exist (duck-typed test solvers lack the methods); the pairs
+        # index solver.image_names (hard error on another order)
+        _sib_on = bool(getattr(solver, '_sib_groups', None))
+        if _sib_on:
+            solver._sib_check_order(image_names)
+            solver._sib_add_H(H_rr_block, nr)    # 11-27 calib_priors: same-visit sibling coupling prior (none unless enabled)
         Lambda[idx_r,  idx_r]  = H_rr_block
         Lambda[idx_mu, idx_mu] = H_mu
         for j_idx, img in enumerate(image_names):
@@ -767,7 +785,8 @@ def _joint_solve_pop(
             rhs[cs:cs + nr] += d['C_r_prior_inv'] @ (d['r_prior'] - r_current[cs:cs + nr])
             if img in XCs_xresid:
                 rhs[cs:cs + nr] += XCs_xresid[img].sum(axis=0)
-        solver._sib_add_rhs(rhs, r_current, nr)   # 11-27 sibling coupling prior (rhs block of r is first in the shared vector)
+        if _sib_on:
+            solver._sib_add_rhs(rhs, r_current, nr)   # 11-27 sibling coupling prior (rhs block of r is first in the shared vector)
     else:
         Lambda[idx_mu, idx_mu] = H_mu
 
@@ -2393,13 +2412,9 @@ def run_pop_fit(
     _v1_hp = v1_cfg['prior_hyperparams_cli'] if 'prior_hyperparams_cli' in v1_cfg else v1_cfg.get('prior_hyperparams', {})
     if 'prior_hyperparams_cli' not in v1_cfg:
         print("  WARNING: source run_config has no prior_hyperparams_cli (pre-11-27): its resolved global prior widths override the per-detector ones")
-    from bp3m.hst_prior import set_model as _hp_set, check_consistent as _hp_check
-    _hpm = _hp_set(v1_cfg.get('hst_prior_model'))
-    if _hpm:
-        _hp_check(pos_corr_model); print(f"  hst_prior_model (source run): {_hpm}")
-    from bp3m.hst_prior import set_sibling as _hp_sib
-    if _hp_sib(bool(v1_cfg.get('hst_sibling_prior', False))):
-        print("  hst_sibling_prior (source run): on")
+    # 11-28: HST noise model, prior model and sibling prior = exactly the source alignment's (all phases of this pop fit,
+    # incl. the CTE phases, run in this process on these settings); an environment value that differs is a hard error
+    _hst = inherit_hst_settings(v1_cfg, pos_corr_model, bp3m_dir.name)
     v1_prior_sigma_rot_deg       = _v1_hp.get('sigma_rot_deg',           None)
     v1_prior_sigma_scale         = _v1_hp.get('sigma_scale',              None)
     v1_prior_sigma_skew          = _v1_hp.get('sigma_skew',               None)
@@ -2443,8 +2458,7 @@ def run_pop_fit(
     # every v2 pop fit loaded positions at the loader default of 0.05 px.
     _floor = pos_err_floor if pos_err_floor is not None else v1_cfg.get('pos_err_floor', 0.05)
     # 11-27: the HST noise model (bp3m/hst_noise.py) mirrors the source run; _floor is then an EXTRA floor
-    from bp3m.hst_noise import set_model as _hn_set
-    _hn = _hn_set(v1_cfg.get('hst_noise_model'))
+    _hn = _hst['hst_noise_model']            # set above (inherit_hst_settings, 11-28)
     if _hn:
         print(f"  hst_noise_model (source run): {_hn}; extra scalar floor {_floor} px")
     if pos_err_floor is not None:
@@ -4169,6 +4183,7 @@ def run_pop_fit(
             **__import__('bp3m.gaia_model', fromlist=['provenance']).provenance(),
             'pos_corr_model': (str(pos_corr_model) if pos_corr_model else None),
             'pos_corr_table': (str(pos_corr_table) if pos_corr_table else None),
+            **__import__('bp3m.hst_prior', fromlist=['current_settings']).current_settings(),   # 11-28 (inherited)
             'member_sigma_clip': member_sigma_clip,
             **({} if _PERSP is None else {'perspective': _PERSP['meta']}),
             'mu_pop_ra': float(mu_pop_current[0]),

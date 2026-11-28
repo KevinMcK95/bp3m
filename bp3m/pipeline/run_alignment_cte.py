@@ -194,6 +194,21 @@ def default_cte_params(mag_poly_order: int = 0,
 
 # ── Chip classification ────────────────────────────────────────────────────────
 
+def inherit_hst_settings(bp3m_dir) -> dict:
+    """11-28: the standalone CTE alignments (run_alignment_cte, run_alignment_joint_cte) warm-start from an alignment;
+    use exactly its HST noise model / prior model / sibling prior (bp3m.hst_prior.inherit_settings: an environment value
+    that differs is a hard error).  A run_config without the keys (or none) leaves the process state as it was (the
+    behaviour before 11-28) with a WARNING.  The CTE phases inside the pop fit run in its process and use its settings."""
+    import json as _json
+    from bp3m.hst_prior import inherit_settings, check_consistent
+    p = Path(bp3m_dir) / 'run_config.json'
+    cfg = _json.load(open(p)) if p.exists() else None
+    res = inherit_settings(cfg, 'bp3m-cte', Path(bp3m_dir).name)
+    if res['hst_prior_model'] and 'hst_prior_model' in (cfg or {}):   # inherited widths: only with their correction model
+        check_consistent((cfg or {}).get('pos_corr_model'))
+    return res
+
+
 def _chip_from_image(img: str) -> str | None:
     """Return 'hi', 'lo', or None for merged (unsplit) images."""
     if img.endswith('_hi'):
@@ -1161,8 +1176,6 @@ def _joint_solve_cte(
 
         XCsX = np.einsum('nki,nkl,nlj->ij',
                          X[use_fit], Cs_inv[use_fit], X[use_fit])
-        if getattr(solver, '_sib_couplings', None):   # 11-27: sibling prior not implemented in this solve path (fail loudly)
-            raise NotImplementedError('the calibrated sibling prior (--hst_sibling_prior) is not implemented in this solve path')
         H_rr[cs:cs+nr, cs:cs+nr] += XCsX + d["C_r_prior_inv"]
         XCs_xresid[img] = np.einsum('nki,nkl,nl->ni',
                                     X[use_fit], Cs_inv[use_fit], x_resid[use_fit])
@@ -1261,6 +1274,15 @@ def _joint_solve_cte(
     H_mu  = C_pop_prior_inv.copy()
     H_mu += sigma_pm_inv_sq * float(len(member_sidx)) * np.eye(2)
 
+    # 11-28 calib_priors: same-visit sibling prior (bp3m/solver.py _build_sibling_couplings, hierarchical group precision
+    # D), added exactly as in the dense / sparse / pop-fit solves on the full N_R per-image vector (the CTE gamma block is a
+    # separate shared parameter, not part of r, so it is not coupled).  H_rr is copied into Lambda_r_v2 below, so the
+    # diag_substeps r-only system carries it too.  No groups (prior off) = no change.
+    _sib_on = bool(getattr(solver, '_sib_groups', None))
+    if _sib_on:
+        solver._sib_check_order(image_names)
+        solver._sib_add_H(H_rr, nr)
+
     Lambda = np.zeros((n_shared, n_shared))
     Lambda[idx_r,   idx_r]   = H_rr
     Lambda[idx_gam, idx_gam] = H_gamma
@@ -1278,6 +1300,8 @@ def _joint_solve_cte(
         rhs[cs:cs+nr] += d["C_r_prior_inv"] @ (d["r_prior"] - r_current[cs:cs+nr])
         if img in XCs_xresid:
             rhs[cs:cs+nr] += XCs_xresid[img].sum(axis=0)
+    if _sib_on:
+        solver._sib_add_rhs(rhs, r_current, nr)   # 11-28 sibling prior gradient (r block first in the shared vector)
     rhs[idx_gam] = GCs_xresid
     # γ prior: regularise toward gamma_prior (warmstart) instead of zero.
     # This prevents the r–γ degeneracy from causing gamma to oscillate away
@@ -1472,6 +1496,8 @@ def _joint_solve_cte(
                 _blkv  = np.einsum('nji,njk->ik', _Kfv[_ix1_v], _CvK2v)
                 Lambda_r_v2[_csv:_csv+nr,   _csv2:_csv2+nr] -= _blkv
                 Lambda_r_v2[_csv2:_csv2+nr, _csv:_csv+nr]   -= _blkv.T
+        if _sib_on:
+            solver._sib_add_rhs(rhs_r_v2, r_current, nr)   # 11-28: Lambda_r_v2 = H_rr carries the sibling H; its gradient here
         _dv2_d = np.sqrt(np.maximum(np.abs(np.diag(Lambda_r_v2)), 1e-30))
         _div2  = 1.0 / _dv2_d
         _Lv2sc = _div2[:, None] * Lambda_r_v2 * _div2[None, :]
@@ -4559,6 +4585,9 @@ def run_alignment_cte(
     print(f"  n_iter_bp3m={n_iter_bp3m}  n_iter_cte={n_iter_cte}  "
           f"poly_order={poly_order}  clip_sigma={clip_sigma}")
 
+    # 11-28: the HST noise / prior model / sibling prior of the alignment this run warm-starts from (BP3M_results)
+    inherit_hst_settings(data_root / field_name / "BP3M_results")
+
     # ── Load data (same as v2) ─────────────────────────────────────────────────
     print(f"\n  Loading v2 master catalog for '{field_name}'...")
     images, stars_per_image, gaia_catalog, hst_only_mask = load_master_v2(
@@ -5046,6 +5075,12 @@ def run_alignment_joint_cte(
     print(f"  sigma_pm={sigma_pm:.4f} mas/yr  plx_pop={plx_pop:.5f} mas  "
           f"mu_prior_sigma={mu_pop_prior_sigma:.2f} mas/yr")
     print(f"  n_iter_joint={n_iter_joint}  member_sigma_clip={member_sigma_clip}")
+
+    # 11-28: the HST noise / prior model / sibling prior of the alignment this run warm-starts from (the same v2-then-v1
+    # choice as the warm start below)
+    _ws_dir = next((d for d in (data_root / field_name / "BP3M_v2_results", data_root / field_name / "BP3M_results")
+                    if (d / "image_transformations.csv").exists()), data_root / field_name / "BP3M_results")
+    inherit_hst_settings(_ws_dir)
 
     # ── Load data (identical to run_alignment_cte) ────────────────────────────
     print(f"\n  Loading v2 master catalog for '{field_name}'...")

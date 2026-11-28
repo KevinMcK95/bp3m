@@ -965,6 +965,7 @@ def _apply_indv_init(solver, image_names, data_root, field_name):
         stats['fallback_reasons'][reason] = \
             stats['fallback_reasons'].get(reason, 0) + n
 
+    _hst_unverified: list = []
     bases: dict[str, list] = {}
     for img in image_names:
         base = img[:-3] if img.endswith(('_hi', '_lo')) else img
@@ -1005,6 +1006,12 @@ def _apply_indv_init(solver, image_names, data_root, field_name):
         _gm_now = getattr(getattr(solver, 'gaia_model', None), 'spec', _GM().spec)
         if _gm_indv != _gm_now:
             _fb(f'Gaia model {_gm_indv} != {_gm_now}', len(subs)); continue
+        # 11-28: HST noise model / prior model / sibling prior of the indv fit must be this run's (hard error otherwise:
+        # its outlier flags and transforms were made under another error / prior model); pre-11-28 indv fits do not
+        # record them -> counted and warned once below
+        from bp3m.hst_prior import check_recorded as _hst_check_rec
+        if _hst_check_rec(_cfg, 'bp3m v1 (--use_indv_outputs)', f'indv fit {base}'):
+            _hst_unverified.append(base)
 
         it = _pd.read_csv(d_indv / 'image_transformations.csv').set_index('image_name')
         try:
@@ -1087,6 +1094,10 @@ def _apply_indv_init(solver, image_names, data_root, field_name):
           f"{stats['n_fallback']} images fell back")
     for r, n in sorted(stats['fallback_reasons'].items()):
         print(f"    fallback [{r}]: {n} images")
+    if _hst_unverified:
+        print(f"  WARNING: {len(_hst_unverified)} indv fit(s) predate the recording of hst_noise_model / hst_prior_model / "
+              f"hst_sibling_prior (11-28): their HST settings could NOT be verified against this run "
+              f"(e.g. {', '.join(_hst_unverified[:3])})")
     return stats
 
 
@@ -1489,6 +1500,12 @@ def _save_results(output_dir, solver, images, gaia_catalog, image_names,
             if img in solver._img_data
         },
     }
+    # 11-28: the HST noise / prior models and the RESOLVED sibling-prior setting in force for this fit (the environment carries
+    # them from bp3m_run / the inheriting stage).  Before this only the indv cache key list named them, so the joint v1 / v2
+    # run_config never recorded them and v2 / pop fit could not inherit them.  Explicit run_config keys still win.
+    from bp3m import hst_noise as _hn, hst_prior as _hp
+    config.update({'hst_noise_model': _hn.model_path(), 'hst_prior_model': _hp.model_path(),
+                   'hst_sibling_prior': _hp.sibling_on()})
     if run_config:
         config.update(run_config)
     from bp3m.command_record import write_command_record

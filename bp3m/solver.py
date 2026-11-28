@@ -1168,32 +1168,101 @@ class BP3MSolver:
                       f"scale={self._prior_sigma_pair_scale}, "
                       f"skew={self._prior_sigma_pair_skew}, "
                       f"point={self._prior_sigma_pair_pointing}mas)")
-        self._build_sibling_couplings()          # 11-27 calib_priors (off unless BP3M_HST_SIBLING_PRIOR=1)
+        self._build_sibling_couplings()          # 11-27 calib_priors (off unless BP3M_HST_SIBLING_PRIOR=1; hierarchical 11-28)
 
-    # ── 11-27 calib_priors: same-visit SIBLING coupling prior ─────────────────────────────────────────────────────────
-    def _sibling_precision(self, meta, w):
-        """N_R x N_R precision of ONE image's deviation (r - r_prior) about its visit mean, from the calibrated sibling widths w
-        (rot deg, scale, skew, pointing mas, chip px [sx, sy] in DETECTOR px).  Poly terms are not coupled."""
+    # ── same-visit SIBLING prior (11-27; HIERARCHICAL form 11-28, audit finding H11) ───────────────────────────────────
+    # 11-27 added a pairwise coupling ON TOP of each image's full prior N(c, tau^2), so the visit mean had prior precision
+    # ~n / tau^2 (the prior counted once per member: n = 8 -> 2.8x too tight).  Now, per visit/orbit group and per coupled
+    # parameter theta (rot, scale, on/off skew, pointing x/y, chip x/y in detector px):
+    #     theta_i = m + e_i,   m ~ N(c, tau^2 - sigma_sib^2),   e_i ~ N(0, sigma_sib^2)
+    # so every image keeps EXACTLY its prior N(c, tau^2) and the visit mean has variance tau^2 - sigma_sib^2 + sigma_sib^2/n.
+    # The group's exact joint precision REPLACES the members' per-image priors on the coupled parameters: the solve paths
+    # keep adding C_r_prior_inv per image and add D = Q_group - blockdiag(C_r_prior_inv[K, K]) through _sib_add_H /
+    # _sib_add_rhs (one builder for every path: dense, sparse, pop fit, rotation, CTE joint, CTE v2).  Polynomial terms
+    # are not coupled (their per-image prior is untouched).
+    def _sib_coupled_idx(self):
         nr = self.N_R; n_poly = nr - self.N_CHIP
+        return np.r_[np.arange(6), np.arange(n_poly, nr)].astype(int)
+
+    def _sibling_param_map(self, meta):
+        """G (K x K): coupled-parameter deviations (rot rad, scale, on-skew, off-skew, pointing x, y [mas][, chip x, y in
+        DETECTOR px]) -> r deviations, with the same header Jacobians as _make_image_prior."""
         rot_rad = meta["orig_rot_deg"] * DEG2RAD; s = meta.get("initial_scale_ratio", 1.0); cr, sr = np.cos(rot_rad), np.sin(rot_rad)
-        J = np.array([[-s*sr, cr, 1, 0], [s*cr, sr, 0, 1], [-s*cr, -sr, 0, 1], [-s*sr, cr, -1, 0]])
-        sig = np.array([float(w["sigma_rot_deg"]) * DEG2RAD, float(w["sigma_scale"]), float(w["sigma_skew"]), float(w["sigma_skew"])])
-        L = np.zeros((nr, nr)); L[:4, :4] = np.linalg.inv(J @ np.diag(sig ** 2) @ J.T)
-        L[4, 4] = L[5, 5] = float(w["sigma_pointing_mas"]) ** -2
+        k = 6 + self.N_CHIP; G = np.zeros((k, k))
+        G[:4, :4] = [[-s*sr, cr, 1, 0], [s*cr, sr, 0, 1], [-s*cr, -sr, 0, 1], [-s*sr, cr, -1, 0]]
+        G[4, 4] = G[5, 5] = 1.0
         if self.N_CHIP:
-            A = np.array([[s*cr, s*sr], [-s*sr, s*cr]])          # detector px -> pseudo px (header linear part)
-            S = np.diag(np.asarray(w["sigma_chip_px"], float) ** 2)
-            L[n_poly:n_poly + 2, n_poly:n_poly + 2] = np.linalg.inv(A @ S @ A.T)
-        return L
+            G[6:8, 6:8] = [[s*cr, s*sr], [-s*sr, s*cr]]          # detector px -> pseudo px (header linear part)
+        return G
+
+    def _sibling_param_var(self, w):
+        """Sibling variances sigma_sib^2 of the coupled parameters (same order as _sibling_param_map)."""
+        v = [float(w["sigma_rot_deg"]) * DEG2RAD, float(w["sigma_scale"]), float(w["sigma_skew"]), float(w["sigma_skew"]),
+             float(w["sigma_pointing_mas"]), float(w["sigma_pointing_mas"])]
+        if self.N_CHIP:
+            v += [float(x) for x in w["sigma_chip_px"]]
+        return np.asarray(v) ** 2
+
+    _SIB_PARAM_NAMES = ('rot', 'scale', 'skew_on', 'skew_off', 'pointing_x', 'pointing_y', 'chip_x', 'chip_y')
+
+    def _sibling_group_precision(self, members, w):
+        """D (n*N_R x n*N_R) for one group (solver image indices `members`): exact precision of the hierarchical prior on
+        the coupled parameters minus the members' own per-image prior blocks there (which the solve paths add anyway)."""
+        nr = self.N_R; K = self._sib_coupled_idx(); k = len(K); n = len(members)
+        names = [self.image_names[j] for j in members]
+        P = [np.asarray(self._img_data[nm]["C_r_prior_inv"], float) for nm in names]
+        notK = np.setdiff1d(np.arange(nr), K)
+        for nm, Pi in zip(names, P):
+            if len(notK) and np.any(Pi[np.ix_(K, notK)] != 0):
+                raise ValueError(f"sibling prior: {nm}: the per-image prior couples the linear / pointing / chip terms to the "
+                                 f"polynomial terms; the hierarchical sibling form needs them separate")
+        G = [self._sibling_param_map(self.images[nm]) for nm in names]
+        Gi = [np.linalg.inv(g) for g in G]
+        s2 = self._sibling_param_var(w)
+        pnames = self._SIB_PARAM_NAMES[:k]
+        flat = [not np.any(Pi[np.ix_(K, K)]) for Pi in P]
+        Q = np.zeros((n * k, n * k))
+        if all(flat):                     # no per-image prior (no_align_prior): flat visit mean, e_i ~ N(0, sigma_sib^2)
+            Sinv = np.diag(1.0 / s2)
+            for a in range(n):
+                for b in range(n):
+                    Q[a*k:(a+1)*k, b*k:(b+1)*k] = Gi[a].T @ (((a == b) - 1.0 / n) * Sinv) @ Gi[b]
+        elif any(flat):
+            raise ValueError(f"sibling prior: group {names} mixes images with and without a per-image prior")
+        else:
+            T = [np.linalg.inv(Pi[np.ix_(K, K)]) for Pi in P]                       # per-image prior covariance (r space)
+            Tth = [g @ t @ g.T for g, t in zip(Gi, T)]                              # ... in parameter space
+            A = Tth[0] - np.diag(s2)                                                # visit-mean prior covariance
+            for nm, t in zip(names, Tth):
+                Si = t - A                                                          # = sigma_sib^2 (+ tiny member differences)
+                bad = [f"{pn}: sigma_sib^2 {s2[q]:.3g} >= tau^2 {t[q, q]:.3g}" for q, pn in enumerate(pnames) if not t[q, q] > s2[q]]
+                if bad:
+                    raise ValueError(f"sibling prior: {nm}: sibling width not below the per-image prior width ({'; '.join(bad)})")
+                if np.linalg.eigvalsh(0.5 * (A + A.T)).min() <= 0 or np.linalg.eigvalsh(0.5 * (Si + Si.T)).min() <= 0:
+                    raise ValueError(f"sibling prior: {nm}: tau^2 - sigma_sib^2 or the image's own sibling covariance is not "
+                                     f"positive definite (members' per-image priors differ too much?)")
+            Sig = np.zeros((n * k, n * k))                                          # joint covariance in r space
+            for a in range(n):
+                for b in range(n):
+                    Sig[a*k:(a+1)*k, b*k:(b+1)*k] = T[a] if a == b else G[a] @ A @ G[b].T
+            dsc = 1.0 / np.sqrt(np.diag(Sig))
+            Q = dsc[:, None] * np.linalg.inv(dsc[:, None] * Sig * dsc[None, :]) * dsc[None, :]
+            Q = 0.5 * (Q + Q.T)
+        D = np.zeros((n * nr, n * nr))
+        for a in range(n):
+            ra = a * nr + K
+            for b in range(n):
+                D[np.ix_(ra, b * nr + K)] += Q[a*k:(a+1)*k, b*k:(b+1)*k]
+            D[np.ix_(ra, ra)] -= P[a][np.ix_(K, K)]
+        return D
 
     def _build_sibling_couplings(self):
-        """Images of one visit (rootname[:6]) and one orbit (mid-time gaps <= max_gap_min), same instrument / detector / filter /
-        chip-split suffix: each image's deviation
-        from its prior centre ~ N(visit mean, Sigma_sib) with a flat visit mean <=> pairwise precision Lambda_sib / n for every
-        pair of the n images (sum_i |x_i - xbar|^2 = (1/n) sum_{i<j} |x_i - x_j|^2).  Off (no couplings) unless
-        BP3M_HST_SIBLING_PRIOR=1 and the --hst_prior_model file carries sibling widths for the detector."""
+        """Visit/orbit groups: images of one visit (rootname[:6]), same instrument / detector / filter / chip-split suffix,
+        split where consecutive exposure mid-times differ by more than max_gap_min.  Each group of n >= 2 gets the
+        hierarchical prior above (self._sib_groups = [(solver image indices, D)]); singletons keep N(c, tau^2).  Off (no
+        groups) unless BP3M_HST_SIBLING_PRIOR=1 and the --hst_prior_model file carries sibling widths for the detector."""
         from bp3m.hst_prior import sibling_widths
-        self._sib_couplings = []
+        self._sib_groups = []
         groups = {}
         for j_idx, name in enumerate(self.image_names):
             meta = self.images.get(name)
@@ -1205,7 +1274,7 @@ class BP3MSolver:
             root = name.split("_")[0]
             key = (root[:6], meta.get("instrument"), meta.get("detector"), meta.get("filter"), name[len(root):])
             groups.setdefault(key, []).append((j_idx, w))
-        n_grp = 0
+        n_pair = 0
         for key, mem0 in groups.items():
             # one ORBIT per group: split the visit where consecutive exposure mid-times differ by more than max_gap_min
             # (a guide-star re-acquisition can move the pointing / linear terms beyond the calibrated sibling widths)
@@ -1221,29 +1290,39 @@ class BP3MSolver:
                     cur.append(m)
             orbits.append(cur)
             for mem in orbits:
-                n = len(mem)
-                if n < 2:
+                if len(mem) < 2:
                     continue
-                n_grp += 1
-                L = self._sibling_precision(self.images[self.image_names[mem[0][0]]], mem[0][1]) / n
-                for a in range(n):
-                    for b in range(a + 1, n):
-                        self._sib_couplings.append((mem[a][0], mem[b][0], L))
-        if self._sib_couplings:
-            print(f"  Sibling coupling prior (calibrated, hst_prior_model): {n_grp} visit/orbit group(s), {len(self._sib_couplings)} image pair(s)")
+                idx = np.array([m[0] for m in mem], int)
+                self._sib_groups.append((idx, self._sibling_group_precision(idx, mem[0][1])))
+                n_pair += len(mem) * (len(mem) - 1) // 2
+        if self._sib_groups:
+            print(f"  Sibling prior (calibrated, hst_prior_model; hierarchical): {len(self._sib_groups)} visit/orbit group(s), "
+                  f"{sum(len(g[0]) for g in self._sib_groups)} images ({n_pair} pairs)")
+
+    def _sib_check_order(self, image_names):
+        """11-28: the groups index self.image_names; a solve path that stacks r over its own image list (CTE, rotation,
+        pop fit) must use exactly that order, else the blocks would land on the wrong images.  Hard error (no remapping)."""
+        if getattr(self, "_sib_groups", None) and list(image_names) != list(self.image_names):
+            raise ValueError("sibling prior: the solve's image list differs from solver.image_names "
+                             f"({len(image_names)} vs {len(self.image_names)} images, or another order)")
+
+    @staticmethod
+    def _sib_pos(idx, nr, base=0):
+        return np.concatenate([base + j * nr + np.arange(nr) for j in idx])
 
     def _sib_add_H(self, H, nr, base=0):
-        for i, j, L in getattr(self, "_sib_couplings", ()):
-            a, b = base + i * nr, base + j * nr
-            H[a:a+nr, a:a+nr] += L; H[b:b+nr, b:b+nr] += L; H[a:a+nr, b:b+nr] -= L; H[b:b+nr, a:a+nr] -= L
+        """H += D of every sibling group (on top of the per-image priors the path adds itself)."""
+        for idx, D in getattr(self, "_sib_groups", ()):
+            pos = self._sib_pos(idx, nr, base)
+            H[np.ix_(pos, pos)] += D
 
     def _sib_add_rhs(self, rhs, r_current, nr, base=0):
-        """rhs of the Newton step for the sibling prior: -grad of 0.5 (dev_i - dev_j)^T L (dev_i - dev_j), dev = r - r_prior."""
-        for i, j, L in getattr(self, "_sib_couplings", ()):
-            a, b = base + i * nr, base + j * nr
-            di = r_current[a:a+nr] - self._img_data[self.image_names[i]]["r_prior"]
-            dj = r_current[b:b+nr] - self._img_data[self.image_names[j]]["r_prior"]
-            g = L @ (di - dj); rhs[a:a+nr] -= g; rhs[b:b+nr] += g
+        """rhs of the Newton step: -grad of 0.5 dev^T D dev, dev = r - r_prior over the group's images."""
+        for idx, D in getattr(self, "_sib_groups", ()):
+            pos = self._sib_pos(idx, nr, base)
+            dev = np.concatenate([r_current[base + j * nr:base + (j + 1) * nr] - self._img_data[self.image_names[j]]["r_prior"]
+                                  for j in idx])
+            rhs[pos] -= D @ dev
 
     def _append_chip_cols(self, X_mat, chip_hi):
         """Append the two 8p chip-offset columns to an (n, 2, N_R-2) design block."""
@@ -2315,6 +2394,8 @@ class BP3MSolver:
             for img in self.image_names:
                 self._img_data[img]["C_r_prior_inv"] = np.zeros((n_r, n_r))
             print(" no_align_prior=True: alignment priors zeroed out")
+            if getattr(self, "_sib_groups", None):
+                self._build_sibling_couplings()   # 11-28: the groups' D replaces the (now zero) per-image priors -> rebuild
 
         # ── Phase 0.5: star-only cleaning at FROZEN r ─────────────────────────
         # With r held at its initialization (indv warm start / transformation
