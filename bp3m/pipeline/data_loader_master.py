@@ -977,6 +977,8 @@ def load_master_v2(
                 if fits_data.get("sky") is not None:
                     _cols.append(fits_data["sky"][_ci]); _names.append("sky")
                 _mb = _pcm.bias(np.rec.fromarrays(_cols, names=_names), _pcm_hdr[_base])
+                from bp3m.pos_corr_basis import record_status as _pc_rec      # 11-28 (H9): per-image outcome
+                _pc_rec(images.get(sub_name), _pcm, _mb)
                 if _mb is not None:
                     X[_sel] = X[_sel] - _mb[0]
                     Y[_sel] = Y[_sel] - _mb[1]

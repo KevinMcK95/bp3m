@@ -393,6 +393,8 @@ def _build_stars_df(img_dir: Path, img_name: str,
         if pos_corr_model is not None:
             _hdr = pos_corr_model.read_header(img_dir / f"{img_name}_flc.fits")
             _mb = pos_corr_model.bias(tbl, _hdr)
+            from bp3m.pos_corr_basis import record_status as _pc_rec      # 11-28 (H9): per-image outcome -> run_config
+            _pc_rec(meta, pos_corr_model, _mb)
             if _mb is not None:
                 cat_xgdc = cat_xgdc - _mb[0]
                 cat_ygdc = cat_ygdc - _mb[1]

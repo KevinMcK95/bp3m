@@ -316,8 +316,14 @@ class PosCorrBasis:
             s = json.load(open(f)); z = np.load(f[:-5] + '.npz')
             self.models[(s['key'], s['filter'])] = (_Model(s), z['bx'], z['by'], s)
         normf = os.path.join(d, 'normalization.json')
-        self.mag0 = {k: v['inst_mag0'] for k, v in json.load(open(normf))['keys'].items()} if os.path.exists(normf) else {}
+        # 11-28 (audit H9): no normalization.json = no inst_mag0 -> dm = NaN -> a NaN correction on every row (silently, before).
+        # Hard error: a basis model dir without it is incomplete (no legitimate run can use it).
+        if not os.path.exists(normf):
+            raise FileNotFoundError(f'pos_corr_basis: {d} has no normalization.json (inst_mag0 per key/filter); the correction '
+                                    f'would be NaN for every row')
+        self.mag0 = {k: v['inst_mag0'] for k, v in json.load(open(normf))['keys'].items()}
         self.dir = d
+        self.last_status = None
 
     @property
     def summary(self):
@@ -360,7 +366,16 @@ class PosCorrBasis:
         """(bias_x, bias_y) in GDC px per catalog row; corrected = x_gdc - bias.  orbit: optional dict(first_vf, t_in_visit_h)."""
         inst, det = str(hdr.get('INSTRUME')), str(hdr.get('DETECTOR')); key = f'{inst}/{det}'; filt = self._filter(hdr)
         mdl = self.models.get((key, filt))
-        if mdl is None: return None
+        if mdl is None:
+            # 11-28 (audit H9): unmapped key / filter -> image left uncorrected.  Not an error (mixed fields legitimately hold
+            # filters / detectors without a model: ACS/WFC F555W, WFC3/IR, WFPC2); the loaders record it per image
+            # (meta 'pos_corr_status') and run_config counts it ('pos_corr_status').
+            self.last_status = 'unmapped'
+            return None
+        self.last_status = 'applied'
+        if not np.isfinite(self.mag0.get(f'{key}/{filt}', np.nan)):
+            raise ValueError(f'pos_corr_basis: {self.dir}/normalization.json has no inst_mag0 for {key}/{filt} although a model '
+                             f'exists for it (the correction would be NaN)')
         model, bx, by, spec = mdl; n = len(tbl)
         x = np.asarray(tbl['x'], float); y = np.asarray(tbl['y'], float)
         chip = np.asarray(tbl['chip_ext'], int) if 'chip_ext' in tbl.dtype.names else np.where(y >= 2048, 4, 1)
@@ -451,6 +466,34 @@ def area_mag(bias_fn, tbl, h=4.0):
 # zero-centred per-image skew/scale priors bias multi-epoch PMs (Leo I J2c, 11-27: member-PM error field 250-460 uas/yr; v7dX+MLP
 # at r4c priors ~(-10,+8) uas/yr).  '#gauge=none' is the explicit, logged opt-out (diagnostics / reproducing old runs only).
 _GAUGE_REQUIRED_RE = re.compile(r'/ml/(v7[^/]*|v8[^/]*|v9[^/]*|v1[0-9][^/]*)/')
+
+
+POS_CORR_STATUSES = ('applied', 'unmapped', 'ungauged_projection', 'ungauged_reference', 'ungauged_prior_ref')
+
+
+def record_status(meta, applier, bias_result):
+    """11-28 (audit H9): store the correction outcome of one image in its meta ('pos_corr_status'), for status_summary."""
+    if meta is None or applier is None:
+        return
+    meta['pos_corr_status'] = getattr(applier, 'last_status', None) or ('applied' if bias_result is not None else 'unmapped')
+
+
+def status_summary(images) -> dict:
+    """{status: {INST/DET/FILT: n_images}} over the images' meta 'pos_corr_status' (HST images only); WARNING for every
+    image the correction did not fully apply to.  Images without a status (not loaded through a corrected loader) are
+    counted under 'unknown'."""
+    out = {}
+    for name, meta in (images or {}).items():
+        if meta is None or meta.get('ground_survey'):
+            continue
+        st = meta.get('pos_corr_status', 'unknown')
+        key = f'{meta.get("instrument", "")}/{meta.get("detector", "")}/{meta.get("filter", "")}'
+        out.setdefault(st, {}); out[st][key] = out[st].get(key, 0) + 1
+    bad = {k: v for k, v in out.items() if k != 'applied'}
+    if bad:
+        print('  WARNING pos_corr_model: images NOT fully corrected (recorded in run_config pos_corr_status): '
+              + '; '.join(f"{st}: " + ', '.join(f'{k} ({n})' for k, n in sorted(v.items())) for st, v in sorted(bad.items())))
+    return out
 
 
 def requires_gauge(base_spec: str) -> bool:

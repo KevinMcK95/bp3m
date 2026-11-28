@@ -606,12 +606,48 @@ def inherit_hst_settings(v1_cfg, pos_corr_model, upstream='BP3M_results'):
     pop fit never re-aligns, so it uses exactly those; an environment value that differs is a hard error.  Pre-11-28
     run_configs: the old pop-fit behaviour (all three off: set_model(None) / sibling off) + a WARNING.  The prior widths
     must match the correction model they were measured with (check_consistent)."""
-    from bp3m.hst_prior import inherit_settings, check_consistent
+    from bp3m.hst_prior import inherit_settings, check_models_consistent
     res = inherit_settings(v1_cfg, 'bp3m-pop-fit', upstream,
                            legacy={'hst_noise_model': None, 'hst_prior_model': None, 'hst_sibling_prior': False})
-    if res['hst_prior_model']:
-        check_consistent(pos_corr_model)
+    check_models_consistent(pos_corr_model)      # 11-28: prior widths AND noise model (H7) against the correction
     return res
+
+
+def check_euclid_stores(v1_cfg, stores, upstream):
+    """11-28 (Euclid agent, item 4): the Euclid stores the pop fit rebuilds must carry the alignment's recorded calibration
+    (calibration_t14x2.json digest: camera / E1 / F8 / quads sha256) and floor; a difference is a hard error.  Alignments
+    recorded before 11-28 (no 'euclid_stores'): WARNING."""
+    rec = v1_cfg.get('euclid_stores')
+    eu = [st for st in stores if str(getattr(st, 'label', '')).startswith('euclid')]
+    if not eu:
+        return
+    if rec is None:
+        print(f"  WARNING: pop fit: the {upstream} run_config records no euclid_stores (before 11-28): the Euclid store "
+              f"calibration could NOT be verified against the alignment")
+        return
+    for st in eu:
+        r = rec.get(str(st.root))
+        if r is None:
+            raise SystemExit(f"pop fit: Euclid store {st.root} is not one the alignment {upstream} used ({sorted(rec)})")
+        for k in ('calibration', 'pos_floor_mas', 'tag'):
+            now = getattr(st, k if k != 'calibration' else 'calibration', None)
+            if r.get(k) != now:
+                raise SystemExit(f"pop fit: Euclid store {st.root}: {k} {now!r} differs from the alignment's {r.get(k)!r}")
+
+
+def resolve_pos_corr_model_popfit(v1_cfg, cli_value, upstream):
+    """11-28 (audit fix 6): the pop fit never re-aligns, so its learned GDC correction IS the source alignment's.  A CLI
+    --pos_corr_model that differs from the recorded one (incl. 'none' vs a model) is a hard error; a run_config without
+    the key: the CLI value, else none (pre-11-28 behaviour) with a WARNING."""
+    cli = None if cli_value is None else (None if str(cli_value).strip().lower() == 'none' else str(cli_value))
+    if 'pos_corr_model' in v1_cfg:
+        rec = v1_cfg['pos_corr_model'] or None
+        if cli_value is not None and cli != rec:
+            raise SystemExit(f"bp3m-pop-fit: --pos_corr_model {cli_value!r} differs from the {upstream} alignment's "
+                             f"{rec!r}; the pop fit must use the alignment's correction (re-align for another one)")
+        return rec
+    print(f"  WARNING: bp3m-pop-fit: the {upstream} run_config.json records no pos_corr_model: using {cli!r} (not verifiable)")
+    return cli
 
 
 def _joint_solve_pop(
@@ -2521,12 +2557,18 @@ def run_pop_fit(
         pos_corr_table = None
     if pos_corr_table:
         print(f"  pos_corr_table: {', '.join(Path(t).name for t in str(pos_corr_table).split(',') if t.strip())}")
-    if pos_corr_model is None:
-        pos_corr_model = v1_cfg.get('pos_corr_model')
-    elif str(pos_corr_model).lower() == 'none':
-        pos_corr_model = None
+    pos_corr_model = resolve_pos_corr_model_popfit(v1_cfg, pos_corr_model, bp3m_dir.name)    # 11-28: must equal v1's
     if pos_corr_model:
         print(f"  pos_corr_model: {pos_corr_model}")
+    # 11-28 (audit F9): the alignment's 2p exclusion and HST error inflation (alpha) are passed through: with
+    # inflate_hst_errors recorded False the alignment never fitted alpha, so the pop fit does not either (n_iter_alpha = 0)
+    from bp3m.run_provenance import setting_from_record as _sfr
+    v1_exclude_2p = bool(_sfr(v1_cfg, 'exclude_2p_from_alignment', None, 'bp3m-pop-fit', bp3m_dir.name, False))
+    v1_inflate = bool(v1_cfg.get('inflate_hst_errors', True))
+    if not v1_inflate and n_iter_alpha > 0:
+        print(f"  {bp3m_dir.name} ran with inflate_hst_errors = False: Phase 3 alpha updates off (n_iter_alpha "
+              f"{n_iter_alpha} -> 0)")
+        n_iter_alpha = 0
 
     # 11-27: inherit the v1 CLI-level widths (None -> per-image meta: instrument_config / --hst_prior_model); runs before
     # 11-27 recorded only the resolved global defaults, which then overrode the per-detector values (kept for those runs).

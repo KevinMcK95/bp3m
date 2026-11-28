@@ -92,16 +92,27 @@ def check_consistent(pos_corr_model):
         raise ValueError(f'hst_prior_model {_STATE["path"]} needs pos_corr_model {s["pos_corr_model_base"]} (none given)')
     from bp3m.pos_corr_gauge import split_spec
     base, mode, ref = split_spec(str(pos_corr_model), with_ref=True)
-    bdir = os.path.realpath(base.partition('+mlp:')[0].partition(':')[0])
     want_ref = s['gauge_ref']
     if want_ref.startswith('prior:'):
         want_ref = 'prior:' + os.path.realpath(want_ref[len('prior:'):])
     got_ref = ('prior:' + os.path.realpath(ref[len('prior:'):])) if ref and ref.startswith('prior:') else ref
     want_mode = s.get('gauge_mode')                # 11-27 calib_priors: the chip prior is defined for one gauge mode (affine8k)
-    if bdir != os.path.realpath(s['pos_corr_model_base']) or got_ref != want_ref or mode is None or (want_mode and mode != want_mode):
-        raise ValueError(f'hst_prior_model {_STATE["path"]} was measured for {s["pos_corr_model_base"]} with gauge_ref {s["gauge_ref"]} '
-                         f'(gauge mode {want_mode or "any"}); '
-                         f'this run uses {pos_corr_model!r}')
+    # 11-28 (audit H10): the FULL base spec dir[:tag[:noorbit]][+mlp:dir], not only the directory.  The recorded
+    # pos_corr_model_base may carry a tag (then the run's tag must equal it; a dir-only record accepts the dir's tag) and an
+    # MLP (absent = none: widths measured without the MLP residual do not apply to a +mlp run); 'pos_corr_tag' / 'mlp' keys
+    # are accepted as well.
+    def _bp(sp):
+        b, _, m = str(sp).partition('+mlp:'); pp = b.split(':')
+        return (os.path.realpath(pp[0]), pp[1] if len(pp) > 1 else '', len(pp) > 2 and pp[2] == 'noorbit',
+                os.path.realpath(m) if m else None)
+    g, w = _bp(base), _bp(s['pos_corr_model_base'])
+    w_tag = w[1] or s.get('pos_corr_tag') or ''
+    w_mlp = w[3] if w[3] is not None else (os.path.realpath(s['mlp']) if s.get('mlp') else None)
+    base_ok = g[0] == w[0] and (not w_tag or g[1] == w_tag) and g[2] == w[2] and g[3] == w_mlp
+    if not base_ok or got_ref != want_ref or mode is None or (want_mode and mode != want_mode):
+        raise ValueError(f'hst_prior_model {_STATE["path"]} was measured for {s["pos_corr_model_base"]}'
+                         f'{":" + w_tag if w_tag and not w[1] else ""}{" (no MLP)" if w_mlp is None else ""} with gauge_ref '
+                         f'{s["gauge_ref"]} (gauge mode {want_mode or "any"}); this run uses {pos_corr_model!r}')
 
 
 def chip_prior_det(instrument, detector, mjd):
@@ -183,8 +194,17 @@ def sibling_widths(instrument, detector):
     return e['sibling']
 
 
+def check_models_consistent(pos_corr_model):
+    """11-28: prior widths (check_consistent) AND noise model (hst_noise.check_consistent, H7) against the run's correction."""
+    from bp3m import hst_noise
+    if model_path() is not None:
+        check_consistent(pos_corr_model)
+    hst_noise.check_consistent(pos_corr_model)
+
+
 # ── 11-28: inheritance of the HST noise / prior / sibling settings by every consumer of an alignment ────────────────────
 HST_KEYS = ('hst_noise_model', 'hst_prior_model', 'hst_sibling_prior')
+UNC_KEY = 'hst_noise_uncovered_floor_px'            # 11-28 (H8): floor of the keys the noise model does not cover
 _KEEP = 'keep'
 
 

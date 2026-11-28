@@ -124,6 +124,7 @@ class GaugeFixedPosCorr:
             self.ref = GaugeFixedPosCorr(ref, mode) if ref is not None else None
         self._cache = {}          # flc path -> dict(coef_x, coef_y, maps, info) or None
         self.last_info = None
+        self.last_status = None
 
     def __getattr__(self, name):            # models, dir, match, ... of the wrapped applier
         return getattr(self.base, name)
@@ -230,13 +231,25 @@ class GaugeFixedPosCorr:
 
     # ---- applier interface ---------------------------------------------------------------------------------
     def bias(self, tbl, hdr, *args, **kw):
+        # 11-28 (audit H9) outcomes, recorded per image by the loaders (meta 'pos_corr_status' -> run_config):
+        #   unmapped            the base model has no key / filter for the image (uncorrected; legitimate in mixed fields)
+        #   ungauged_projection  too few catalogue rows to measure the image's affine part (model applied as trained):
+        #                        counted, not an error (such an image has too few stars to align anyway)
+        #   ungauged_reference   a NON-prior reference model does not cover the image (model as trained): counted
+        #   ungauged_prior_ref   the prior-centre model (option C) cannot predict the image's centre: counted and recorded,
+        #                        NOT a hard error, because legitimate production images hit it: the v13c prior's targets use
+        #                        base_ref v4 C_r2, which has no WFC3/UVIS F850LP model while v13c does (UVIS F850LP lane), so
+        #                        every such image would abort a mixed run.  The count makes the gap visible in run_config.
         b = self.base.bias(tbl, hdr, *args, **kw)
         if b is None:
+            self.last_status = 'unmapped'
             return None
         p = self._projection(hdr)
         self.last_info = p['info'] if p else None
         if p is None:
+            self.last_status = 'ungauged_projection'
             return b
+        self.last_status = 'applied'
         cx, cy = p['cx'], p['cy']
         if p['mode'] == 'affine8k':
             # 11-27 (calib_priors): the 8p projection separates the common linear part from the chip step, but only the common
@@ -245,13 +258,15 @@ class GaugeFixedPosCorr:
             cx, cy = np.r_[cx[:3], 0.0], np.r_[cy[:3], 0.0]
         if self.ref is not None and getattr(self.ref, 'is_prior', False):
             pc = self.ref.coef(hdr, self.base, mode='affine8' if p['mode'] == 'affine8k' else p['mode'])
-            if pc is None:                      # detector / time not covered by the prior model: model as trained
+            if pc is None:                      # detector / time / base_ref filter not covered: model as trained (counted)
+                self.last_status = 'ungauged_prior_ref'
                 return b
             rx, ry = pc[0][:len(cx)], pc[1][:len(cy)]
             cx, cy = cx - rx, cy - ry
         elif self.ref is not None:
             pr = self.ref._projection(hdr)
-            if pr is None:                      # reference does not cover this image: model as trained
+            if pr is None:                      # reference does not cover this image: model as trained (counted, 11-28)
+                self.last_status = 'ungauged_reference'
                 return b
             if len(pr['cx']) != len(cx):        # 8p fell back to 6p in one of them: compare the 6p parts
                 cx, cy, rx, ry = cx[:3], cy[:3], pr['cx'][:3], pr['cy'][:3]

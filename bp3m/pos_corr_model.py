@@ -158,7 +158,9 @@ class PosCorrModel:
         With several models for the inst/det (ensemble) the mean prediction is used."""
         ms = self.match(str(hdr.get('INSTRUME')), str(hdr.get('DETECTOR')))
         if not ms:
+            self.last_status = 'unmapped'          # 11-28 (H9): recorded per image by the loaders
             return None
+        self.last_status = 'applied'
         acc = None
         for s in ms:
             Z, Za = self._features(s, tbl, hdr)
