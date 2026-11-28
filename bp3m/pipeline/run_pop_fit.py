@@ -3265,6 +3265,33 @@ def run_pop_fit(
             update_z=update_z_arg,
         )
 
+    # 11-27 (user: fix A into production; gaiamag/leo_member_conv): the members' FREE posteriors that drive the parallax-offset
+    # update and the membership test must be evaluated at the NEW (r, mu_pop).  _joint_solve_pop returns a_arr from BEFORE its
+    # shared (r, mu_pop) step; with --fit_plx_offset that stale a_arr made delta track the previous prior centre (free plx moves
+    # -0.75 x the delta step) -> two interleaved chains, a period-2 cycle on Leo I (534 <-> 539 members, mu_ra -43 <-> -100 uas/yr).
+    # One extra fixed-r solve per iteration at the current state (same QSO / perspective / prior arguments through _solve).
+    def _refresh_free_inputs(member_sidx_arg, mu_arg, r_arg, a_prev):
+        solver._update_R(r_arg); solver._update_geometry(r_arg, a_prev)
+        _, _, _, C_vT_n, a_n, _, _ = _solve(member_sidx_arg, mu_arg, r_arg, fix_r_arg=True, update_z_arg=False)
+        return C_vT_n, a_n
+
+    _iter_hist = []          # (phase, mu_pop, n_members, delta_plx) per joint iteration, for the non-convergence check
+
+    def _check_no_cycle(phase_label, converged):
+        """Hard error (user 11-27) when the last joint iterations alternate without shrinking (a limit cycle, not convergence)."""
+        if converged or len(_iter_hist) < 5:
+            return
+        mu = np.array([h[1] for h in _iter_hist[-5:]]); d = np.diff(mu, axis=0)          # 4 steps
+        for k in range(mu.shape[1]):
+            dk = d[:, k]
+            alt = np.all(dk[1:] * dk[:-1] < 0)
+            if alt and abs(dk[-1]) > 1e-3 and abs(dk[-1]) >= 0.5 * abs(dk[-3]):
+                raise RuntimeError(
+                    f"pop fit {phase_label}: mu_pop component {k} alternates without shrinking over the last iterations "
+                    f"(steps {np.round(dk * 1e3, 2).tolist()} uas/yr; members {[h[2] for h in _iter_hist[-5:]]}; "
+                    f"plx offset {[None if h[3] is None else round(h[3] * 1e3, 2) for h in _iter_hist[-5:]]} uas) -- a limit cycle, "
+                    f"not a converged solution (gaiamag/leo_member_conv)")
+
     # ── Phase 1: μ-only solve (r fixed at v1 values) ──────────────────────────
     print(f"\n  Phase 1: μ-only solve ({n_iter_mu} iterations, r fixed)...")
     r_current = r_bp3m.copy()
@@ -3328,9 +3355,10 @@ def run_pop_fit(
         )
         delta_r  = float(np.max(np.abs(r_new - r_current)))
         delta_mu = float(np.max(np.abs(mu_pop_new - mu_pop_current)))
-        _mu_pop_used = mu_pop_current.copy()   # mu_pop baked into a_arr
         r_current      = r_new
         mu_pop_current = mu_pop_new
+        C_vT, a_arr = _refresh_free_inputs(member_sidx, mu_pop_current, r_current, a_arr)     # 11-27 fix A
+        _mu_pop_used = mu_pop_current.copy()   # mu_pop baked into a_arr (the refreshed one)
         _a_free, _C_free = _compute_free_stellar_posterior(
             a_arr, C_vT, member_sidx, sigma_pm, sigma_plx_tot, _mu_pop_used, _plx['eff'],
             solver._C_VG_inv_per_star)
@@ -3343,6 +3371,7 @@ def run_pop_fit(
             _restrict_to_members(solver, image_names, member_sidx)
         if hst_members_fit:
             _promote_hst_members(solver, image_names, member_sidx, _hst_only_glob, all_hst=hst_all_fit)
+        _iter_hist.append(('phase2', mu_pop_current.copy(), len(member_sidx), _plx['off'] if _plx['on'] else None))
         _smu = _sigma_mu_of(C_shared_joint)
         print(f"    iter {jt_iter + 1}/{n_iter_joint}: "
               f"μ_pop=({mu_pop_current[0]:+.4f}±{_smu[0]:.4f}, "
@@ -3355,6 +3384,8 @@ def run_pop_fit(
         if delta_r < 1e-6 and delta_mu < 1e-6:
             print(f"    Converged.")
             break
+    if n_iter_alpha <= 0:
+        _check_no_cycle('phase 2', converged=(delta_r < 1e-6 and delta_mu < 1e-6) if n_iter_joint > 0 else True)
 
     # ── Phase 3: joint solve + per-image alpha update ────────────────────────
     if n_iter_alpha > 0:
@@ -3372,9 +3403,10 @@ def run_pop_fit(
 
             delta_r     = float(np.max(np.abs(r_new - r_current)))
             delta_mu    = float(np.max(np.abs(mu_pop_new - mu_pop_current)))
-            _mu_pop_used = mu_pop_current.copy()   # mu_pop baked into a_arr
             r_current      = r_new
             mu_pop_current = mu_pop_new
+            C_vT, a_arr = _refresh_free_inputs(member_sidx, mu_pop_current, r_current, a_arr)     # 11-27 fix A
+            _mu_pop_used = mu_pop_current.copy()   # mu_pop baked into a_arr (the refreshed one)
             _a_free, _C_free = _compute_free_stellar_posterior(
                 a_arr, C_vT, member_sidx, sigma_pm, sigma_plx_tot, _mu_pop_used, _plx['eff'],
                 solver._C_VG_inv_per_star)
@@ -3397,6 +3429,7 @@ def run_pop_fit(
 
             delta_alpha_max = (max(abs(ai[5] - ai[3]) for ai in alpha_info)
                                if alpha_info else 0.0)
+            _iter_hist.append(('phase3', mu_pop_current.copy(), len(member_sidx), _plx['off'] if _plx['on'] else None))
             _smu = _sigma_mu_of(C_shared_joint_p3)
             print(f"    iter {al_iter + 1}/{n_iter_alpha}: "
                   f"μ_pop=({mu_pop_current[0]:+.4f}±{_smu[0]:.4f}, "
@@ -3408,6 +3441,7 @@ def run_pop_fit(
             if delta_r < 1e-6 and delta_mu < 1e-6 and delta_alpha_max < 1e-4:
                 print(f"    Converged.")
                 break
+        _check_no_cycle('phase 3', converged=(delta_r < 1e-6 and delta_mu < 1e-6 and delta_alpha_max < 1e-4))
 
         C_shared_joint = C_shared_joint_p3
 
