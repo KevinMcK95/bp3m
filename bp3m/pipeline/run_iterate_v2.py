@@ -73,6 +73,9 @@ def main():
                         help='Minimum per-detection positional uncertainty in pixels, '
                              'added in quadrature (bp3m --bp3m_pos_err_floor). Default: '
                              'the v1 run\'s value from BP3M_results/run_config.json, else 0.05')
+    parser.add_argument('--hst_noise_model', type=str, default=None,
+                        help='HST noise model (bp3m --hst_noise_model, bp3m/hst_noise.py). Default: the v1 run\'s value '
+                             'from BP3M_results/run_config.json; "none" disables.')
     parser.add_argument('--pos_corr_table', type=str, default=None,
                         help='Comma-separated pseudo-GDC npz table(s) (bp3m --pos_corr_table), '
                              'applied in memory at catalog load. Default: whatever the v1 run '
@@ -200,6 +203,13 @@ def main():
     from bp3m.gaia_model import resolve_inherited, resolve_inherited_files
     resolve_inherited_files(args.gaia_csv_override, _v1_cfg if _v1_cfg_path.exists() else None, 'bp3m-v2', 'v1 (BP3M_results)')
     resolve_inherited(args.gaia_model, _v1_cfg if _v1_cfg_path.exists() else None, 'bp3m-v2', 'v1 (BP3M_results)')
+    # 11-27: HST noise model mirrors v1 (an explicit --hst_noise_model, or 'none', overrides it)
+    from bp3m.hst_noise import set_model as _hn_set
+    if args.hst_noise_model is None:
+        args.hst_noise_model = _v1_cfg.get('hst_noise_model')
+        if args.hst_noise_model:
+            print(f"  hst_noise_model not specified — using v1 value: {args.hst_noise_model}")
+    args.hst_noise_model = _hn_set(args.hst_noise_model)
     for _key, _default in (('poly_order', 1), ('pos_err_floor', 0.05), ('pos_corr_table', None),
                            ('fit_chip_offset', False), ('pos_corr_model', None),
                            ('n_iter', 20), ('clip_sigma', 4.5)):
@@ -230,7 +240,11 @@ def main():
     # Alignment priors: the v1 run's prior hyperparameters (incl. the tight GDC-corrected set) unless
     # given here (2026-10-02, user: v2 must use what v1 used).  run_alignment_v2 still applies the
     # corrected skew width when a model is set and v1 recorded nothing.
-    _hp = _v1_cfg.get('prior_hyperparams') or {}
+    # 11-27: the v1 CLI-level widths (None -> per-image meta / --hst_prior_model); pre-11-27 runs: the resolved values (old behaviour)
+    _hp = (_v1_cfg['prior_hyperparams_cli'] if 'prior_hyperparams_cli' in _v1_cfg else _v1_cfg.get('prior_hyperparams')) or {}
+    from bp3m.hst_prior import set_model as _hp_set
+    if _hp_set(_v1_cfg.get('hst_prior_model')):
+        print(f"  hst_prior_model from v1: {_v1_cfg.get('hst_prior_model')}")
     _prior_kw = {k_out: _hp[k_in] for k_in, k_out in (
         ('sigma_rot_deg', 'prior_sigma_rot_deg'), ('sigma_scale', 'prior_sigma_scale'),
         ('sigma_skew', 'prior_sigma_skew'), ('sigma_pointing_mas', 'prior_sigma_pointing'),

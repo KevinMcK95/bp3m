@@ -505,7 +505,9 @@ def run_alignment(  # noqa: C901
     # Skew prior: with a learned GDC correction the ACS time-dependent skew is
     # removed and the Phase D width applies; without one the raw TDD (~1e-4) must
     # stay free (instrument_config, 2026-09-30).  CLI --prior_sigma_skew overrides.
-    if prior_sigma_skew is None and pos_corr_model:
+    from bp3m.hst_prior import model_path as _hp_path, check_consistent as _hp_check
+    _hp_check(pos_corr_model)   # 11-27: widths only with the correction + gauge_ref they were measured for
+    if prior_sigma_skew is None and pos_corr_model and _hp_path() is None:   # 11-27: with --hst_prior_model the per-detector skew width applies
         from bp3m.instrument_config import SIGMA_SKEW_CORRECTED
         prior_sigma_skew = SIGMA_SKEW_CORRECTED
         print(f"  skew prior: pos_corr_model applied -> sigma_skew = {prior_sigma_skew:g}")
@@ -1461,6 +1463,20 @@ def _save_results(output_dir, solver, images, gaia_catalog, image_names,
             'sigma_pair_skew':         solver._prior_sigma_pair_skew,
             'sigma_pair_pointing_mas': solver._prior_sigma_pair_pointing,
             'sigma_chip_px':           getattr(solver, '_prior_sigma_chip_px', None),
+        },
+        # 11-27: the CLI-level widths (None = per-image value from the image meta, i.e. instrument_config / --hst_prior_model);
+        # later stages (v2, pop fit) inherit THESE, so per-detector widths are not replaced by the global defaults above
+        'prior_hyperparams_cli': {
+            'sigma_rot_deg':           solver._sigma_rot_deg_cli,
+            'sigma_scale':             solver._sigma_scale_cli,
+            'sigma_skew':              solver._sigma_skew_cli,
+            'sigma_pointing_mas':      solver._sigma_pointing_cli,
+            'use_pair_prior':          solver._use_pair_prior,
+            'sigma_pair_rot_deg':      solver._sigma_pair_rot_deg_cli,
+            'sigma_pair_scale':        solver._sigma_pair_scale_cli,
+            'sigma_pair_skew':         solver._sigma_pair_skew_cli,
+            'sigma_pair_pointing_mas': solver._sigma_pair_pointing_cli,
+            'sigma_chip_px':           getattr(solver, '_sigma_chip_px_cli', None),
         },
         # Per-image prior: mean vector r_prior and precision matrix C_r_prior_inv
         # (C_r_prior_inv varies per image because the Jacobian depends on rotation)

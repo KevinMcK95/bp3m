@@ -2386,7 +2386,15 @@ def run_pop_fit(
     if pos_corr_model:
         print(f"  pos_corr_model: {pos_corr_model}")
 
-    _v1_hp = v1_cfg.get('prior_hyperparams', {})
+    # 11-27: inherit the v1 CLI-level widths (None -> per-image meta: instrument_config / --hst_prior_model); runs before
+    # 11-27 recorded only the resolved global defaults, which then overrode the per-detector values (kept for those runs).
+    _v1_hp = v1_cfg['prior_hyperparams_cli'] if 'prior_hyperparams_cli' in v1_cfg else v1_cfg.get('prior_hyperparams', {})
+    if 'prior_hyperparams_cli' not in v1_cfg:
+        print("  WARNING: source run_config has no prior_hyperparams_cli (pre-11-27): its resolved global prior widths override the per-detector ones")
+    from bp3m.hst_prior import set_model as _hp_set, check_consistent as _hp_check
+    _hpm = _hp_set(v1_cfg.get('hst_prior_model'))
+    if _hpm:
+        _hp_check(pos_corr_model); print(f"  hst_prior_model (source run): {_hpm}")
     v1_prior_sigma_rot_deg       = _v1_hp.get('sigma_rot_deg',           None)
     v1_prior_sigma_scale         = _v1_hp.get('sigma_scale',              None)
     v1_prior_sigma_skew          = _v1_hp.get('sigma_skew',               None)
@@ -2429,6 +2437,11 @@ def run_pop_fit(
     # Applies to BOTH loaders: until 2026-09-25 the master_v2 branch never passed it, so
     # every v2 pop fit loaded positions at the loader default of 0.05 px.
     _floor = pos_err_floor if pos_err_floor is not None else v1_cfg.get('pos_err_floor', 0.05)
+    # 11-27: the HST noise model (bp3m/hst_noise.py) mirrors the source run; _floor is then an EXTRA floor
+    from bp3m.hst_noise import set_model as _hn_set
+    _hn = _hn_set(v1_cfg.get('hst_noise_model'))
+    if _hn:
+        print(f"  hst_noise_model (source run): {_hn}; extra scalar floor {_floor} px")
     if pos_err_floor is not None:
         print(f"  pos_err_floor: {_floor} px (overrides the source run's "
               f"{v1_cfg.get('pos_err_floor', 0.05)})")
@@ -4169,6 +4182,20 @@ def run_pop_fit(
                 'sigma_pair_skew':         solver._prior_sigma_pair_skew,
                 'sigma_pair_pointing_mas': solver._prior_sigma_pair_pointing,
                 'sigma_chip_px':           getattr(solver, '_prior_sigma_chip_px', None),
+            },
+            # 11-27: the CLI-level widths (None = per-image value from the image meta, i.e. instrument_config / --hst_prior_model);
+            # later stages (v2, pop fit) inherit THESE, so per-detector widths are not replaced by the global defaults above
+            'prior_hyperparams_cli': {
+                'sigma_rot_deg':           solver._sigma_rot_deg_cli,
+                'sigma_scale':             solver._sigma_scale_cli,
+                'sigma_skew':              solver._sigma_skew_cli,
+                'sigma_pointing_mas':      solver._sigma_pointing_cli,
+                'use_pair_prior':          solver._use_pair_prior,
+                'sigma_pair_rot_deg':      solver._sigma_pair_rot_deg_cli,
+                'sigma_pair_scale':        solver._sigma_pair_scale_cli,
+                'sigma_pair_skew':         solver._sigma_pair_skew_cli,
+                'sigma_pair_pointing_mas': solver._sigma_pair_pointing_cli,
+                'sigma_chip_px':           getattr(solver, '_sigma_chip_px_cli', None),
             },
             'image_priors': {
                 img: {

@@ -128,7 +128,8 @@ def get_instrument_config(instrument: str, detector: str) -> dict:
     """
     cfg = dict(_DEFAULT_CONFIG)
     cfg.update(INSTRUMENT_CONFIG.get((instrument, detector), _UNKNOWN_CONFIG))
-    return cfg
+    from bp3m.hst_prior import overlay as _hp_overlay      # 11-27: measured per-detector widths (--hst_prior_model), if set
+    return _hp_overlay(instrument, detector, cfg)
 
 
 # ── Module-level aliases (backward compatibility) ─────────────────────────────
