@@ -20,6 +20,9 @@ import pandas as pd
 from .gaia_n10 import set_key, _sha
 
 MIRRORS = {'heidelberg': ('https://gaia.ari.uni-heidelberg.de/tap', 'gaiadr3.gaia_source'),
+           # 11-13: AIP Potsdam added (ESA HTTP 429 rate limits / upload-join timeouts failed the cross-mirror check of ssh 249/260);
+           # verified: same upload join, values identical to ARI.  Order = fetch preference; the cross-check uses the others in this order.
+           'aip': ('https://gaia.aip.de/tap', 'gaiadr3.gaia_source'),
            'esa': ('https://gea.esac.esa.int/tap-server/tap', 'gaiadr3.gaia_source')}
 COLS = [f'scan_direction_strength_k{k}' for k in range(1, 5)] + [f'scan_direction_mean_k{k}' for k in range(1, 5)]
 CHUNK = 2_000
