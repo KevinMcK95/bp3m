@@ -4533,7 +4533,8 @@ def run_hst_crossmatch(
     """
     field_dir = Path(field_dir)
     if output_dir is None:
-        output_dir = field_dir / 'hst_xmatch'
+        from bp3m.pipeline import result_dirs as _rd
+        output_dir = field_dir / _rd.xmatch()
     output_dir = Path(output_dir)
     # every writer below truncates in place: give this field private copies of any file shared
     # by hard link with a field copy first (Leo_I hst_xmatch/master_combined_v2.csv had nlink 7)
@@ -4545,7 +4546,8 @@ def run_hst_crossmatch(
     except Exception as _exc_d:
         print(f"  WARNING: could not detach hard links in {output_dir}: {_exc_d}")
     if bp3m_results_dir is None:
-        bp3m_results_dir = field_dir / 'BP3M_results'
+        from bp3m.pipeline import result_dirs as _rd
+        bp3m_results_dir = field_dir / _rd.v1()
     bp3m_results_dir = Path(bp3m_results_dir)
     # anchor_bp3m_dir defaults to the same as bp3m_results_dir but can be
     # overridden to always anchor from V1 even when doing the v2 crossmatch.
@@ -6270,7 +6272,8 @@ def _regen_plots(field_dir: Path,
     """Reload master_combined.csv and regenerate all diagnostic figures."""
     field_dir = Path(field_dir)
     if output_dir is None:
-        output_dir = field_dir / 'hst_xmatch'
+        from bp3m.pipeline import result_dirs as _rd
+        output_dir = field_dir / _rd.xmatch()
 
     combined_path = output_dir / 'master_combined.csv'
     if not combined_path.exists():

@@ -479,73 +479,9 @@ def run_alignment(  # noqa: C901
             from .qso_vetting import find_qso_anchors
             _p = find_qso_anchors(Path(output_dir) / field_name / 'Gaia', field_name)
             _anchor_paths = [_p] if _p is not None and _p.exists() else []
-
+        _anchor_paths_used = list(_anchor_paths)
         if _anchor_paths:
-            _qdf_parts = [_qpd.read_csv(p, dtype={'source_id': 'int64'})
-                          for p in _anchor_paths]
-            _qdf = (_qpd.concat(_qdf_parts, ignore_index=True)
-                    .drop_duplicates('source_id') if len(_qdf_parts) > 1
-                    else _qdf_parts[0])
-            _n_gaia_candidates = len(_qdf)
-            _qdf_ok  = _qdf[_qdf['is_qso_anchor'].fillna(False)]
-            from bp3m.gaia_model import apply_anchor_domain as _gm_anchor_domain
-            _qdf_ok  = _gm_anchor_domain(_qdf_ok, 'alignment')
-            _n_anchors = len(_qdf_ok)
-
-            # Breakdown: quaia / milliquas / crf
-            _n_quaia  = int(_qdf_ok.get('quaia_match',   _qpd.Series(False)).sum())
-            _n_mq     = int(_qdf_ok.get('milliquas_match', _qpd.Series(False)).sum())
-            _n_crf    = int(_qdf_ok.get('gaia_crf_source', _qpd.Series(False)).sum())
-            _n_5p     = int(_qdf['has_5p_solution'].sum())
-            _n_astrom = int(_qdf['astrometric_pass'].sum())
-
-            print(f"    Gaia qso_candidates in field:  {_n_gaia_candidates}")
-            print(f"    With 5p/6p Gaia solution:      {_n_5p}")
-            print(f"    Astrometric cut survivors:     {_n_astrom}  "
-                  f"(|Δv|_Mahal < 3σ vs secular aberration + zero parallax)")
-            print(f"    Quaia (source_id match):       "
-                  f"{int(_qdf['quaia_match'].sum())} candidates  →  {_n_quaia} anchors")
-            print(f"    MILLIQUAS (RA/Dec match):      "
-                  f"{int(_qdf['milliquas_match'].sum())} candidates  →  {_n_mq} anchors")
-            if _n_crf:
-                print(f"    Gaia CRF3 (highest purity):    {_n_crf} anchors")
-            print(f"    Vetted QSO anchors total:      {_n_anchors}  "
-                  f"(catalog match AND astrometric pass)")
-
-            _sigma_qso_pm_inv_sq  = (3.5e-4) ** -2
-            _sigma_qso_plx_inv_sq = (1.0e-3) ** -2
-            _n_injected = 0
-            _injected_qso_ids = []
-
-            for _, _qrow in _qdf_ok.iterrows():
-                _sidx = star_id_to_idx.get(int(_qrow['source_id']))
-                if _sidx is None:
-                    continue
-                _pmra_ab  = float(_qrow['pmra_aberr_uas'])  * 1e-3
-                _pmdec_ab = float(_qrow['pmdec_aberr_uas']) * 1e-3
-
-                # NOTE (deliberate asymmetry): this tightens the SOLVE prior
-                # (C_survey_inv / C_survey_inv_dot_v) but not v_prior/C_prior,
-                # so test 1 still measures QSO stars against the Gaia
-                # measurement alone.  A QSO pulled to the aberration PM is thus
-                # judged for consistency with Gaia, not with its own anchor —
-                # the test stays independent of the prior being imposed.
-                solver.C_survey_inv[_sidx, 2, 2] += _sigma_qso_pm_inv_sq
-                solver.C_survey_inv[_sidx, 3, 3] += _sigma_qso_pm_inv_sq
-                solver.C_survey_inv[_sidx, 4, 4] += _sigma_qso_plx_inv_sq
-                solver.C_survey_inv_dot_v[_sidx, 2] += _sigma_qso_pm_inv_sq * _pmra_ab
-                solver.C_survey_inv_dot_v[_sidx, 3] += _sigma_qso_pm_inv_sq * _pmdec_ab
-                _n_injected += 1
-                _injected_qso_ids.append(int(_qrow['source_id']))
-
-            from bp3m.gaia_model import write_anchors_used as _gm_anchors_used
-            _gm_anchors_used(output_bp3m, _injected_qso_ids, 'alignment', _anchor_paths)
-            if _n_injected > 0:
-                print(f"    Injected into alignment:       {_n_injected}  "
-                      f"(σ_κ = 0.35 µas/yr, σ_plx = 1 µas)")
-            else:
-                print(f"    Injected into alignment:       0  "
-                      f"(none of the {_n_anchors} vetted anchors are in the HST field)")
+            _injected_qso_ids = inject_qso_anchors(solver, star_id_to_idx, _anchor_paths, output_bp3m, 'alignment')
         else:
             print(f"    QSO anchor file not found")
             print(f"    Re-run from Phase 1 to generate it (or pass --no_qso_anchors)")
@@ -731,6 +667,75 @@ def run_alignment(  # noqa: C901
 
     print(f"\n  Results written to: {output_bp3m}")
     return output_bp3m
+
+
+def inject_qso_anchors(solver, star_id_to_idx, anchor_paths, out_dir, stage='alignment'):
+    """Tight secular-aberration prior for the vetted QSO anchors of anchor_paths (Quaia / MILLIQUAS / CRF3 match AND
+    astrometric pass; model-copy domain cut): adds sigma_kappa^-2 to the PM rows of C_survey_inv and the matching
+    secular-aberration RHS to C_survey_inv_dot_v (the Gaia measurement contribution stays unchanged).  Writes
+    qso_anchors_used.csv into out_dir.  Returns the injected source_ids.  (Moved out of run_alignment 11-28 so bp3m-v2
+    injects exactly the v1 anchors.)"""
+    import pandas as _qpd
+    _qdf_parts = [_qpd.read_csv(p, dtype={'source_id': 'int64'}) for p in anchor_paths]
+    _qdf = (_qpd.concat(_qdf_parts, ignore_index=True).drop_duplicates('source_id') if len(_qdf_parts) > 1
+            else _qdf_parts[0])
+    _n_gaia_candidates = len(_qdf)
+    _qdf_ok = _qdf[_qdf['is_qso_anchor'].fillna(False)]
+    from bp3m.gaia_model import apply_anchor_domain as _gm_anchor_domain
+    _qdf_ok = _gm_anchor_domain(_qdf_ok, stage)
+    _n_anchors = len(_qdf_ok)
+
+    # Breakdown: quaia / milliquas / crf
+    _n_quaia = int(_qdf_ok.get('quaia_match', _qpd.Series(False)).sum())
+    _n_mq = int(_qdf_ok.get('milliquas_match', _qpd.Series(False)).sum())
+    _n_crf = int(_qdf_ok.get('gaia_crf_source', _qpd.Series(False)).sum())
+    _n_5p = int(_qdf['has_5p_solution'].sum())
+    _n_astrom = int(_qdf['astrometric_pass'].sum())
+
+    print(f"    Gaia qso_candidates in field:  {_n_gaia_candidates}")
+    print(f"    With 5p/6p Gaia solution:      {_n_5p}")
+    print(f"    Astrometric cut survivors:     {_n_astrom}  "
+          f"(|Δv|_Mahal < 3σ vs secular aberration + zero parallax)")
+    print(f"    Quaia (source_id match):       "
+          f"{int(_qdf['quaia_match'].sum())} candidates  →  {_n_quaia} anchors")
+    print(f"    MILLIQUAS (RA/Dec match):      "
+          f"{int(_qdf['milliquas_match'].sum())} candidates  →  {_n_mq} anchors")
+    if _n_crf:
+        print(f"    Gaia CRF3 (highest purity):    {_n_crf} anchors")
+    print(f"    Vetted QSO anchors total:      {_n_anchors}  "
+          f"(catalog match AND astrometric pass)")
+
+    _sigma_qso_pm_inv_sq = (3.5e-4) ** -2
+    _sigma_qso_plx_inv_sq = (1.0e-3) ** -2
+    _injected = []
+    for _, _qrow in _qdf_ok.iterrows():
+        _sidx = star_id_to_idx.get(int(_qrow['source_id']))
+        if _sidx is None:
+            continue
+        _pmra_ab = float(_qrow['pmra_aberr_uas']) * 1e-3
+        _pmdec_ab = float(_qrow['pmdec_aberr_uas']) * 1e-3
+        # NOTE (deliberate asymmetry): this tightens the SOLVE prior
+        # (C_survey_inv / C_survey_inv_dot_v) but not v_prior/C_prior,
+        # so test 1 still measures QSO stars against the Gaia
+        # measurement alone.  A QSO pulled to the aberration PM is thus
+        # judged for consistency with Gaia, not with its own anchor —
+        # the test stays independent of the prior being imposed.
+        solver.C_survey_inv[_sidx, 2, 2] += _sigma_qso_pm_inv_sq
+        solver.C_survey_inv[_sidx, 3, 3] += _sigma_qso_pm_inv_sq
+        solver.C_survey_inv[_sidx, 4, 4] += _sigma_qso_plx_inv_sq
+        solver.C_survey_inv_dot_v[_sidx, 2] += _sigma_qso_pm_inv_sq * _pmra_ab
+        solver.C_survey_inv_dot_v[_sidx, 3] += _sigma_qso_pm_inv_sq * _pmdec_ab
+        _injected.append(int(_qrow['source_id']))
+
+    from bp3m.gaia_model import write_anchors_used as _gm_anchors_used
+    _gm_anchors_used(out_dir, _injected, stage, anchor_paths)
+    if _injected:
+        print(f"    Injected into {stage}:       {len(_injected)}  "
+              f"(σ_κ = 0.35 µas/yr, σ_plx = 1 µas)")
+    else:
+        print(f"    Injected into {stage}:       0  "
+              f"(none of the {_n_anchors} vetted anchors are in the HST field)")
+    return _injected
 
 
 # ── Prior fallback ───────────────────────────────────────────────────────────

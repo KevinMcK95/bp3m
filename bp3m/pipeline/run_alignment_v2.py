@@ -419,7 +419,8 @@ def _load_full_catalog_df(data_root: Path, field_name: str):
     """
     import pandas as pd
 
-    xmatch_dir = data_root / field_name / "hst_xmatch"
+    from bp3m.pipeline import result_dirs as _rd
+    xmatch_dir = data_root / field_name / _rd.xmatch()
     det_path   = xmatch_dir / "detections_F814W.csv"
     mcat_path  = xmatch_dir / "master_combined_v2.csv"
 
@@ -705,6 +706,17 @@ def run_alignment_v2(
     prior_sigma_chip_px: float | None = None,
     min_stars_split_ccd: int | None = None,
     hst_align: bool = False,
+    # 11-28 (audit A4 / A5 / A6 / H14): the v1 alignment's fit settings, inherited by bp3m-v2 (run_iterate_v2); the
+    # defaults are the pre-11-28 v2 behaviour (inflation forced on, the rest off / solver defaults)
+    two_phase_align: bool = False,
+    prefit_clean_iters: int = 0,
+    prefit_clean_sigma: float = 10.0,
+    inflate_hst_errors: bool = True,
+    no_align_prior: bool = False,
+    test_hysteresis_delta: float = 1.0,
+    min_align_demote: int = 5,
+    qso_anchors_files: "list | None" = None,
+    inherited: "dict | None" = None,
 ) -> Path:
     """
     Run BP3M v2 alignment using the master_combined_v2.csv cross-match catalog.
@@ -752,7 +764,8 @@ def run_alignment_v2(
     from .data_loader_master import load_master_v2
 
     data_root   = Path(output_dir)
-    output_bp3m = data_root / field_name / "BP3M_v2_results"
+    from bp3m.pipeline import result_dirs as _rd
+    output_bp3m = data_root / field_name / _rd.v2()          # 11-28 (A12): suffixed with --bp3m_results_name
     output_bp3m.mkdir(parents=True, exist_ok=True)
     from bp3m.hardlinks import detach_tree as _detach_tree
     _nd = _detach_tree(output_bp3m)
@@ -800,7 +813,7 @@ def run_alignment_v2(
     # Load converged (a,b,c,d) and alpha from the previous v1 BP3M run so
     # that Phase 0 uses those posteriors for outlier screening rather than the
     # rough fast_cross_match solution from transformation.csv.
-    v1_bp3m_dir   = data_root / field_name / "BP3M_results"
+    v1_bp3m_dir   = data_root / field_name / _rd.v1()
     v1_xform_path = v1_bp3m_dir / "image_transformations.csv"
     v1_abcd: dict[str, np.ndarray] = {}
     v1_alpha:  dict[str, float]      = {}
@@ -1096,7 +1109,7 @@ def run_alignment_v2(
         # with the same Gaia/diffuse prior as Phase 4 of hst_catalog_crossmatch.
         # The solution must be identical to the master_combined_v2 pmra_xmatch
         # values (both built from the same transformation + same detections).
-        _master_v2_path = (data_root / field_name / "hst_xmatch"
+        _master_v2_path = (data_root / field_name / _rd.xmatch()
                            / "master_combined_v2.csv")
         if _master_v2_path.exists():
             try:
@@ -1445,6 +1458,14 @@ def run_alignment_v2(
             print(f"  Soft-weight warm start: Phase-6 chi2 available for "
                   f"{_n_imgs_with_chi2} images ({_total_det} detections)")
 
+    # ── QSO anchors: exactly the v1 alignment's files (11-28, audit A6; v2 injected none before) ─────────────────────
+    _qso_injected = []
+    if qso_anchors_files:
+        print("\n  QSO anchor priors (the v1 alignment's files):")
+        from .run_alignment import inject_qso_anchors
+        _qso_injected = inject_qso_anchors(solver, solver.star_id_to_idx, [Path(p) for p in qso_anchors_files],
+                                           output_bp3m, 'v2 alignment')
+
     # ── Fit ───────────────────────────────────────────────────────────────────
     clip = clip_sigma if clip_sigma > 0 else None
     t0 = time.time()
@@ -1456,8 +1477,14 @@ def run_alignment_v2(
     r_hat, C_r, v_hat, C_vT, a_arr, K_img, z_weights_out = solver.fit(
         n_iter=n_iter,
         clip_sigma=clip,
-        inflate_hst_errors=True,   # alpha computed from data, same as v1
+        inflate_hst_errors=inflate_hst_errors,   # 11-28 (A5): the v1 setting (was hard-coded True)
         inflate_alpha_max=inflate_alpha_max,
+        two_phase_align=two_phase_align,         # 11-28 (A4): inherited from v1 (was dropped: 1,060 / 1,076 v1 runs)
+        prefit_clean_iters=prefit_clean_iters,
+        prefit_clean_sigma=prefit_clean_sigma,
+        no_align_prior=no_align_prior,
+        adaptive_delta=test_hysteresis_delta,
+        min_align_demote=min_align_demote,
         inflate_from_iter=0,       # v1 alpha is pre-validated: allow decrease from iter 0
         min_outer_iters=_min_outer,
         hst_fit_sigma_mult=0.5,    # HST-only must have tighter residuals to stay in alignment

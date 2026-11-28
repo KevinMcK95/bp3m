@@ -121,8 +121,9 @@ def run_visit_prealign(field_dir, v1_dir=None, force=False) -> int:
     from bp3m.pipeline.cross_match import _find_image_folders
     from bp3m.pipeline.xmatch_groups import Member
     field_dir = Path(field_dir); F = field_dir.name
-    v1_dir = Path(v1_dir) if v1_dir else field_dir / 'BP3M_results'
-    out = field_dir / 'hst_xmatch' / 'prealign'; out.mkdir(parents=True, exist_ok=True)
+    from bp3m.pipeline import result_dirs as _rd
+    v1_dir = Path(v1_dir) if v1_dir else field_dir / _rd.v1()
+    out = field_dir / _rd.xmatch() / 'prealign'; out.mkdir(parents=True, exist_ok=True)
     folders = _find_image_folders(field_dir.parent, F)
     try:
         sel = set(json.loads((field_dir / 'HST' / f'{F}_selected_obsids.json').read_text()))
@@ -242,7 +243,8 @@ def run_visit_prealign(field_dir, v1_dir=None, force=False) -> int:
 
 def set_prealign_enabled(field_dir, enabled: bool) -> None:
     """run_iterate_v2 switches the on-disk prealignment on (--visit_prealign) or off for this run."""
-    m = Path(field_dir) / 'hst_xmatch' / 'prealign' / 'prealign_meta.json'
+    from bp3m.pipeline import result_dirs as _rd
+    m = Path(field_dir) / _rd.xmatch() / 'prealign' / 'prealign_meta.json'
     if m.exists():
         rec = json.loads(m.read_text()); rec['enabled'] = bool(enabled); m.write_text(json.dumps(rec))
 
@@ -257,7 +259,8 @@ def epoch_override_names(pre_df) -> set:
 
 def load_prealign(field_dir):
     """(DataFrame of v1-style rows, block-diagonal C_r) or (None, None) when absent or not enabled."""
-    out = Path(field_dir) / 'hst_xmatch' / 'prealign'
+    from bp3m.pipeline import result_dirs as _rd
+    out = Path(field_dir) / _rd.xmatch() / 'prealign'
     p, c = out / 'image_transformations.csv', out / 'C_r.npy'
     if not p.exists() or not c.exists():
         return None, None
@@ -301,10 +304,11 @@ def run_epoch_anchor(field_dir, v2_dir=None) -> int:
     from bp3m.pipeline.cross_match import _find_image_folders
     from bp3m.pipeline.xmatch_groups import Member, low_n_suspect
     field_dir = Path(field_dir); F = field_dir.name
-    v2_dir = Path(v2_dir) if v2_dir else field_dir / 'BP3M_v2_results'
+    from bp3m.pipeline import result_dirs as _rd
+    v2_dir = Path(v2_dir) if v2_dir else field_dir / _rd.v2()
     if not (v2_dir / 'stellar_astrometry.csv').exists():
         print(f"  epoch anchor: no v2 catalogue at {v2_dir}; skipped"); return 0
-    out = field_dir / 'hst_xmatch' / 'prealign'; out.mkdir(parents=True, exist_ok=True)
+    out = field_dir / _rd.xmatch() / 'prealign'; out.mkdir(parents=True, exist_ok=True)
     folders = _find_image_folders(field_dir.parent, F)
     try:
         sel = set(json.loads((field_dir / 'HST' / f'{F}_selected_obsids.json').read_text()))

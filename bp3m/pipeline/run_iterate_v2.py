@@ -39,6 +39,58 @@ def inherit_hst_settings(v1_cfg, hst_noise_model_cli=None):
                             legacy={'hst_noise_model': hst_noise_model_cli, 'hst_prior_model': None, 'hst_sibling_prior': False})
 
 
+# 11-28 (audit A4 / A5 / H14): v1 fit settings bp3m-v2 inherits, with the pre-11-28 v2 value used when the v1 run_config
+# does not record the key (a WARNING says so).  exclude_2p_from_alignment also has a CLI flag (a differing value is a hard error).
+V1_INHERITED = (
+    ('two_phase_align', False), ('prefit_clean_iters', 0), ('prefit_clean_sigma', 10.0), ('inflate_hst_errors', True),
+    ('no_align_prior', False), ('exclude_2p_from_alignment', False), ('test_hysteresis_delta', 1.0), ('min_align_demote', 5),
+)
+
+
+def inherit_v1_fit_settings(v1_cfg, cli_exclude_2p=None):
+    """{key: value} of V1_INHERITED for run_alignment_v2 (bp3m.run_provenance.setting_from_record: recorded -> inherited;
+    a differing CLI value -> SystemExit; not recorded -> the pre-11-28 v2 value + WARNING)."""
+    from bp3m.run_provenance import setting_from_record
+    out = {}
+    for k, legacy in V1_INHERITED:
+        cli = cli_exclude_2p if k == 'exclude_2p_from_alignment' else None
+        out[k] = setting_from_record(v1_cfg, k, cli, 'bp3m-v2', 'v1', legacy,
+                                     same=(lambda a, b: bool(a) == bool(b)) if isinstance(legacy, bool) else None)
+    return out
+
+
+def v1_qso_anchor_files(v1_cfg):
+    """11-28 (audit A6): the QSO anchor files the v1 alignment injected (v2 injects the same ones).  A v1 run_config without
+    the record: none (the pre-11-28 v2 behaviour) + WARNING."""
+    if 'qso_anchors_files' not in v1_cfg:
+        print("  WARNING: bp3m-v2: the v1 run_config.json records no qso_anchors_files (run before 11-28): v2 injects NO QSO "
+              "anchors (pre-11-28 v2 behaviour; re-run v1 to inherit them)")
+        return None
+    if not v1_cfg.get('use_qso_anchors', True):
+        return None
+    files = list(v1_cfg.get('qso_anchors_files') or [])
+    missing = [f for f in files if not Path(f).exists()]
+    if missing:
+        raise SystemExit(f"bp3m-v2: the v1 alignment's QSO anchor file(s) are gone: {missing}")
+    return files or None
+
+
+def resolve_pos_corr_model(v1_cfg, cli_value):
+    """11-28 (audit H14): a v1 run_config that RECORDS pos_corr_model: null means none -- no config.toml fallback.  Only a
+    v1 run_config without the key (very old runs) falls back to the config.toml default, with a WARNING."""
+    if cli_value is not None:
+        return None if str(cli_value).lower() == 'none' else cli_value
+    if 'pos_corr_model' in v1_cfg:
+        return v1_cfg['pos_corr_model'] or None
+    try:
+        from bp3m_run import _config_value
+        val = _config_value('pos_corr_model')
+    except Exception:
+        val = None
+    print(f"  WARNING: bp3m-v2: the v1 run_config.json records no pos_corr_model: config.toml default {val!r} (pre-11-28)")
+    return val
+
+
 def main():
     parser = argparse.ArgumentParser(
         prog='bp3m-v2',
@@ -143,9 +195,16 @@ def main():
                              'failed or is a suspect low-N solution to the EXISTING v2 catalogue (BP3M_v2_results) '
                              'propagated to their epoch (offset vote + clipped affine on HST stars); the solutions '
                              'replace the source-run ones in the crossmatch and v2 solve.  Run after a first v2 pass.')
-    parser.add_argument('--exclude_2p_from_alignment', action='store_true',
+    parser.add_argument('--exclude_2p_from_alignment', action='store_true', default=None,
                         help='Exclude 2-parameter Gaia stars from the alignment solve '
-                             '(they still contribute to their own astrometric posteriors)')
+                             '(they still contribute to their own astrometric posteriors).  Default: the v1 run\'s '
+                             'value (11-28; a differing value is a hard error)')
+    parser.add_argument('--bp3m_results_name', type=str, default=None,
+                        help='v1 alignment directory to start from (BP3M_results_<sfx>); the v2 products go to '
+                             'BP3M_v2_results_<sfx> and hst_xmatch_<sfx> (the field\'s default v2 products are not touched)')
+    parser.add_argument('--ack_legacy_reference_domain', action='store_true',
+                        help='Acknowledge that the v1 run_config predates the Gaia reference-domain record while this run '
+                             'applies the cut (11-28, audit A9: hard error otherwise)')
 
     # ── Crossmatch parameters ──────────────────────────────────────────────────
     parser.add_argument('--match_n_sigma', type=float, default=5.0,
@@ -199,9 +258,19 @@ def main():
     from bp3m.pipeline.hst_catalog_crossmatch import run_hst_crossmatch
     from bp3m.pipeline.run_alignment_v2 import run_alignment_v2
 
-    bp3m_v1_dir = field_dir / 'BP3M_results'
-    bp3m_v2_dir = field_dir / 'BP3M_v2_results'
-    xmatch_dir  = field_dir / 'hst_xmatch'
+    # 11-28 (audit A12): a suffixed v1 (--bp3m_results_name) -> suffixed v2 / cross-match directories
+    from bp3m.pipeline import result_dirs as _rd
+    _rd.set_from_v1(args.bp3m_results_name)
+    bp3m_v1_dir = field_dir / _rd.v1()
+    bp3m_v2_dir = field_dir / _rd.v2()
+    xmatch_dir  = field_dir / _rd.xmatch()
+    if args.bp3m_results_name:
+        print(f"  --bp3m_results_name: v1 {bp3m_v1_dir.name} -> v2 {bp3m_v2_dir.name}, cross-match {xmatch_dir.name}")
+        if not bp3m_v1_dir.is_dir():
+            raise SystemExit(f"bp3m-v2: {bp3m_v1_dir} does not exist")
+    if args.ack_legacy_reference_domain:
+        import os as _os_ack
+        _os_ack.environ['BP3M_ACK_LEGACY_REFERENCE_DOMAIN'] = '1'
 
     # Default poly_order / pos_err_floor to whatever v1 used, if not explicitly
     # specified, so the v2 solve sees the same per-detection error model.
@@ -222,8 +291,9 @@ def main():
     # 11-28 do not record them: pre-11-28 behaviour (noise: --hst_noise_model else none; prior model: none; sibling:
     # off) with a WARNING that they could not be verified.
     args.hst_noise_model = inherit_hst_settings(_v1_cfg, args.hst_noise_model)['hst_noise_model']
+    args.pos_corr_model = resolve_pos_corr_model(_v1_cfg, args.pos_corr_model)   # 11-28 (H14): recorded null = none
     for _key, _default in (('poly_order', 1), ('pos_err_floor', 0.05), ('pos_corr_table', None),
-                           ('fit_chip_offset', False), ('pos_corr_model', None),
+                           ('fit_chip_offset', False),
                            ('n_iter', 20), ('clip_sigma', 4.5)):
         if getattr(args, _key) is None:
             if _key in _v1_cfg:
@@ -232,14 +302,19 @@ def main():
             else:
                 setattr(args, _key, _default)
                 print(f"  {_key} not specified and not in v1 run_config.json — defaulting to {_default}")
-    if args.pos_corr_model is None:      # v1 run had none recorded: fall back to the config.toml default
-        try:
-            from bp3m_run import _config_value
-            args.pos_corr_model = _config_value('pos_corr_model')
-        except Exception:
-            pass
     if str(args.pos_corr_model).lower() == 'none':
         args.pos_corr_model = None
+    # 11-28 (H7 / H10): the inherited noise / prior models against this run's correction (full spec)
+    from bp3m.hst_prior import check_models_consistent as _hp_models_check
+    try:
+        _hp_models_check(args.pos_corr_model)
+    except ValueError as _e_hm:
+        raise SystemExit(f'bp3m-v2: {_e_hm}')
+    # 11-28 (fix 2): the v1 fit settings and QSO anchors
+    _v1_fit = inherit_v1_fit_settings(_v1_cfg, args.exclude_2p_from_alignment)
+    _v1_qso = v1_qso_anchor_files(_v1_cfg)
+    print("  v1 fit settings: " + ", ".join(f"{k}={v}" for k, v in _v1_fit.items())
+          + f"; QSO anchors: {_v1_qso or 'none'}")
     if args.no_pos_corr_table:
         args.pos_corr_table = None
         print("  --no_pos_corr_table: pseudo-GDC tables disabled")
@@ -310,9 +385,11 @@ def main():
         diag_influence_path  = args.diag_influence_path,
         use_soft_weights              = args.soft_weights,
         student_t_nu                  = args.student_t_nu,
-        exclude_2p_from_alignment     = args.exclude_2p_from_alignment,
         min_stars_split_ccd           = _min_split,
         hst_align                     = args.hst_align,
+        qso_anchors_files             = _v1_qso,
+        inherited                     = dict(_v1_fit, qso_anchors_files=_v1_qso, pos_corr_model=args.pos_corr_model),
+        **_v1_fit,
         **_prior_kw,
     )
 
@@ -323,6 +400,9 @@ def main():
 
     # ── Step 0: visit pre-alignment of Gaia-failed images (opt-in) ─────────────
     from bp3m.pipeline.visit_prealign import run_visit_prealign, set_prealign_enabled, run_epoch_anchor
+    if (args.visit_prealign or args.epoch_anchor) and args.bp3m_results_name:
+        print("  NOTE: visit prealign / epoch anchoring use the suffixed directories "
+              f"({xmatch_dir.name}/prealign, {bp3m_v2_dir.name})")
     if args.visit_prealign:
         print(f"\n# Step 0: visit pre-alignment (Gaia-failed images -> visit siblings, HST stars)")
         run_visit_prealign(field_dir, bp3m_v1_dir)
@@ -330,7 +410,7 @@ def main():
         set_prealign_enabled(field_dir, False)
     if args.epoch_anchor:
         print(f"\n# Step 0b: epoch anchoring (failed / suspect low-N cross-matches -> v2 catalogue at their epoch)")
-        run_epoch_anchor(field_dir, field_dir / 'BP3M_v2_results')
+        run_epoch_anchor(field_dir, bp3m_v2_dir)
 
     # ── Step 1: initial crossmatch ─────────────────────────────────────────────
     if not args.skip_initial_crossmatch:

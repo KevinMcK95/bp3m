@@ -386,7 +386,8 @@ def load_master_v2(
 
     data_root  = Path(data_root)
     field_dir  = data_root / field_name
-    xmatch_dir = field_dir / "hst_xmatch"
+    from bp3m.pipeline import result_dirs as _rd
+    xmatch_dir = field_dir / _rd.xmatch()
     hst_root   = field_dir / "HST" / "mastDownload" / "HST"
     gaia_dir   = field_dir / "Gaia"
 
@@ -714,7 +715,8 @@ def load_master_v2(
         from bp3m.pipeline.visit_prealign import load_prealign
         _pre_df, _ = load_prealign(field_dir)
         _prealigned = set(_pre_df['image_name'].astype(str)) if _pre_df is not None else set()
-        _v1x = Path(field_dir) / 'BP3M_results' / 'image_transformations.csv'
+        from bp3m.pipeline import result_dirs as _rd
+        _v1x = Path(field_dir) / _rd.v1() / 'image_transformations.csv'
         if _prealigned and _v1x.exists():      # a v1 solution wins (its offsets refer to transformation.csv) ...
             from bp3m.pipeline.visit_prealign import epoch_override_names
             _override = epoch_override_names(_pre_df)          # ... except over an epoch anchor (failed/suspect xmatch)
@@ -765,8 +767,17 @@ def load_master_v2(
         print(f"  Learned GDC correction (pos_corr_model): {_pcm.summary}")
 
     from bp3m.epoch_distortion import EpochDistortion
-    _v1_dir = Path(data_root) / field_name / 'BP3M_results'
+    from bp3m.pipeline import result_dirs as _rd
+    _v1_dir = Path(data_root) / field_name / _rd.v1()
     _ed_obj = EpochDistortion.load(_v1_dir)
+    if _ed_obj is None:                     # 11-28 (audit F15): no silent uncorrected fallback when v1 had the correction
+        try:
+            _v1c = json.loads((_v1_dir / 'run_config.json').read_text())
+        except FileNotFoundError:
+            _v1c = {}
+        if _v1c.get('fit_epoch_distortion') and int(_v1c.get('n_epoch_dist_groups', 1) or 0) > 0:
+            raise SystemExit(f"load_master_v2: {_v1_dir.name} fitted the epoch distortion but its D correction could not "
+                             f"be loaded")
     _ed_abcd: dict[str, tuple] = {}
     if _ed_obj is not None:
         _xdf_ed = pd.read_csv(_v1_dir / 'image_transformations.csv')
