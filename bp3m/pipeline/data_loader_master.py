@@ -85,7 +85,7 @@ _GAIA_COLS = [
     "pmra", "pmra_error", "pmra_pmdec_corr", "pmdec", "pmdec_error",
     "ref_epoch", "ruwe", "pseudocolour", "gmag", "gmag_error",
     "bpmag", "bpmag_error", "rpmag", "rpmag_error", "bp_rp", "bp_rp_error",
-    "astrometric_excess_noise_sig",
+    "astrometric_excess_noise_sig", "v3_domain",   # 11-11: v3_domain from model copies (reference domain cut)
 ]
 
 # Correlation and error columns that solver expects; filled with NaN if absent
@@ -429,6 +429,9 @@ def load_master_v2(
         .reset_index(drop=True)
     )
     gaia_real.rename(columns={"source_id": "Gaia_id", "ref_epoch": "Gaia_time"}, inplace=True)
+    # 11-11: Gaia astrometry of rows outside the model copy's calibration domain is not used (bp3m.gaia_model)
+    from bp3m.gaia_model import apply_reference_domain as _gm_ref_domain
+    gaia_real = _gm_ref_domain(gaia_real, "v2 master Gaia catalogue")
 
     gaia_id_set: set = set(gaia_real["Gaia_id"].values)
 

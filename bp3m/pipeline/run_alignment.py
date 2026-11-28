@@ -1003,6 +1003,14 @@ def _apply_indv_init(solver, image_names, data_root, field_name):
         _gm_now = getattr(getattr(solver, 'gaia_model', None), 'spec', _GM().spec)
         if _gm_indv != _gm_now:
             _fb(f'Gaia model {_gm_indv} != {_gm_now}', len(subs)); continue
+        # 11-20 (handoff 15, C4): a Gaia model PACKAGE run warm-starts only from indv fits made with the same package, position table
+        # and Gaia table (the spec string alone is the same for v3real4c and v3j2cand); a package-free run never from a package fit
+        from bp3m.gaia_model import package_key as _gm_pkey, override_files as _gm_ov, files_md5 as _gm_md5
+        _pk_now = _gm_pkey()
+        if _cfg.get('gaia_package_key') != _pk_now:
+            _fb(f"Gaia model package {_cfg.get('gaia_package_key')} != {_pk_now}", len(subs)); continue
+        if _pk_now is not None and _cfg.get('gaia_csv_override_md5') != _gm_md5(_gm_ov()):
+            _fb('Gaia model table changed since the indv fit (md5)', len(subs)); continue
 
         it = _pd.read_csv(d_indv / 'image_transformations.csv').set_index('image_name')
         try:

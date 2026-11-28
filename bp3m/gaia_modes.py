@@ -116,8 +116,9 @@ def download_qso_sample(gaia_dir, stem, ra, dec, gaia_tap_server=None, radius_de
     return out
 
 
-def prepare_qsos(qso_csv, milliquas_path, exclude_ids, center):
-    """Cleaned conditioning QSOs: (ra, dec, resid (M,3), S (M,3,3), G, sol, ids, stats)."""
+def prepare_qsos(qso_csv, milliquas_path, exclude_ids, center, return_ids=False):
+    """Cleaned conditioning QSOs: (ra, dec, resid (M,3), S (M,3,3), G, sol, ids, stats) [+ their source_ids with return_ids (11-23,
+    package models: the package inputs are fetched by source_id)]."""
     from .gaia_zp import compute_zp
     from .gaia_sys.qso_sys import correction
     from .pipeline.secular_aberration import secular_aberration_pm
@@ -146,7 +147,8 @@ def prepare_qsos(qso_csv, milliquas_path, exclude_ids, center):
     resid = np.column_stack([q.pmra - ab[:, 0], q.pmdec - ab[:, 1], q.parallax])
     sol = q.astrometric_params_solved.to_numpy()
     stats = dict(n_candidates=n_raw, n_milliquas=n_mq, n_clean=n_clean, n_excluded_in_sample=int(ex.sum()), n_conditioning=len(q))
-    return q.ra.to_numpy(float), q.dec.to_numpy(float), resid, S, q.gmag.to_numpy(float), sol, excluded_in_sample, stats
+    out = (q.ra.to_numpy(float), q.dec.to_numpy(float), resid, S, q.gmag.to_numpy(float), sol, excluded_in_sample, stats)
+    return out + (q.source_id.to_numpy(np.int64),) if return_ids else out
 
 
 def image_footprints(image_files, cache_path=None):
@@ -222,6 +224,45 @@ def _unit(ra, dec):
     return np.column_stack([np.cos(d) * np.cos(r), np.cos(d) * np.sin(r), np.sin(d)])
 
 
+# -- 11-23: model PACKAGES (v3j2cand; handoff 15 section 6 item 6, 15.1) -----------------------------------------------------------
+# The field GP kernel (B_mid / B_large / theta / amplitudes) is read from the package (V.kernel_params; unchanged from real4c), and the
+# QSO conditioning noise is the PACKAGE's quasar noise: V.evaluate on the conditioning QSOs with is_qso True under the package's
+# quality_terms (multi_peak shared: their REAL ipd_frac_multi_peak; RUWE / n10 star-only), never gaia_v3.noise_cov (real4c).  The vendored
+# gaia_v3.build_gp_v3 (re-vendored, never edited) still does the kriging: it is given the package covariance as q_S together with an
+# IDENTITY noise law (k = 1, no floor / crowding / short-range term), so its noise_cov returns q_S bit for bit (asserted).  Which QSOs
+# condition the field (manifest quasar_flag gaia_crf3): only Gaia-CRF3 members; the other MILLIQUAS-vetted candidates are stars for this
+# model version and are dropped from the conditioning (counted in the sidecar).
+def package_cal(pkg) -> dict:
+    """A gaia_v3-style calibration dict for the kriging: the package kernel + an identity noise law (see above)."""
+    kp = pkg.V.kernel_params(pkg.m)
+    cal = {k: kp[k] for k in ('B_short', 'B_mid', 'B_large', 'theta_short_deg', 'theta_mid_deg', 'theta_large_deg', 'gamma_short',
+                              'beta_plx', 'beta_pm', 'a6', 'G_ref')}
+    cal.update({k + '_pop': np.asarray(kp[k + '_pop'], float) for k in ('B_short', 'B_mid', 'B_large')})
+    cal.update(k_pm=[0.0, 0.0, 0.0, 0.0], k_plx=[0.0, 0.0, 0.0, 0.0], floor_pm=0.0, floor_plx=0.0, crowd_pm=[0.0, 0.0], crowd_plx=[0.0, 0.0],
+               B_short_pop=np.zeros((3, 3)), noise='identity (package covariance passed as q_S)',
+               path=str(pkg.path / pkg.manifest['params_file']))
+    return cal
+
+
+def package_qso_noise(pkg, ra, dec, G, sol, mp, S_raw, ruwe=None):
+    """(M, 3, 3) package quasar noise of conditioning QSOs (pop order): V.evaluate with is_qso True (quality_terms quasar rule; n10 and RUWE
+    are star-only and not used; multi_peak shared = the real values, required finite).  S_raw: their (unconditioned) published block, as
+    in the real4c recipe ('raw published covariances')."""
+    M = len(ra)
+    df = pd.DataFrame({'ra': ra, 'dec': dec, 'gmag': G, 'astrometric_params_solved': np.asarray(sol, int),
+                       'ruwe': np.full(M, np.nan) if ruwe is None else np.asarray(ruwe, float), 'ipd_frac_multi_peak': mp})
+    o = pkg.evaluate(df, is_qso=np.ones(M, bool), n10=np.full(M, np.nan), cov_pop=S_raw)
+    if o['dpmra'].any() or o['dpmdec'].any() or o['zp'].any():
+        raise SystemExit('package quasar rows must carry no frame / zp offset')
+    return o['cov']
+
+
+def _check_identity_noise(cal, S, G, sol):
+    N = GV3.noise_cov(cal, S, G, np.zeros(len(S)), sol)
+    if not np.array_equal(N, S):
+        raise SystemExit('field modes: the identity noise law does not return the package covariance bit for bit')
+
+
 def pruned_grid(ra, dec, center, spacing=SPACING_DEG, keep=KEEP_DEG):
     """Hexagonal inducing lattice (spacing deg) kept only within `keep` deg of a selected source: the cost follows the covered
     area, not the bounding box of a mosaic.  RA spacing uses each row's own cos(dec)."""
@@ -254,13 +295,19 @@ def _project(cal, zra, zde, LZZ, ra, dec, G, sol):
 
 
 def build_modes(field_csvs, anchors_csvs, qso_csv, milliquas_path, center, half_diag_deg, out_npz, model='v3real2p', footprints_dropped=0,
-                verbose=True, footprints=None, pad_arcsec=None, chunk=None) -> Path:
-    """Field-mode npz for the Gaia sources (with a PM) of the field table(s), restricted to the image footprints when given."""
+                verbose=True, footprints=None, pad_arcsec=None, chunk=None, pkg=None, qso_inputs_dir=None) -> Path:
+    """Field-mode npz for the Gaia sources (with a PM) of the field table(s), restricted to the image footprints when given.
+    pkg (11-23): a model package (bp3m.gaia_package.Package): kernel from the package, conditioning QSOs = the Gaia-CRF3 members, their
+    noise = the package quasar noise (package_cal / package_qso_noise); qso_inputs_dir: where their package inputs / CRF3 flags are cached."""
     import time
     from scipy.spatial import cKDTree
     t0 = time.time()
     check_inputs()
-    kfile = kernel_path(kernel_name(model)); cal = load_kernel(kernel_name(model))      # the model's own kernel (handoff 7 item 5)
+    if pkg is None:
+        kfile = kernel_path(kernel_name(model)); cal = load_kernel(kernel_name(model))      # the model's own kernel (handoff 7 item 5)
+        cal_name, cal_sha = kfile.name, SHA256[kfile.name]
+    else:
+        cal = package_cal(pkg); cal_name = pkg.manifest['params_file']; cal_sha = pkg.manifest['files'][cal_name]
     G = pd.concat([pd.read_csv(f, dtype={'source_id': 'int64'}, usecols=['source_id', 'ra', 'dec', 'gmag', 'pmra', 'pseudocolour',
                                                                         'astrometric_params_solved']) for f in field_csvs])
     G = G.drop_duplicates('source_id')
@@ -278,12 +325,33 @@ def build_modes(field_csvs, anchors_csvs, qso_csv, milliquas_path, center, half_
     anc_ids = set()
     for a in anchors_csvs:
         anc_ids |= set(pd.read_csv(a, usecols=['source_id'], dtype={'source_id': 'int64'}).source_id.astype(int))
-    q_ra, q_dec, q_res, q_S, q_G, q_sol, exc_in_sample, qst = prepare_qsos(qso_csv, milliquas_path, anc_ids | set(G.source_id.astype(int)), center)
+    if pkg is None:
+        q_ra, q_dec, q_res, q_S, q_G, q_sol, exc_in_sample, qst = prepare_qsos(qso_csv, milliquas_path, anc_ids | set(G.source_id.astype(int)), center)
+    else:                                   # 11-23: CRF3 members only (quasar_flag), package quasar noise (real multi-peak)
+        from . import gaia_package as GP
+        q_ra, q_dec, q_res, q_S, q_G, q_sol, exc_in_sample, qst, q_id = prepare_qsos(qso_csv, milliquas_path, anc_ids | set(G.source_id.astype(int)),
+                                                                                     center, return_ids=True)
+        qdir = Path(qso_inputs_dir if qso_inputs_dir is not None else Path(out_npz).parent); qstem = Path(qso_csv).name[:-4]
+        crf, crf_file = GP.ensure_quasar_ids(pkg, qdir / 'crf3', qstem, q_id, verbose=verbose)
+        isc = crf.to_numpy(bool)
+        q_ra, q_dec, q_res, q_S, q_G, q_sol, q_id = q_ra[isc], q_dec[isc], q_res[isc], q_S[isc], q_G[isc], q_sol[isc], q_id[isc]
+        feat, feat_file = GP.ensure_qso_features(pkg, qdir / 'qsofeat', qstem, q_id, verbose=verbose)
+        for c_, v_ in (('phot_g_mean_mag', q_G), ('astrometric_params_solved', q_sol)):
+            if not np.allclose(feat[c_].to_numpy(float), np.asarray(v_, float), rtol=0, atol=1e-5):    # TAP returns float32 G (~1e-6 mag)
+                raise SystemExit(f'field modes: {c_} of the conditioning QSOs differs between the QSO sample and the package download')
+        q_mp = feat.ipd_frac_multi_peak.to_numpy(float)
+        q_S = package_qso_noise(pkg, q_ra, q_dec, q_G, q_sol, q_mp, q_S, ruwe=feat.ruwe.to_numpy(float))
+        _check_identity_noise(cal, q_S, q_G, q_sol)
+        qst.update(n_crf3=int(isc.sum()), n_not_crf3_dropped=int((~isc).sum()), n_mp_gt5=int((q_mp > 5).sum()),
+                   noise='package quasar noise (V.evaluate, is_qso True, quality_terms ' + json.dumps(pkg.V.quality_rule(pkg.m)) + ')',
+                   crf3_file=crf_file.name, sha256_crf3=_sha(crf_file), features_file=feat_file.name, sha256_features=_sha(feat_file))
     # conditioning QSOs: within QSO_NEAR_DEG of a selected source, the MAX_QSO_TOTAL nearest (each field patch keeps its own)
     dq, _ = cKDTree(_unit(ra, dec)).query(_unit(q_ra, q_dec))
     dq = np.degrees(2 * np.arcsin(np.clip(dq / 2, 0, 1)))
     sel = np.where(dq <= QSO_NEAR_DEG)[0]; sel = sel[np.argsort(dq[sel])][:MAX_QSO_TOTAL]
     q_ra, q_dec, q_res, q_S, q_G, q_sol = q_ra[sel], q_dec[sel], q_res[sel], q_S[sel], q_G[sel], q_sol[sel]
+    if pkg is not None:
+        q_id, q_mp = q_id[sel], q_mp[sel]
     qst.update(n_near=int((dq <= QSO_NEAR_DEG).sum()), n_used=len(sel))
     if len(sel) == 0:
         raise SystemExit(f'field modes: no conditioning QSO within {QSO_NEAR_DEG} deg of the field')
@@ -319,7 +387,7 @@ def build_modes(field_csvs, anchors_csvs, qso_csv, milliquas_path, center, half_
         W[sl] = Wf[:, :, :K]; R[sl] += np.einsum('nik,njk->nij', Wf[:, :, K:], Wf[:, :, K:])
     out_npz = Path(out_npz); out_npz.parent.mkdir(parents=True, exist_ok=True)
     qso_excluded = np.array(sorted(anc_ids | (set(exc_in_sample))), dtype=np.int64)
-    meta = dict(model=model, modes_version=MODES_VERSION, calibration=kfile.name, sha256_calibration=SHA256[kfile.name],
+    meta = dict(model=model, modes_version=MODES_VERSION, calibration=cal_name, sha256_calibration=cal_sha,
                 center=list(map(float, center)), inducing_spacing_deg=sp, inducing_keep_deg=KEEP_DEG, n_inducing=len(zra), K=K,
                 trace_fraction=float(np.cumsum(w)[K - 1] / w.sum()), n_sources=N, n_table_sources=n_table, chunk=chunk,
                 footprint_pad_arcsec=pad_arcsec, n_footprints=None if footprints is None else len(footprints), footprints_dropped=int(footprints_dropped), qso=qst,
@@ -327,13 +395,16 @@ def build_modes(field_csvs, anchors_csvs, qso_csv, milliquas_path, center, half_
                 post_mean_center=[float(x) for x in gp0['post_mean_center']], post_sd_center=[float(x) for x in gp0['post_sd_center']],
                 field_csvs=[Path(f).name for f in field_csvs], sha256_field_csvs=[_sha(f) for f in field_csvs],
                 anchors=[Path(a).name for a in anchors_csvs], qso_sample=Path(qso_csv).name, sha256_qso_sample=_sha(qso_csv),
-                milliquas_sha256=_sha(milliquas_path), code={p.name: _sha(p) for p in (Path(__file__), Path(GV3.__file__), Path(QP.__file__))},
+                milliquas_sha256=_sha(milliquas_path), code=_modes_code(pkg),
                 seconds_conditioning=round(t_cond, 1), seconds_total=round(time.time() - t0, 1),
                 created=datetime.datetime.now().isoformat(timespec='seconds'))
-    build_modes.last_inputs = dict(center=center, z_points=(zra, zde), q=(q_ra, q_dec, q_res, q_S, q_G, q_sol))   # tests
+    if pkg is not None:
+        meta['gaia_package'] = pkg.provenance(); meta['gaia_package_key'] = pkg.key()
+    build_modes.last_inputs = dict(center=center, z_points=(zra, zde), q=(q_ra, q_dec, q_res, q_S, q_G, q_sol), gp0=gp0, cal=cal,
+                                   q_extra=(None if pkg is None else dict(ids=q_id, mp=q_mp)))   # tests
     np.savez(out_npz, source_id=G.source_id.to_numpy(np.int64), M=M, W=W, R=R, qso_excluded=qso_excluded, model=np.array(model),
              z_ra=zra, z_dec=zde,
-             calibration=np.array(kfile.name), sha256_calibration=np.array(SHA256[kfile.name]), created=np.array(meta['created']),
+             calibration=np.array(cal_name), sha256_calibration=np.array(cal_sha), created=np.array(meta['created']),
              meta=np.array(json.dumps(meta)))
     Path(str(out_npz) + '.json').write_text(json.dumps(meta, indent=1))
     if verbose:
@@ -341,6 +412,21 @@ def build_modes(field_csvs, anchors_csvs, qso_csv, milliquas_path, center, half_
               f'K = {K} ({meta["trace_fraction"]:.4f} of the trace); {meta["seconds_total"]:.0f} s; centre field '
               f'{np.round(1e3 * gp0["post_mean_center"], 2)} +- {np.round(1e3 * gp0["post_sd_center"], 2)} uas(/yr)', flush=True)
     return out_npz
+
+
+def _modes_code(pkg=None) -> dict:
+    files = [Path(__file__), Path(GV3.__file__), Path(QP.__file__)]
+    if pkg is not None:                     # 11-23: + the package wrapper and the vendored package module
+        from . import gaia_package as GP
+        files += [Path(GP.__file__), Path(pkg.V.__file__)]
+    return {p.name: _sha(p) for p in files}
+
+
+COMPUTE_CODE_EXCLUDE = ('gaia_modes.py', 'gaia_package.py')   # wrapper modules: recorded, not part of the reuse key (see ensure_modes)
+
+
+def _compute_code(code: dict) -> dict:
+    return {k: v for k, v in code.items() if k not in COMPUTE_CODE_EXCLUDE}
 
 
 def ensure_modes(field_csvs, model_copies, centre, half_diag_deg, model, lib_dir=None, gaia_tap_server=None, image_files=None,
@@ -351,6 +437,9 @@ def ensure_modes(field_csvs, model_copies, centre, half_diag_deg, model, lib_dir
     from .pipeline.download_gaia import find_qso_catalogs
     field_csvs = [Path(f) for f in field_csvs]; model_copies = [Path(p) for p in model_copies]
     gdir = field_csvs[0].parent
+    from .gaia_corrected import PACKAGE_KERNELS, table_tag, _package
+    pkg = _package(kernel_name(model)) if kernel_name(model) in PACKAGE_KERNELS else None
+    model = table_tag(model) if pkg is not None else model     # 11-23: the package products' tag (v3j2cand_1.1.0_kpos<sha8>)
     stem = field_csvs[0].name[:-len('_G0.0_gaia.csv')] if field_csvs[0].name.endswith('_G0.0_gaia.csv') else field_csvs[0].stem
     anc = []
     for p in model_copies:
@@ -386,15 +475,34 @@ def ensure_modes(field_csvs, model_copies, centre, half_diag_deg, model, lib_dir
     # pointing tests) used to rebuild and overwrite one file, and a later pop fit on the full set then failed in gaia_modes.align
     # ('N Gaia sources with a PM are not in the mode file'); the masked-export file derives its name from this one and inherits the key.
     out = model_copies[0].parent / f'{stem}_gaia_field_modes_{model}_fp{fp_key[:8]}.npz'
-    side = Path(str(out) + '.json')
-    if out.exists() and side.exists():
-        m = json.loads(side.read_text())
-        if (m.get('modes_version') == MODES_VERSION and m.get('footprint_key') == fp_key and m.get('footprint_pad_arcsec') == (pad_arcsec if polys else None) and m.get('sha256_field_csvs') == [_sha(f) for f in field_csvs]
-                and m.get('sha256_qso_sample') == _sha(qp) and m.get('anchors') == [a.name for a in anc]
-                and m.get('code') == {p.name: _sha(p) for p in (Path(__file__), Path(GV3.__file__), Path(QP.__file__))}):
-            return out
+    # 11-23 (user rule: never overwrite a product): reuse = same inputs (field CSVs, QSO sample, anchors, footprints), MODES_VERSION, model /
+    # package key and the COMPUTATION code (vendored gaia_v3 / qso_prep; package module via the key).  The wrapper modules (this file,
+    # gaia_package.py) are recorded but not compared: an edit there that changes the output must bump MODES_VERSION.  When the canonical
+    # file exists and does not match, the rebuild goes to a NEW name <canonical stem>_r<key8>.npz (key = sha256 of the reuse key); an
+    # existing file is never rebuilt in place.
+    want = dict(modes_version=MODES_VERSION, footprint_key=fp_key, footprint_pad_arcsec=(pad_arcsec if polys else None),
+                sha256_field_csvs=[_sha(f) for f in field_csvs], sha256_qso_sample=_sha(qp), anchors=[a.name for a in anc],
+                code=_compute_code(_modes_code(pkg)), gaia_package_key=(None if pkg is None else pkg.key()))
+
+    def _matches(c):
+        sc = Path(str(c) + '.json')
+        if not (c.exists() and sc.exists()):
+            return False
+        m = json.loads(sc.read_text())
+        return all((_compute_code(m.get(k_) or {}) if k_ == 'code' else m.get(k_)) == v_ for k_, v_ in want.items())
+    import hashlib as _hl
+    key8 = _hl.sha256(json.dumps(want, sort_keys=True).encode()).hexdigest()[:8]
+    for c in [out, out.with_name(f'{out.stem}_r{key8}.npz')]:
+        if _matches(c):
+            return c
+    if out.exists() or Path(str(out) + '.json').exists():
+        out = out.with_name(f'{out.stem}_r{key8}.npz')
+        if out.exists() or Path(str(out) + '.json').exists():
+            raise SystemExit(f'field modes: {out.name} exists but does not match its own key; refusing to overwrite it')
+        print(f'  field modes: the existing {out.name[:-len(f"_r{key8}.npz")]}.npz does not match the inputs / code -> new file {out.name} '
+              f'(the existing file is kept)', flush=True)
     o = build_modes(field_csvs, anc, qp, mq, np.asarray(centre, float), half_diag_deg, out, model=model, footprints=polys, footprints_dropped=n_drop,
-                    pad_arcsec=pad_arcsec if polys else None)
+                    pad_arcsec=pad_arcsec if polys else None, **({} if pkg is None else dict(pkg=pkg, qso_inputs_dir=gdir / 'corrected_bp3m')))
     meta = json.loads(Path(str(o) + '.json').read_text()); meta['footprint_key'] = fp_key
     Path(str(o) + '.json').write_text(json.dumps(meta, indent=1))
     return o

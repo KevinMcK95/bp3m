@@ -133,7 +133,57 @@ def set_override_files(paths) -> "list | None":
 def provenance() -> dict:
     """run_config.json entries for the Gaia inputs of this process."""
     ov = override_files()
-    return {'gaia_model': current().spec, 'gaia_csv_override': ov, 'gaia_csv_override_md5': files_md5(ov) if ov else None}
+    out = {'gaia_model': current().spec, 'gaia_csv_override': ov, 'gaia_csv_override_md5': files_md5(ov) if ov else None,
+           'gaia_reference_domain': ('v3_domain (11-11: 5p/6p astrometry outside the calibration domain not used)'
+                                     if ov and model_copy() is not None else None)}
+    pp = package_provenance()
+    if pp is not None:                     # 11-20: only when a model package is in use (old-model run_configs unchanged)
+        out['gaia_package'] = pp
+    return out
+
+
+def package_provenance() -> "dict | None":
+    """11-20: the Gaia model package of this process (model_id, manifest / module sha256, frame id, kpos choice), or None."""
+    from . import gaia_package as GP
+    if not GP.active():
+        return None
+    pkg = GP.load()
+    return pkg.provenance(kpos=GP.current_kpos(pkg))
+
+
+def package_key() -> "str | None":
+    """11-20: cache-key string of the package in use (indv cache, handoff C4), or None."""
+    from . import gaia_package as GP
+    if not GP.active():
+        return None
+    pkg = GP.load()
+    return pkg.key(GP.current_kpos(pkg))
+
+
+def resolve_inherited_package(upstream_cfg: "dict | None", stage: str, upstream: str):
+    """11-20: a downstream stage uses the upstream alignment's model package: the recorded package (manifest sha256 must match;
+    strict load + self-test again) and position-table choice.  A package set here but not upstream (or the reverse) is a hard
+    error: a Gaia-model change needs its own alignment."""
+    import os
+    from . import gaia_package as GP
+    rec = (upstream_cfg or {}).get('gaia_package') if upstream_cfg is not None else None
+    if upstream_cfg is None:
+        return None
+    if rec is None:
+        if GP.active():
+            raise SystemExit(f"{stage}: Gaia model package {os.environ.get(GP.ENV_PACKAGE)} set, but the {upstream} alignment used none")
+        return None
+    pkg = GP.set_package(os.environ.get(GP.ENV_PACKAGE) or rec['package_dir'])
+    if pkg.manifest_sha256 != rec.get('manifest_sha256') or pkg.module_sha256 != rec.get('module_sha256'):
+        raise SystemExit(f"{stage}: Gaia model package {pkg.path} ({pkg.manifest_sha256}) is not the {upstream} alignment's "
+                         f"{rec.get('package_dir')} ({rec.get('manifest_sha256')})")
+    kp = rec.get('kpos') or {}
+    val = os.environ.get(GP.ENV_KPOS) or ('none' if kp.get('choice') == 'none' else kp.get('file'))
+    c = GP.set_kpos(pkg, val)
+    if c['key'] != kp.get('key'):
+        raise SystemExit(f"{stage}: Gaia position table {c['key']} differs from the {upstream} alignment's {kp.get('key')}")
+    print(f"  {stage}: Gaia model package {pkg.model_id} (manifest {pkg.manifest_sha256[:12]}), kpos {c['key']}")
+    return pkg
 
 
 def resolve_inherited_files(cli_files, upstream_cfg: "dict | None", stage: str, upstream: str) -> "list | None":
@@ -194,6 +244,7 @@ def resolve_inherited(cli_spec, upstream_cfg: "dict | None", stage: str, upstrea
     else:
         m = current()                       # no upstream alignment at all
     set_current(m)
+    resolve_inherited_package(upstream_cfg, stage, upstream)     # 11-20: the upstream alignment's model package (or none)
     check_zp_consistency()                  # call resolve_inherited_files BEFORE this (override files must be set)
     if not m.is_default:
         print(f"  {stage}: Gaia model {m.spec}")
@@ -281,7 +332,7 @@ class FieldModes:
     def align(self, ids, has_pm):
         ids = np.asarray(ids, np.int64); has_pm = np.asarray(has_pm, bool); n = len(ids)
         pos = {int(s): k for k, s in enumerate(self.source_id)}
-        idx = np.array([pos.get(int(i), -1) for i in ids])
+        idx = np.array([pos.get(int(i), -1) for i in ids], dtype=np.int64)   # 11-11: int even when ids is empty
         miss = has_pm & (idx < 0) & (ids > 0)
         if miss.any():
             raise ValueError(f"{self.path}: {int(miss.sum())} Gaia sources with a PM are not in the mode file "
@@ -358,7 +409,11 @@ def check_model_copies():
     (cov must be as_given and the per-star VB21 floor off, else it would be inflated twice); the calibration must be the
     production file (sha256); the copy must have been built from the field's current canonical CSV (sha256)."""
     from pathlib import Path
+    from . import gaia_package as GP
     mc = model_copy()
+    if GP.active() and mc is None:         # 11-20: a package run never uses a canonical / non-model table (never silently real4c)
+        raise SystemExit(f"Gaia model package {GP.load().model_id} set, but the Gaia table(s) in use are not its model copies: "
+                         f"{override_files()}")
     if mc is None:
         return
     m = current()
@@ -368,7 +423,19 @@ def check_model_copies():
             # 'published' (corrvals, arm A'): corrected values with the published errors, inflated by bp3m as usual
             raise SystemExit(f"{Path(p).name}: covariance '{meta['covariance']}' is the model's own; use cov=as_given and "
                              f"floor=none|modes (got {m.spec}) or the Fabricius factors / VB21 floor are applied twice")
-        base = next((k for k in V3_CALIBRATION if mc == k or mc.startswith(k + '_')), None)   # v3real2p_mc, _posgm, ...
+        gp = meta.get('gaia_package')
+        if GP.active() or gp is not None:  # 11-20: package copies: same package (manifest + module sha256) and position table
+            if not GP.active():
+                raise SystemExit(f"{Path(p).name}: built with model package {gp.get('model_id')} but no package is set "
+                                 f"(--gaia_model_package / {GP.ENV_PACKAGE})")
+            pkg = GP.load(); kc = GP.current_kpos(pkg)
+            if gp is None or gp.get('manifest_sha256') != pkg.manifest_sha256 or gp.get('module_sha256') != pkg.module_sha256 \
+                    or (gp.get('kpos') or {}).get('key') != kc['key']:
+                raise SystemExit(f"{Path(p).name}: not built with the loaded package {pkg.model_id} {pkg.manifest_sha256[:12]} / "
+                                 f"kpos {kc['key']} (sidecar: {None if gp is None else (gp.get('model_id'), gp.get('manifest_sha256'), (gp.get('kpos') or {}).get('key'))}); rebuild")
+            base = None
+        else:
+            base = next((k for k in V3_CALIBRATION if mc == k or mc.startswith(k + '_')), None)   # v3real2p_mc, _posgm, ...
         if base is not None:
             cal, sha = V3_CALIBRATION[base]
             if meta.get('calibration') != cal or meta.get('sha256_calibration') != sha:
@@ -426,6 +493,51 @@ def anchor_domain_ids() -> "set | None":
         d = pd.read_csv(p, usecols=['source_id', 'v3_domain'], dtype={'source_id': 'int64'})
         ids |= set(d.source_id[d.v3_domain.astype(bool)].astype(int))
     return ids
+
+
+# 11-11 (user: "Drop them" -- Gaia reference stars outside the kernel's calibration domain, as the QSO anchors since 10-29).
+# HST k_pm tests on corrected real4c residuals (LAB 11-11): stars with ipd_frac_multi_peak > 5 % (outside the domain) have PM
+# errors under-quoted x1.6-1.9 by the kernel; RUWE > 1.4 / AEN sig > 2 / P_gal > 0.5 rows are also outside its calibration.
+# "Drop" = the star keeps its Gaia ROW (id, ra / dec for matching and the initial frame, photometry) but no Gaia ASTROMETRY enters
+# any likelihood: PM, parallax, pseudocolour, their errors / correlations and the position errors are blanked, so every
+# consumer sees it as a source without a Gaia solution (diffuse prior, like an HST-only star).  Cross-matching (which reads the
+# Gaia files itself) is unchanged.
+DOMAIN_BLANK_COLS = ('pmra', 'pmra_error', 'pmdec', 'pmdec_error', 'parallax', 'parallax_error', 'pseudocolour',
+                     'ra_error', 'dec_error', 'ra_dec_corr', 'ra_parallax_corr', 'ra_pmra_corr', 'ra_pmdec_corr',
+                     'dec_parallax_corr', 'dec_pmra_corr', 'dec_pmdec_corr', 'parallax_pmra_corr', 'parallax_pmdec_corr',
+                     'pmra_pmdec_corr')
+
+
+def apply_reference_domain(df, what: str = 'Gaia reference stars'):
+    """Blank the Gaia astrometry of 5p / 6p rows outside the calibration domain (column v3_domain of the model copies); adds the
+    bool column gaia_astrometry_dropped.  No-op (column all False) when no model copy is in use (canonical tables have no
+    kernel domain).  A model copy without v3_domain is a hard error (no fallback).  2p rows are not touched (the kernel's domain
+    is defined for 5p / 6p solutions; 2p positions carry BP3M's own block_2p model)."""
+    import numpy as np
+    if model_copy() is None:
+        df['gaia_astrometry_dropped'] = False
+        return df
+    if 'v3_domain' not in df.columns:
+        raise SystemExit(f"{what}: Gaia model copy {model_copy()} in use but the table has no v3_domain column "
+                         f"(rebuild the corrected copies)")
+    v = df['v3_domain']
+    if v.dtype != bool:
+        s = v.astype(str).str.strip().str.lower()
+        bad = ~s.isin(['true', 'false'])
+        if bad.any():
+            raise SystemExit(f"{what}: {int(bad.sum())} rows with a non-boolean v3_domain value (first {list(v[bad][:3])})")
+        v = s.eq('true')
+    full = np.ones(len(df), bool)
+    for c in ('pmra', 'pmdec', 'parallax'):
+        full &= np.isfinite(df[c].to_numpy(float)) if c in df.columns else False
+    drop = full & ~v.to_numpy(bool)
+    df['gaia_astrometry_dropped'] = drop
+    if drop.any():
+        cols = [c for c in DOMAIN_BLANK_COLS if c in df.columns]
+        df.loc[drop, cols] = np.nan
+    print(f"    reference domain ({what}): {int(drop.sum())} of {int(full.sum())} 5p/6p rows outside the {model_copy()} "
+          f"calibration domain -> Gaia astrometry not used (row kept for matching)")
+    return df
 
 
 def apply_anchor_domain(df, what: str):

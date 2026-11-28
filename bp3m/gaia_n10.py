@@ -35,8 +35,9 @@ ON 1 = CONTAINS(POINT('ICRS', g.ra, g.dec), CIRCLE('ICRS', u.ra, u.dec, {r:.10f}
 WHERE g.source_id <> u.source_id GROUP BY u.source_id"""
 
 
-def _run(sid, ra, dec, mirrors, retries=2):
-    """Counts for one chunk from the first mirror in `mirrors` that answers -> (counts, mirror).  Hard error if all fail."""
+def _run(sid, ra, dec, mirrors, retries=2, query_for=None):
+    """Counts for one chunk from the first mirror in `mirrors` that answers -> (counts, mirror).  Hard error if all fail.
+    query_for(tab) (11-20, model packages): the package's own n10_count ADQL for a mirror's table instead of QUERY."""
     import pyvo
     from astropy.table import Table
     tbl = Table({'source_id': sid, 'ra': ra, 'dec': dec})
@@ -46,7 +47,7 @@ def _run(sid, ra, dec, mirrors, retries=2):
         for k in range(retries):
             try:
                 svc = pyvo.dal.TAPService(url)
-                q = QUERY.format(tab=tab, r=RADIUS_ARCSEC / 3600.0)
+                q = QUERY.format(tab=tab, r=RADIUS_ARCSEC / 3600.0) if query_for is None else query_for(tab)
                 res = svc.run_sync(q, uploads={'t': tbl}, maxrec=10_000_000, timeout=600)
                 if res.query_status != 'OK':          # truncated: absent sources would silently read as 0 neighbours
                     raise RuntimeError(f'result status {res.query_status}')
@@ -54,7 +55,8 @@ def _run(sid, ra, dec, mirrors, retries=2):
                 r_id = r.source_id.to_numpy(np.int64)
                 if not np.isin(r_id, sid).all() or len(np.unique(r_id)) != len(r_id):
                     raise RuntimeError('unknown or repeated source_ids returned')
-                n = pd.Series(r.n.to_numpy(np.int64), index=r_id).reindex(sid).fillna(0).to_numpy(np.int64)
+                cnt = r['n'] if query_for is None else r['n10']      # the package template names the count n10
+                n = pd.Series(cnt.to_numpy(np.int64), index=r_id).reindex(sid).fillna(0).to_numpy(np.int64)
                 return n, m                               # sources absent from the result have 0 neighbours
             except Exception as exc:                     # noqa: BLE001 - retry / next mirror, then hard error
                 errors.append(f'{m} attempt {k + 1}: {str(exc)[:160]}')
@@ -108,9 +110,11 @@ def counts_path(out_dir, stem) -> Path:
     return Path(out_dir) / f'{stem}_n10all.parquet'
 
 
-def ensure(out_dir, stem, sid, ra, dec, ref=None, verbose=True) -> tuple[pd.Series, Path]:
+def ensure(out_dir, stem, sid, ra, dec, ref=None, verbose=True, query_for=None) -> tuple[pd.Series, Path]:
     """All-source n10 for the sources (sid, ra, dec), counted (or reused when the cache's source set and sidecar verify).
-    ref = optional (ra, dec, is_self) local 5p/6p table for the reported lower-bound check.  Returns (Series by source_id, path)."""
+    ref = optional (ra, dec, is_self) local 5p/6p table for the reported lower-bound check.  Returns (Series by source_id, path).
+    query_for (11-20, model packages): tab -> the package's n10_count ADQL (bp3m.gaia_package.n10_query_for); the sidecar then
+    records that query and a cache is reused only when its recorded query is the same.  None = QUERY (unchanged behaviour)."""
     sid = np.asarray(sid, np.int64); ra = np.asarray(ra, float); dec = np.asarray(dec, float)
     if len(np.unique(sid)) != len(sid):
         raise SystemExit('gaia_n10: duplicate source_ids')
@@ -120,7 +124,8 @@ def ensure(out_dir, stem, sid, ra, dec, ref=None, verbose=True) -> tuple[pd.Seri
     out = counts_path(out_dir, stem); side = Path(str(out) + '.json')
     if out.exists() and side.exists():
         meta = json.loads(side.read_text())
-        if meta.get('source_set_sha256') == key and meta.get('sha256') == _sha(out) and meta.get('radius_arcsec') == RADIUS_ARCSEC:
+        if (meta.get('source_set_sha256') == key and meta.get('sha256') == _sha(out) and meta.get('radius_arcsec') == RADIUS_ARCSEC
+                and (query_for is None or meta.get('query') == query_for('{tab}'))):
             C = pd.read_parquet(out)
             return C.set_index('source_id').n10_all.loc[sid], out
         if verbose:
@@ -132,7 +137,7 @@ def ensure(out_dir, stem, sid, ra, dec, ref=None, verbose=True) -> tuple[pd.Seri
         p = parts / f'part_{i // CHUNK:04d}.parquet'
         if not p.exists():
             sl = slice(i, i + CHUNK)
-            n, m = _run(sid[sl], ra[sl], dec[sl], list(MIRRORS))
+            n, m = _run(sid[sl], ra[sl], dec[sl], list(MIRRORS), query_for=query_for)
             pd.DataFrame({'source_id': sid[sl], 'n10_all': n, 'mirror': m}).to_parquet(p)
             if verbose and (i // CHUNK) % 25 == 0:
                 print(f'    n10_all: {min(i + CHUNK, len(sid)):,}/{len(sid):,} sources ({m}, {time.time() - t0:.0f} s)', flush=True)
@@ -148,7 +153,7 @@ def ensure(out_dir, stem, sid, ra, dec, ref=None, verbose=True) -> tuple[pd.Seri
     for pm in sorted(set(prod)):
         g = np.where(prod == pm)[0]; others = [m for m in MIRRORS if m != pm]
         for i in range(0, len(g), CHECK_CHUNK):
-            j = g[i:i + CHECK_CHUNK]; n_chk[j], m_ = _run(sid[k][j], ra[k][j], dec[k][j], others); used.append(m_)
+            j = g[i:i + CHECK_CHUNK]; n_chk[j], m_ = _run(sid[k][j], ra[k][j], dec[k][j], others, query_for=query_for); used.append(m_)
     m_chk = '+'.join(sorted(set(used)))
     n0 = C.n10_all.to_numpy(np.int64)
     diff = np.where(n_chk != n0[k])[0]
@@ -166,7 +171,7 @@ def ensure(out_dir, stem, sid, ra, dec, ref=None, verbose=True) -> tuple[pd.Seri
     side.write_text(json.dumps(dict(
         definition=DEFINITION, radius_arcsec=RADIUS_ARCSEC, n_sources=len(sid), source_set_sha256=key, sha256=_sha(out),
         mirrors=sorted(set(C.mirror)), cross_check=dict(n=len(k), mirror=m_chk, n_boundary_explained=len(diff)),
-        n_below_local_5p6p=below, mean_n10_all=float(n0.mean()), query=QUERY, chunk=CHUNK,
+        n_below_local_5p6p=below, mean_n10_all=float(n0.mean()), query=(QUERY if query_for is None else query_for('{tab}')), chunk=CHUNK,
         created=datetime.datetime.now().isoformat(timespec='seconds')), indent=1))
     if verbose:
         print(f'  n10 counts {out.name}: {len(sid):,} sources via {sorted(set(C.mirror))}; cross-check {len(k)} on {m_chk} '
