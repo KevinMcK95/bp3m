@@ -360,17 +360,23 @@ def _load_all_detections(field_dir: Path,
     # the same pseudo-GDC tables, learned GDC correction and error floor that the source run
     # (BP3M_results or BP3M_v2_results) solved on -- otherwise every projected position is off
     # that frame by the whole correction (0.1-0.3 px median) and the errors are ~10x too small.
-    _run_cfg = {}
-    try:
-        import json as _json_cfg
-        _run_cfg = _json_cfg.load(open(bp3m_dir / 'run_config.json'))
-    except Exception:
-        pass
+    _run_cfg = read_run_config(bp3m_dir)           # 11-28 (A13): an unreadable run_config is a hard error
+    # 11-28 (fix 3): the alignment's result-affecting environment and model files
+    if _run_cfg:
+        from bp3m import run_provenance as _prov
+        _prov.check_upstream(_run_cfg, 'hst_catalog_crossmatch', bp3m_dir.name)
+    _indv_ctx = indv_context(field_dir, _run_cfg)
     _floor = float(_run_cfg.get('pos_err_floor') or 0.0)
     # 11-28: the source alignment's HST noise model (and prior / sibling settings) -- an environment value that differs is
     # a hard error.  With a noise model, the per-detection covariances of the projected positions are the model's (as in
     # the alignment's loader, bp3m.hst_noise.covariance; pos_err_floor is then its extra floor), not catalogue + floor.
     _noise_on = inherit_hst_settings(_run_cfg, bp3m_dir.name)['hst_noise_model'] is not None
+    if _noise_on:                                   # 11-28 (H7): the noise model's recorded GDC must be the alignment's
+        from bp3m.hst_noise import check_consistent as _hn_check
+        try:
+            _hn_check(_run_cfg.get('pos_corr_model'))
+        except ValueError as _e_hn:
+            raise SystemExit(f'hst_catalog_crossmatch: {_e_hn}')
     _pc_set, _pcm = None, None
     if _run_cfg.get('pos_corr_table'):
         from bp3m.pos_corr import PseudoGDCSet
@@ -493,7 +499,7 @@ def _load_all_detections(field_dir: Path,
         # and nothing links (Leo_P 2026-10-02: 35/39 deep images, Gaia stars saturated).  Use the
         # image's own indv fit -- r and C_r -- when it was made on the current matches.
         if n_r >= 6 and np.sqrt(abs(C_r_j[4, 4])) >= 1000.0:
-            _iv = _indv_solution(field_dir, hst_root, sub_name, n_r)
+            _iv = _indv_solution(field_dir, hst_root, sub_name, n_r, ctx=_indv_ctx)
             if _iv is not None:
                 r_j, C_r_j, _ra0i = _iv
                 if _ra0i is not None:
@@ -504,7 +510,8 @@ def _load_all_detections(field_dir: Path,
         r_vecs[sub_name] = (r_j, C_r_j)
     if _n_from_indv[0] or _n_prior_only[0]:
         print(f"  {_n_from_indv[0]} demoted sub-image(s) use their indv solution + covariance; "
-              f"{_n_prior_only[0]} remain prior-only (no current indv fit)")
+              f"{_n_prior_only[0]} remain prior-only (no current indv fit)"
+              + (f"; indv fits refused for other settings: {_indv_ctx['n_rejected']}" if _indv_ctx['n_rejected'] else ''))
 
     # ── Per-sub-image processing ──────────────────────────────────────────────
     # Closures over r_vecs, zp_legacy, alpha_lookup, hst_root, n_r, poly_order —
@@ -871,12 +878,54 @@ def _append_prealign(field_dir: Path, transform_df: pd.DataFrame, C_r: np.ndarra
     return df, C, names
 
 
-def _indv_solution(field_dir: Path, hst_root: Path, sub_name: str, n_r: int):
-    """(r, C_r, (ra0_final, dec0_final)) of sub_name from BP3M_indv_results/<base>, or None if the
-    indv fit is missing, has no constrained pointing, or was made on different matches."""
+def read_run_config(bp3m_dir: Path, required: bool = False) -> dict:
+    """11-28 (audit A13): the alignment's run_config.json; an EXISTING but unreadable file is a hard error (it was swallowed:
+    the projection then ran without the alignment's floor / GDC model / noise model).  Missing: {} (or an error if required)."""
+    import json as _js
+    p = Path(bp3m_dir) / 'run_config.json'
+    if not p.exists():
+        if required:
+            raise SystemExit(f'hst_catalog_crossmatch: {p} does not exist')
+        return {}
+    try:
+        return _js.load(open(p))
+    except Exception as e:
+        raise SystemExit(f'hst_catalog_crossmatch: unreadable {p}: {e}')
+
+
+def indv_context(field_dir: Path, run_cfg: dict) -> dict:
+    """11-28 (audit A13 / fix 1): where and against what the cross-match may take an indv solution: the alignment's own indv
+    folder (run_config indv_results_name, else BP3M_indv_results) and the settings it must share with the alignment
+    (run_alignment._indv_settings_mismatch: Gaia md5, GDC model + gauge, table, floor, poly order, 8p, split, 2p, widths,
+    indv fit version) plus its HST noise / prior / sibling record."""
+    from bp3m.pipeline.run_alignment import _indv_run_settings
+    cfg = run_cfg or {}
+    hp = cfg.get('prior_hyperparams_cli') or {}
+    want = None
+    if 'poly_order' in cfg:
+        want = _indv_run_settings(
+            gaia_csv=cfg.get('gaia_csv'), pos_corr_model=cfg.get('pos_corr_model'), pos_err_floor=cfg.get('pos_err_floor', 0.05),
+            poly_order=cfg.get('poly_order', 1), fit_chip_offset=cfg.get('fit_chip_offset', False),
+            split_ccd=cfg.get('split_ccd', True), pos_corr_table=cfg.get('pos_corr_table'),
+            exclude_2p_from_alignment=cfg.get('exclude_2p_from_alignment', False),
+            prior_hyperparams_cli={k: hp.get(k) for k in ('sigma_rot_deg', 'sigma_scale', 'sigma_skew', 'sigma_pointing_mas',
+                                                           'sigma_chip_px')})
+        if 'gaia_csv' not in cfg:
+            want.pop('gaia_csv_md5')
+        if 'prior_hyperparams_cli' not in cfg:
+            want.pop('prior_hyperparams_cli')
+    from bp3m.hst_prior import HST_KEYS
+    return {'name': cfg.get('indv_results_name') or 'BP3M_indv_results', 'want': want,
+            'hst': {k: cfg[k] for k in HST_KEYS if k in cfg}, 'n_rejected': {}}
+
+
+def _indv_solution(field_dir: Path, hst_root: Path, sub_name: str, n_r: int, ctx: "dict | None" = None):
+    """(r, C_r, (ra0_final, dec0_final)) of sub_name from <indv folder>/<base>, or None if the
+    indv fit is missing, has no constrained pointing, was made on different matches, or (11-28, ctx given) was made with
+    other settings than the alignment whose demoted image it stands in for."""
     import json as _js, hashlib as _hl
     base = sub_name.replace('_hi', '').replace('_lo', '')
-    d = field_dir / 'BP3M_indv_results' / base
+    d = field_dir / ((ctx or {}).get('name') or 'BP3M_indv_results') / base
     try:
         cfg = _js.load(open(d / 'run_config.json'))
         md5 = cfg.get('matched_gaia_md5')
@@ -887,6 +936,17 @@ def _indv_solution(field_dir: Path, hst_root: Path, sub_name: str, n_r: int):
         Ci = np.load(d / 'C_r.npy')
     except Exception:
         return None
+    if ctx is not None:
+        from bp3m.pipeline.run_alignment import _indv_settings_mismatch
+        bad = []
+        if ctx.get('want') is not None:
+            bad, _unv = _indv_settings_mismatch(cfg, ctx['want'])
+        for k, v in (ctx.get('hst') or {}).items():
+            if k in cfg and (bool(cfg[k]) if k == 'hst_sibling_prior' else cfg[k]) != (bool(v) if k == 'hst_sibling_prior' else v):
+                bad.append(f'{k}: indv {cfg[k]!r} != alignment {v!r}')
+        if bad:
+            ctx['n_rejected'][bad[0].split(':')[0]] = ctx['n_rejected'].get(bad[0].split(':')[0], 0) + 1
+            return None
     rows = it.index[it.image_name.astype(str) == sub_name].tolist()
     if not rows:
         return None
@@ -913,11 +973,7 @@ def _strip_chip_offset_cols(bp3m_dir: Path, C_r: np.ndarray, transform_df: pd.Da
     poly_order alone, so drop those rows/cols: the <=0.1 px upper-chip offset is
     ignored in the warm start and refitted by the solver."""
     import json as _json
-    cfg_p = bp3m_dir / 'run_config.json'
-    try:
-        cfg = _json.load(open(cfg_p)) if cfg_p.exists() else {}
-    except Exception:
-        cfg = {}
+    cfg = read_run_config(bp3m_dir)                 # 11-28 (A13): unreadable -> hard error (was {} = "not 8p")
     if not cfg.get('fit_chip_offset'):
         return C_r, transform_df, n_r
     n_sub, nrp = len(transform_df), n_r - 2
@@ -4729,11 +4785,12 @@ def run_hst_crossmatch(
             # Demoted (astrometry-only) images: their own indv solution + covariance, as in the loader
             # (otherwise every PM through a deep, Gaia-saturated image is nulled by its 5" prior).
             _hst_root4 = field_dir / 'HST' / 'mastDownload' / 'HST'
+            _indv_ctx4 = indv_context(field_dir, read_run_config(bp3m_dir))      # 11-28 (A13): checked indv solutions only
             _n_sub4 = 0
             for _j4, _nm4 in enumerate(transform_df4['image_name'].astype(str)):
                 _cs = _j4 * n_r4
                 if n_r4 >= 6 and np.sqrt(abs(C_r_full[_cs + 4, _cs + 4])) >= 1000.0:
-                    _iv = _indv_solution(field_dir, _hst_root4, _nm4, n_r4)
+                    _iv = _indv_solution(field_dir, _hst_root4, _nm4, n_r4, ctx=_indv_ctx4)
                     if _iv is None:
                         continue
                     _ri, _Ci, _ra0i = _iv

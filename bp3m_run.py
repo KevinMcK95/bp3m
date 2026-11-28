@@ -41,11 +41,8 @@ import numpy as np
 
 
 
-# Individual-fit version: bump when the single-image fit or its outputs change, so cached indv
-# results whose matched_gaia.csv md5 is unchanged are still refit (run_config 'indv_fit_version').
-#   2 = 2026-10-01: Phase-0 pre-filter fix (51e5dba), gdc_labels.csv.gz export, pos_corr_model in key
-#   3 = 2026-11-11: reference-domain cut (model copies: 5p/6p Gaia astrometry outside v3_domain not used)
-INDV_FIT_VERSION = 3
+# Individual-fit version: defined in bp3m.pipeline.run_alignment since 11-28 (the joint warm start checks it too)
+from bp3m.pipeline.run_alignment import INDV_FIT_VERSION  # noqa: E402
 
 def _config_lib_dir() -> str | None:
     """Read lib_dir from config.toml if it exists (written by bp3m-setup).
@@ -1905,7 +1902,8 @@ def main():
                 import hashlib as _hl
                 _m = (output_dir / field / 'HST' / 'mastDownload' / 'HST'
                       / _img_name / 'matched_gaia.csv')
-                _cfg = {'indv_fit_version': INDV_FIT_VERSION, 'gaia_csv_md5': _gaia_md5}
+                _cfg = {'indv_fit_version': INDV_FIT_VERSION, 'gaia_csv_md5': _gaia_md5,
+                        'indv_run_kw': _indv_kw, 'indv_run_kw_sha': _indv_kw_sha}     # 11-28 (A2): full cache key
                 if _gaia_pkey is not None:     # 11-20 (C4): model package + position table in the cache key
                     _cfg['gaia_package_key'] = _gaia_pkey
                 if _m.exists():
@@ -1970,7 +1968,14 @@ def main():
                                  if _qso_exists(_qso_anchors_csv) else None),
                 use_delve=args.use_delve,
                 delve_use_for_align=args.delve_use_for_align,
+                # 11-28 (audit A10): the indv fits use the joint fit's pseudo-GDC table and 2p exclusion (both were missing:
+                # a joint fit with them warm-started from indv fits made without)
+                pos_corr_table=args.pos_corr_table,
+                exclude_2p_from_alignment=args.exclude_2p_from_alignment,
             )
+            # 11-28 (audit A2): the cache key covers EVERY result-affecting _run_kw entry (sha256 over INDV_RESULT_KW)
+            from bp3m.pipeline.run_alignment import indv_run_kw_record as _indv_kw_rec
+            _indv_kw, _indv_kw_sha = _indv_kw_rec(_run_kw)
 
             # ── Resume: skip images whose indv results are current ─────────
             # (same matched_gaia.csv md5 — recorded by _indv_extra_cfg — and
@@ -2025,6 +2030,22 @@ def main():
                     return False
                 if _cfg.get('gaia_package_key') != _gaia_pkey:     # 11-20: another model package / none (C4)
                     return False
+                # 11-28 (A2): the sha256 over every result-affecting _run_kw entry; caches written before it existed keep
+                # the per-key check below, plus the settings those fits could not have had (pos_corr_table / 2p exclusion:
+                # never passed to indv fits before 11-28) and the CLI prior widths when recorded (11-27+)
+                if 'indv_run_kw_sha' in _cfg:
+                    if _cfg['indv_run_kw_sha'] != _indv_kw_sha:
+                        return False
+                else:
+                    if args.pos_corr_table or args.exclude_2p_from_alignment:
+                        return False
+                    _hpc = _cfg.get('prior_hyperparams_cli')
+                    for _hk, _av in (('sigma_rot_deg', args.prior_sigma_rot_deg), ('sigma_scale', args.prior_sigma_scale),
+                                     ('sigma_pointing_mas', args.prior_sigma_pointing), ('sigma_chip_px', args.prior_sigma_chip_px)):
+                        if _av is not None and (_hpc is None or _hpc.get(_hk) != _av):
+                            return False
+                    if args.prior_sigma_skew is not None and (_hpc is None or _hpc.get('sigma_skew') != args.prior_sigma_skew):
+                        return False
                 # 11-28: an indv fit written before 'hst_sibling_prior' was recorded ran without it (absent = False)
                 return all(_cfg.get(_k, False if _k == 'hst_sibling_prior' else None) == _v
                            for _k, _v in _want_params.items())
@@ -2208,6 +2229,7 @@ def main():
                 no_align_prior=args.no_align_prior,
                 pos_err_floor=args.bp3m_pos_err_floor,
                 use_indv_outputs=args.use_indv_outputs,
+                indv_results_name=args.indv_results_name,
                 test_hysteresis_delta=args.test_hysteresis_delta,
                 min_align_demote=args.min_align_demote,
                 plot_residuals=args.plot_residuals,
@@ -2315,6 +2337,7 @@ def main():
                 no_align_prior=args.no_align_prior,
                 pos_err_floor=args.bp3m_pos_err_floor,
                 use_indv_outputs=args.use_indv_outputs,
+                indv_results_name=args.indv_results_name,      # 11-28 (A1): the named indv folder (was always the default)
                 bp3m_dir=_joint_bp3m_dir,
                 pos_corr_table=args.pos_corr_table,
                 pos_corr_model=args.pos_corr_model,

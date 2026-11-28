@@ -108,6 +108,7 @@ def run_alignment(  # noqa: C901
     epoch_dist_prior=None,
     epoch_dist_prior_inflate: float = 2.0,
     n_processes: int = 1,
+    indv_results_name: str | None = None,
 ) -> Path:
     """
     Run BP3M Bayesian alignment on a field.
@@ -435,20 +436,36 @@ def run_alignment(  # noqa: C901
               f" D-group priors on calibration values "
               f"(inflate x{epoch_dist_prior_inflate})")
 
+    # 11-28 (fix 5 / fix 6): what the HST noise model and the learned GDC correction did NOT cover in this fit (counted,
+    # recorded in run_config.json, WARNING printed)
+    from bp3m import hst_noise as _hn_mod
+    _hn_uncovered = _hn_mod.uncovered_counts(imgs, filtered_spi)
+    _hn_unc_floor = _hn_mod.uncovered_floor(pos_err_floor) if _hn_mod.model_path() else None
+    from bp3m.pos_corr_basis import status_summary as _pc_summary
+    _pc_status = _pc_summary(imgs) if pos_corr_model else None
+    from bp3m import run_provenance as _prov
+
     _indv_init_stats = None
     if use_indv_outputs:
         _indv_init_stats = _apply_indv_init(
-            solver, image_names, data_root, field_name)
+            solver, image_names, data_root, field_name,
+            indv_results_name=indv_results_name,
+            run_settings=_indv_run_settings(
+                gaia_csv=gaia_csv, pos_corr_model=pos_corr_model, pos_err_floor=pos_err_floor, poly_order=poly_order,
+                fit_chip_offset=fit_chip_offset, split_ccd=split_ccd, pos_corr_table=pos_corr_table,
+                exclude_2p_from_alignment=exclude_2p_from_alignment,
+                prior_hyperparams_cli={
+                    'sigma_rot_deg': prior_sigma_rot_deg, 'sigma_scale': prior_sigma_scale,
+                    'sigma_skew': prior_sigma_skew, 'sigma_pointing_mas': prior_sigma_pointing,
+                    'sigma_chip_px': prior_sigma_chip_px}))
 
     # ── QSO anchor prior injection ────────────────────────────────────────────
     # Replaces the diffuse global prior on PM+parallax with a tight secular-
-    # aberration prior for vetted QSO anchors.  Adds σ_κ^{-2} to the PM rows
-    # of C_survey_inv and the matching secular-aberration RHS to
-    # C_survey_inv_dot_v — the Gaia measurement contribution stays unchanged.
+    # aberration prior for vetted QSO anchors (inject_qso_anchors; v2 injects the same files, 11-28).
     print("\n  QSO anchor priors:")
     _injected_qso_ids = []
+    _anchor_paths_used = []
     if use_qso_anchors:
-        import pandas as _qpd
         if qso_anchors_csv is not None:
             # Accept a single Path/str or a list of paths (multi-pointing)
             _anchor_paths = (
@@ -832,7 +849,103 @@ def _demoted_indv_covariance(solver, image_names, C_r):
     return C_r
 
 
-def _apply_indv_init(solver, image_names, data_root, field_name):
+# Individual-fit version: bump when the single-image fit or its outputs change, so cached indv
+# results whose matched_gaia.csv md5 is unchanged are still refit (run_config 'indv_fit_version').
+#   2 = 2026-10-01: Phase-0 pre-filter fix (51e5dba), gdc_labels.csv.gz export, pos_corr_model in key
+#   3 = 2026-11-11: reference-domain cut (model copies: 5p/6p Gaia astrometry outside v3_domain not used)
+# (moved here from bp3m_run.py 11-28 so the joint warm start can check it; bp3m_run imports it)
+INDV_FIT_VERSION = 3
+
+# 11-28 (audit A2 / A10): result-affecting keys of the indv fit's run_alignment kwargs (bp3m_run _run_kw).  The indv cache key
+# is a sha256 over exactly these (indv_run_kw_sha), so a change of ANY of them refits; the non-listed kwargs are output /
+# plotting / logging only (output_dir, field_name, no_plots, plot_*, verbose_tests, checkpoint_dir, image restrictions = None).
+INDV_RESULT_KW = (
+    'n_iter', 'n_samples', 'mcmc_posteriors', 'clip_sigma', 'poly_order', 'split_ccd', 'min_stars_split_ccd',
+    'fit_chip_offset', 'prior_sigma_chip_px', 'pos_corr_model', 'pos_corr_table', 'inflate_hst_errors', 'two_phase_align',
+    'fit_epoch_distortion', 'epoch_dist_order', 'epoch_gap_days', 'epoch_dist_sigma', 'epoch_breaks', 'epoch_dist_min_images',
+    'epoch_dist_groupby', 'use_sparse', 'use_influence_clip', 'prior_sigma_rot_deg', 'prior_sigma_scale', 'prior_sigma_skew',
+    'prior_sigma_pointing', 'inflate_alpha_max', 'influence_k', 'influence_floor_sr', 'influence_floor_sd',
+    'influence_raw_cooks_d', 'use_two_tier', 'no_align_prior', 'pos_err_floor', 'qso_anchors_csv', 'use_delve',
+    'delve_use_for_align', 'exclude_2p_from_alignment',
+)
+
+
+def indv_run_kw_record(run_kw: dict) -> tuple:
+    """(the result-affecting part of an indv fit's run_alignment kwargs as JSON-able values, its sha256)."""
+    import json as _json
+    import hashlib as _hl
+
+    def _js(v):
+        if isinstance(v, Path):
+            return str(v)
+        if isinstance(v, (list, tuple)):
+            return [_js(x) for x in v]
+        if isinstance(v, (np.floating, np.integer)):
+            return v.item()
+        return v
+    rec = {k: _js(run_kw.get(k)) for k in INDV_RESULT_KW}
+    return rec, _hl.sha256(_json.dumps(rec, sort_keys=True).encode()).hexdigest()
+
+
+def _gaia_md5_of(gaia_csv):
+    """md5 of the Gaia file(s) a fit reads (the same string bp3m_run records as the indv 'gaia_csv_md5')."""
+    import hashlib as _hl
+    paths = gaia_csv if isinstance(gaia_csv, (list, tuple)) else [gaia_csv]
+    return ','.join(_hl.md5(Path(p).read_bytes()).hexdigest() for p in paths
+                    if p is not None and Path(p).exists()) or None
+
+
+def _indv_run_settings(gaia_csv, pos_corr_model, pos_err_floor, poly_order, fit_chip_offset, split_ccd,
+                       pos_corr_table, exclude_2p_from_alignment, prior_hyperparams_cli):
+    """The joint fit's settings an indv warm start must share (11-28, audit A2): compared per image in _apply_indv_init."""
+    return {'gaia_csv_md5': _gaia_md5_of(gaia_csv),
+            'pos_corr_model': (str(pos_corr_model) if pos_corr_model else None),
+            'pos_corr_table': (str(pos_corr_table) if pos_corr_table else None),
+            'pos_err_floor': float(pos_err_floor),
+            'poly_order': int(poly_order),
+            'fit_chip_offset': bool(fit_chip_offset),
+            'split_ccd': bool(split_ccd),
+            'exclude_2p_from_alignment': bool(exclude_2p_from_alignment),
+            'prior_hyperparams_cli': dict(prior_hyperparams_cli),
+            'indv_fit_version': INDV_FIT_VERSION}
+
+
+# legacy value of a setting an older indv run_config does not record (the indv fits of that time never set it)
+_INDV_LEGACY = {'pos_corr_table': None, 'exclude_2p_from_alignment': False}
+
+
+def _indv_settings_mismatch(cfg, want):
+    """(list of 'key: indv X != joint Y', list of keys the indv run_config cannot verify) for one indv fit."""
+    bad, unver = [], []
+    for k, v in want.items():
+        if k == 'prior_hyperparams_cli':
+            rec = cfg.get('prior_hyperparams_cli')
+            if rec is None:                     # pre-11-27 indv fit: CLI-level widths not recorded
+                unver.append(k)
+                continue
+            d = {kk: (rec.get(kk), vv) for kk, vv in v.items() if rec.get(kk) != vv}
+            if d:
+                bad.append(f'{k}: ' + ', '.join(f'{kk} indv {a} != joint {b}' for kk, (a, b) in d.items()))
+            continue
+        if k not in cfg:
+            if k in _INDV_LEGACY:
+                rec = _INDV_LEGACY[k]
+            else:
+                unver.append(k); continue
+        else:
+            rec = cfg[k]
+        if k == 'pos_err_floor':
+            same = rec is not None and abs(float(rec) - v) < 1e-12
+        elif k in ('fit_chip_offset', 'split_ccd', 'exclude_2p_from_alignment'):
+            same = bool(rec) == v
+        else:
+            same = rec == v
+        if not same:
+            bad.append(f'{k}: indv {rec!r} != joint {v!r}')
+    return bad, unver
+
+
+def _apply_indv_init(solver, image_names, data_root, field_name, indv_results_name=None, run_settings=None):
     """--use_indv_outputs: warm-start the joint fit from per-image fits.
 
     Asymmetric trust (2026-09-02 design):
@@ -857,8 +970,15 @@ def _apply_indv_init(solver, image_names, data_root, field_name):
     import pandas as _pd
     from bp3m.pipeline.cross_match import XMATCH_ALGO_VERSION
 
-    indv_root = Path(data_root) / field_name / 'BP3M_indv_results'
+    # 11-28 (audit A1): the folder named by --indv_results_name (it was always BP3M_indv_results: every r4c_* / Leo I arm with
+    # a named indv folder started cold while its run_config said use_indv_outputs: true)
+    indv_name = indv_results_name or 'BP3M_indv_results'
+    indv_root = Path(data_root) / field_name / indv_name
+    if not indv_root.is_dir():
+        raise SystemExit(f"--use_indv_outputs: indv folder {indv_root} does not exist (--indv_results_name {indv_results_name!r})")
+    print(f"  use_indv_outputs: warm start from {indv_root}")
     hst_root  = Path(data_root) / field_name / 'HST' / 'mastDownload' / 'HST'
+    _unverified: dict = {}
     _sol_gid = np.zeros(solver.n_stars, dtype=np.int64)
     for _g, _i in solver.star_id_to_idx.items():
         _sol_gid[int(_i)] = np.int64(_g)
@@ -930,6 +1050,16 @@ def _apply_indv_init(solver, image_names, data_root, field_name):
         from bp3m.hst_prior import check_recorded as _hst_check_rec
         if _hst_check_rec(_cfg, 'bp3m v1 (--use_indv_outputs)', f'indv fit {base}'):
             _hst_unverified.append(base)
+        # 11-28 (audit A2): the full settings set of the indv fit must be the joint fit's (Gaia file md5, GDC model + gauge,
+        # pseudo-GDC table, floor, poly order, 8p, chip split, 2p exclusion, prior widths, indv fit version)
+        if run_settings is not None:
+            _bad, _unv = _indv_settings_mismatch(_cfg, run_settings)
+            for _k in _unv:
+                _unverified[_k] = _unverified.get(_k, 0) + 1
+            if _bad:
+                _fb('settings differ: ' + _bad[0].split(':')[0], len(subs))
+                stats.setdefault('settings_mismatch_examples', {}).setdefault(_bad[0].split(':')[0], f'{base}: {_bad[0]}')
+                continue
 
         it = _pd.read_csv(d_indv / 'image_transformations.csv').set_index('image_name')
         try:
@@ -1016,6 +1146,17 @@ def _apply_indv_init(solver, image_names, data_root, field_name):
         print(f"  WARNING: {len(_hst_unverified)} indv fit(s) predate the recording of hst_noise_model / hst_prior_model / "
               f"hst_sibling_prior (11-28): their HST settings could NOT be verified against this run "
               f"(e.g. {', '.join(_hst_unverified[:3])})")
+    for _k, _ex in sorted(stats.get('settings_mismatch_examples', {}).items()):
+        print(f"    e.g. {_ex}")
+    if _unverified:
+        print(f"  WARNING: indv run_config(s) without these settings (older fits), NOT verified against the joint fit: "
+              + ', '.join(f'{k} ({n} images)' for k, n in sorted(_unverified.items())))
+    stats['indv_results_name'] = indv_name
+    stats['settings_unverified'] = _unverified
+    if stats['n_warm'] == 0:
+        raise SystemExit(f"--use_indv_outputs: no image could be warm-started from {indv_root} (n_warm = 0; fallback reasons "
+                         f"{stats['fallback_reasons']}).  Refit the indv folder with this run's settings, or drop "
+                         f"--use_indv_outputs to start cold on purpose.")
     return stats
 
 
