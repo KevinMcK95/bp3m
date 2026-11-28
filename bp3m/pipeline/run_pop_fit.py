@@ -2195,11 +2195,16 @@ def _resolve_member_seed(data_root, field_name, data_source, member_seed_csv,
     notebook 07_member_selection (v1) / 08_member_selection_v2 (master_v2)."""
     if member_seed_csv is not None or not (use_member_seed or freeze_member_seed):
         return member_seed_csv
-    _seed_cands = ([data_root / field_name / 'member_seed_v2.csv',
-                    data_root / field_name / 'member_seed.csv']
+    # 11-28 (audit F16): master_v2 auto-locates ONLY member_seed_v2.csv; the silent fallback to the v1 seed (member_seed.csv,
+    # drawn on another catalogue) is gone -- pass it explicitly with --member_seed_csv to use it on purpose
+    _seed_cands = ([data_root / field_name / 'member_seed_v2.csv']
                    if data_source == 'master_v2'
                    else [data_root / field_name / 'member_seed.csv'])
     found = next((c for c in _seed_cands if c.exists()), None)
+    if found is None and data_source == 'master_v2' and (data_root / field_name / 'member_seed.csv').exists():
+        raise FileNotFoundError(f"use_member_seed/freeze_member_seed (master_v2): no member_seed_v2.csv in "
+                                f"{data_root / field_name}; only the v1 seed member_seed.csv exists -- pass it with "
+                                f"--member_seed_csv to use it on purpose (no silent fallback, 11-28)")
     if found is None:
         raise FileNotFoundError(
             f"use_member_seed/freeze_member_seed: no seed found at "
@@ -2781,6 +2786,9 @@ def run_pop_fit(
         # x' = x + R^{-1} (B d)  (see bp3m/epoch_distortion.py).
         from bp3m.epoch_distortion import EpochDistortion
         _ed_obj = EpochDistortion.load(bp3m_dir)
+        if _ed_obj is None and v1_cfg.get('fit_epoch_distortion') and int(v1_cfg.get('n_epoch_dist_groups', 1) or 0) > 0:
+            raise SystemExit(f"pop fit: {bp3m_dir.name} fitted the epoch distortion (run_config fit_epoch_distortion) but its "
+                             f"D correction could not be loaded (11-28, audit F15: no silent uncorrected fallback)")
         if _ed_obj is not None:
             _xdf_ed = pd.read_csv(bp3m_dir / 'image_transformations.csv').set_index('image_name')
             _n_corr_img = 0
@@ -2816,8 +2824,14 @@ def run_pop_fit(
             star_id_to_idx, image_names, star_in_image = build_index_maps(
                 filtered_spi, gaia_catalog)
         if missing:
-            print(f"  WARNING: {len(missing)} v1 images missing from loaded data: "
-                  f"{sorted(missing)[:5]} ...")
+            # 11-28 (audit F4): an image the alignment solved but the pop fit cannot load means its inputs changed since
+            # the alignment (the pop fit would then solve another problem).  Hard error unless images were dropped on
+            # purpose (--restrict_filters / --restrict_instdet / --restrict_images).
+            if restrict_filters or restrict_instdet or restrict_images:
+                print(f"  {len(missing)} v1 images not in this pop fit (restricted on purpose): {sorted(missing)[:5]} ...")
+            else:
+                raise SystemExit(f"pop fit: {len(missing)} v1 images missing from the loaded data: {sorted(missing)[:5]} ... "
+                                 f"(inputs changed since the alignment {bp3m_dir.name}: re-align)")
 
     # ── Gaia stars without any image detection (src_1116_gonly) ───────────────
     # The alignment's set when it had them (run_config 'gaia_only_stars'), else the BP3M_GAIA_ONLY_STARS environment.  Adding
@@ -2969,7 +2983,8 @@ def run_pop_fit(
                         prior_sigma_pair_pointing=v1_prior_sigma_pair_pointing,
                         use_pair_prior=v1_use_pair_prior,
                         fit_chip_offset=v1_fit_chip_offset,
-                        prior_sigma_chip_px=v1_prior_sigma_chip_px)
+                        prior_sigma_chip_px=v1_prior_sigma_chip_px,
+                        exclude_2p_from_alignment=v1_exclude_2p)       # 11-28 (F9): the alignment's 2p exclusion
     print(f"Stars: {solver.n_stars}  N_R/image: {solver.N_R}")
     if _go_info is not None:
         if getattr(solver, 'n_gz', 0) and _go_rec is None:
@@ -4814,6 +4829,21 @@ def run_pop_fit(
         _cte_path = output_pfr / 'cte_params.npz'
         _np.savez(_cte_path, **_cte_out)
         print(f"  Saved CTE params: {_cte_path}")
+        # 11-28 (audit F16): the legacy CTE phase re-solves mu_pop but its value was never written (mu_pop.json kept the
+        # pre-CTE value): record it beside, and in, mu_pop.json so no reader takes the pre-CTE number for the CTE result
+        _mpc = _np.asarray(mu_pop_cte, float).ravel()
+        if _mpc.size < 2 or not _np.all(_np.isfinite(_mpc[:2])):
+            raise SystemExit(f"--fit_cte: the legacy CTE phase returned no finite mu_pop ({mu_pop_cte!r})")
+        _cte_mu = {'mu_pop_ra_masyr': float(_mpc[0]), 'mu_pop_dec_masyr': float(_mpc[1]),
+                   'note': 'mu_pop after the legacy --fit_cte phase (run_cte_phase_after_popfit); mu_pop.json main keys are '
+                           'the pre-CTE solution'}
+        with open(output_pfr / 'mu_pop_cte.json', 'w') as _f:
+            json.dump(_cte_mu, _f, indent=2)
+        _mj = json.loads((output_pfr / 'mu_pop.json').read_text())
+        _mj['legacy_fit_cte'] = _cte_mu
+        with open(output_pfr / 'mu_pop.json', 'w') as _f:
+            json.dump(_mj, _f, indent=2)
+        print(f"  Saved: mu_pop_cte.json (legacy --fit_cte mu_pop = ({_mpc[0]:+.4f}, {_mpc[1]:+.4f}) mas/yr)")
 
     elapsed = time.time() - t_start
     print(f"\n  Done in {elapsed:.1f}s")
@@ -4907,6 +4937,22 @@ def _lookup_lvd(lvd_dir: Path, key: str) -> dict:
 
     raise ValueError(f"LVD key {key!r} not found in {lvd_dir} "
                      f"(searched dwarf_all, gc_harris, gc_dwarf_hosted, gc_ambiguous, comb_all)")
+
+
+# 11-28 (audit F10): options read only by the master_v2 data path (load_master_v2 / the master catalogue); on the v1 branch
+# they did nothing, silently.  Given with the v1 data source -> hard error.
+V2_ONLY_OPTIONS = ('hst_max_pm_unc', 'hst_min_detect', 'hst_max_per_image', 'det_chi2_threshold_v2', 'hst_members_fit',
+                   'hst_all_fit', 'members_hst_only', 'galaxy_anchors', 'galaxy_split_bands', 'position_overrides',
+                   'exclude_images')
+
+
+def check_v1_branch_noops(parser, args):
+    if getattr(args, 'use_master_v2', False):
+        return
+    given = [o for o in V2_ONLY_OPTIONS if hasattr(args, o) and getattr(args, o) != parser.get_default(o)]
+    if given:
+        raise SystemExit(f"bp3m-pop-fit: --{' / --'.join(given)} act on the master_v2 data path only (--use_master_v2); "
+                         f"with the v1 data source they would do nothing")
 
 
 def main(argv=None):
@@ -5197,6 +5243,10 @@ def main(argv=None):
                         help='--perspective: distance and its uncertainty [kpc] (overrides the LVD distance)')
 
     args = parser.parse_args(argv)
+    check_v1_branch_noops(parser, args)          # 11-28 (audit F10)
+    if getattr(args, 'ack_legacy_reference_domain', False):
+        import os as _os_ack
+        _os_ack.environ['BP3M_ACK_LEGACY_REFERENCE_DOMAIN'] = '1'      # read by gaia_model.check_reference_domain_record
     global _GAIA_ERROR_SCALE
     _GAIA_ERROR_SCALE = float(getattr(args, 'gaia_error_scale', 1.0) or 1.0)
     if getattr(args, 'galaxy_anchors', None):
@@ -5260,9 +5310,20 @@ def main(argv=None):
             if _mu_pop_prior_sigma is None and 'mu_pop_prior_sigma' in _lvd:
                 _mu_pop_prior_sigma = _lvd['mu_pop_prior_sigma']
         except Exception as exc:
-            print(f"WARNING: LVD lookup failed ({exc}); falling back to defaults.")
+            # 11-28 (audit F8): an unknown key / unreadable LVD fell back to the LEO I defaults below (silently wrong
+            # population priors for any other target): hard error
+            raise SystemExit(f"bp3m-pop-fit: LVD lookup for --lvd_key {args.lvd_key!r} failed ({exc})")
+        _miss_lvd = [n for n, v in (('sigma_pm', _sigma_pm), ('plx_pop', _plx_pop), ('sigma_plx_tot', _sigma_plx_tot),
+                                    ('mu_pop_prior_sigma', _mu_pop_prior_sigma)) if v is None]
+        if _miss_lvd:
+            raise SystemExit(f"bp3m-pop-fit: LVD {args.lvd_key!r} has no value for {_miss_lvd} and none was given on the "
+                             f"CLI (--{' / --'.join(_miss_lvd)}); the Leo I defaults are not a fallback (11-28, audit F8)")
 
-    # Apply fallback defaults for any still-unset parameters
+    # Apply fallback defaults for any still-unset parameters (no --lvd_key: the historical Leo I defaults, with a WARNING)
+    _dflt = [n for n, v in (('sigma_pm', _sigma_pm), ('plx_pop', _plx_pop), ('sigma_plx_tot', _sigma_plx_tot),
+                            ('mu_pop_prior_sigma', _mu_pop_prior_sigma)) if v is None]
+    if _dflt:
+        print(f"WARNING: no --lvd_key and no CLI value for {_dflt}: using the Leo I defaults")
     if _sigma_pm is None:
         _sigma_pm = 0.0075
     if _plx_pop is None:

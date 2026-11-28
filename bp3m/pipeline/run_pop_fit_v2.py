@@ -70,8 +70,18 @@ def _load_catalog(field_dir: Path, gaia_source: str = 'v2') -> pd.DataFrame:
     # carries neither, so read the field's Gaia tables.
     mc['ruwe'] = np.nan
     mc['astrometric_excess_noise_sig'] = np.nan
-    from bp3m.data_loader_flc import resolve_gaia_csvs
-    _gfiles, _ = resolve_gaia_csvs(field_dir)
+    # 11-28 (audit F16): the Gaia tables of the v2 ALIGNMENT (its recorded override, e.g. the model copies), not the
+    # canonical ones; none found is a hard error (the trust rule was silently skipped)
+    _gfiles = None
+    try:
+        import json as _json_v2
+        _v2c = _json_v2.loads((field_dir / 'BP3M_v2_results' / 'run_config.json').read_text())
+        _gfiles = _v2c.get('gaia_csv_override') or None
+    except FileNotFoundError:
+        _v2c = None
+    if not _gfiles:
+        from bp3m.data_loader_flc import resolve_gaia_csvs
+        _gfiles, _ = resolve_gaia_csvs(field_dir)
     _want = {'source_id', 'SOURCE_ID', 'ruwe', 'astrometric_excess_noise_sig'}
     if _gfiles:
         _g = (pd.concat([pd.read_csv(f, usecols=lambda c: c in _want,
@@ -84,8 +94,10 @@ def _load_catalog(field_dir: Path, gaia_source: str = 'v2') -> pd.DataFrame:
             if _c in _g.columns:
                 mc.loc[_hit, _c] = _g.loc[mc.loc[_hit, 'gaia_source_id'], _c].to_numpy(float)
     else:
-        print("  WARNING: no Gaia tables found — membership trust rule not applied")
+        raise SystemExit(f"bp3m-pop-fit-v2 --catalog_only: no Gaia tables for {field_dir.name}: the membership trust rule "
+                         f"(RUWE / excess noise) cannot be applied")
 
+    mc.attrs['gaia_tables'] = [str(f) for f in (_gfiles or [])]
     if gaia_source == 'v2':
         sa_path = field_dir / 'BP3M_v2_results' / 'stellar_astrometry.csv'
         if sa_path.exists():
@@ -310,7 +322,8 @@ def _catalog_main(argv=None):
     args = p.parse_args(argv)
 
     field_dir = Path(args.output_dir).resolve() / args.name
-    out_dir = field_dir / 'BP3M_pop_fit_v2_results'
+    # 11-28 (audit F11): the catalogue-level fit has its own directory (it wrote into the JOINT pop-fit-v2 directory)
+    out_dir = field_dir / 'BP3M_pop_fit_v2_results_catalog'
     out_dir.mkdir(parents=True, exist_ok=True)
 
     print("=" * 60)
@@ -333,6 +346,7 @@ def _catalog_main(argv=None):
     print(f"  sigma_pm = {sigma_pm:.5f} mas/yr")
 
     df = _load_catalog(field_dir, gaia_source=args.gaia_source)
+    _gfiles_used = df.attrs.get('gaia_tables')
     C = _build_cov(df, args.pm_sys_floor)
 
     pm = df[['pm_ra', 'pm_dec']].to_numpy(float)
@@ -386,11 +400,15 @@ def _catalog_main(argv=None):
     if args.member_seed_csv:
         seed_path = Path(args.member_seed_csv)
     elif args.use_member_seed:
-        for cand in (field_dir / 'member_seed_v2.csv',
-                     field_dir / 'member_seed.csv'):
-            if cand.exists():
-                seed_path = cand
-                break
+        # 11-28 (audit F16): only the v2 seed; no silent fallback to the v1 member_seed.csv
+        cand = field_dir / 'member_seed_v2.csv'
+        if cand.exists():
+            seed_path = cand
+        elif (field_dir / 'member_seed.csv').exists():
+            raise SystemExit(f"--use_member_seed: no member_seed_v2.csv in {field_dir}; only the v1 seed member_seed.csv "
+                             f"exists -- pass it with --member_seed_csv to use it on purpose")
+        else:
+            raise SystemExit(f"--use_member_seed: no member_seed_v2.csv in {field_dir}")
     if seed_path is not None:
         if not seed_path.exists():
             raise SystemExit(f"member seed not found: {seed_path}")
@@ -468,6 +486,9 @@ def _catalog_main(argv=None):
         'min_detections': int(args.min_detections),
         'gaia_source': args.gaia_source,
         'input': 'hst_xmatch/master_combined_v2.csv',
+        'gaia_tables': [str(f) for f in (_gfiles_used or [])],
+        'member_seed_csv': (str(seed_path) if seed_path is not None else None),
+        'lvd_key': args.lvd_key,
     }
     with open(out_dir / 'mu_pop_catalog.json', 'w') as f:
         json.dump(mu_result, f, indent=2)
@@ -559,11 +580,16 @@ def _v2_hst_align(argv) -> bool:
     name, out = _arg('--name'), _arg('--output_dir', '.')
     if not name:
         return False
-    try:
-        cfg = json.loads((Path(out).resolve() / name / 'BP3M_v2_results' / 'run_config.json').read_text())
-        return bool(cfg.get('hst_align', False))
-    except Exception:
+    # 11-28 (audit F16): an unreadable v2 run_config no longer means "no hst_align" (that silently fitted another alignment
+    # model than the v2 solution); a missing one is left to bp3m-pop-fit, which requires it
+    p = Path(out).resolve() / name.replace(' ', '_') / 'BP3M_v2_results' / 'run_config.json'
+    if not p.exists():
         return False
+    try:
+        cfg = json.loads(p.read_text())
+    except Exception as e:
+        raise SystemExit(f'bp3m-pop-fit-v2: cannot read {p}: {e}')
+    return bool(cfg.get('hst_align', False))
 
 
 if __name__ == '__main__':

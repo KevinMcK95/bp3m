@@ -278,12 +278,14 @@ def _aligned_sky(df, cat_rows, obs_id, xform, pos_corr=None, image_flc=None):
     df['gdc_corr_bx'] = 0.0; df['gdc_corr_by'] = 0.0
     x = df['x_gdc'].to_numpy(float).copy(); y = df['y_gdc'].to_numpy(float).copy()
     if pos_corr is not None and image_flc is not None:
-        try:
-            bx, by = pos_corr.bias(cat_rows, pos_corr.read_header(image_flc))
+        # 11-28 (audit F16): a failing correction is a hard error (it was a warning: the candidates were then projected in
+        # another frame than the alignment's).  An image the model does not map (bias None) stays uncorrected, exactly as
+        # in the alignment's loader.
+        b = pos_corr.bias(cat_rows, pos_corr.read_header(image_flc))
+        if b is not None:
+            bx, by = b
             x -= np.asarray(bx, float); y -= np.asarray(by, float)
             df['gdc_corr_bx'] = np.asarray(bx, float); df['gdc_corr_by'] = np.asarray(by, float)
-        except Exception as e:
-            warnings.warn(f"{obs_id}: learned GDC correction not applied ({e})")
     chip = df['chip_ext'].to_numpy(int)
     for sub_sfx, m in (('_hi', chip == 4), ('_lo', chip == 1), ('', np.ones(len(df), bool))):
         r = xform.get(obs_id + sub_sfx)
@@ -2106,14 +2108,21 @@ def run_egsf(
     _xdf = pd.read_csv(output_dir / bp3m_results_subdir / 'image_transformations.csv')
     _xform = {str(r['image_name']): r for _, r in _xdf.iterrows()}
     _pcm = None
+    # 11-28 (audit F16): the alignment's run_config / correction must load (a failure was printed and the candidates were
+    # projected without the correction); an 8p alignment is refused (the plate solution below omits the chip offset)
+    import json as _json
+    _rc_path = output_dir / bp3m_results_subdir / 'run_config.json'
     try:
-        import json as _json
-        _spec = _json.loads((output_dir / bp3m_results_subdir / 'run_config.json').read_text()).get('pos_corr_model')
-        if _spec:
-            from bp3m.pos_corr_basis import make_pos_corr
-            _pcm = make_pos_corr(str(_spec))
+        _rc = _json.loads(_rc_path.read_text())
     except Exception as _e:
-        print(f"  (learned GDC correction not loaded: {_e})")
+        raise SystemExit(f"egsf: cannot read {_rc_path}: {_e}")
+    if _rc.get('fit_chip_offset'):
+        raise SystemExit(f"egsf: {bp3m_results_subdir} is an 8p alignment (fit_chip_offset): the eGSF sky projection uses "
+                         f"a, b, c, d only and would ignore the upper-chip offset (unsplit 8p is not supported)")
+    _spec = _rc.get('pos_corr_model')
+    if _spec:
+        from bp3m.pos_corr_basis import make_pos_corr
+        _pcm = make_pos_corr(str(_spec))
     print(f"  positions: {bp3m_results_subdir} plate solutions ({len(_xform)} sub-images)"
           + (f" + learned GDC correction {_spec}" if _pcm is not None else " (no learned GDC correction)"))
 
