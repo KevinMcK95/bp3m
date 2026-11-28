@@ -338,6 +338,7 @@ def _build_stars_df(img_dir: Path, img_name: str,
                     pos_corr=None, meta=None,
                     match_override: "pd.DataFrame | None" = None,
                     pos_corr_model=None,
+                    require_match_file: bool = True,
                     ) -> pd.DataFrame | None:
     """
     Build the per-image source DataFrame expected by BP3MSolver.
@@ -360,8 +361,12 @@ def _build_stars_df(img_dir: Path, img_name: str,
     cat_path   = img_dir / f"{img_name}_flc_catalog.fits"
     match_path = img_dir / "matched_gaia.csv"
 
-    if not cat_path.exists() or not match_path.exists():
+    # require_match_file=False (Euclid-anchored images, bp3m.pipeline.euclid_anchor, BP3M_EUCLID_ANCHOR=1 only): the pairs come
+    # entirely from match_override and the image has no matched_gaia.csv (Gaia cross-match failed)
+    if not cat_path.exists() or (require_match_file and not match_path.exists()):
         return None
+    if not require_match_file and match_override is None:
+        raise ValueError('require_match_file=False needs match_override')
 
     # ── Source catalog ────────────────────────────────────────────────────────
     with fits.open(cat_path, memmap=False) as cat_hdu:
@@ -404,6 +409,13 @@ def _build_stars_df(img_dir: Path, img_name: str,
     # own catalog products.
     match = (match_override if match_override is not None
              else pd.read_csv(match_path))
+    # 11-18 (src_1118_ev2), opt-in BP3M_GAIA_MAGGATE=1: photometric gate on the GaiaHub pairs (bp3m.pipeline.gaia_pair_gate; gate only,
+    # the file is not modified); < MIN_CONSISTENT consistent pairs = no usable Gaia frame -> the image leaves the Gaia path.  Off: unchanged.
+    if match_override is None and (os.environ.get('BP3M_GAIA_MAGGATE', '') == '1' or os.environ.get('BP3M_GAIA_POSGATE', '') == '1'):
+        from bp3m.pipeline import gaia_pair_gate as _gpg
+        match, _img_ok = _gpg.gated_match(img_dir, match)
+        if not _img_ok:
+            return None
 
     hst_idx = match["hst_index"].to_numpy(int)
 

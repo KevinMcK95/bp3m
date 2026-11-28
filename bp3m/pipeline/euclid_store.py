@@ -1,0 +1,550 @@
+"""
+Euclid DR1 VIS store for a bp3m field (--use_euclid, user 2026-11-12).
+
+User decisions (2026-11-12):
+  * first version: the PIPELINE's VIS distortion (the TPV header WCS of each quadrant, as evaluated by SExtractor in
+    ALPHAPSF / DELTAPSF_J2000 from the PSFEx pixel position) carries the nonlinear part; bp3m fits each quadrant's LINEAR
+    terms against Gaia jointly with HST, as for every other image.  Our own Euclid distortion model (as for HST / JWST /
+    ground) replaces the pipeline's later -- the pseudo-pixel builder below is the only place to change.
+  * input = the published per-exposure catalogue (DpdVisCalibratedFrameCatalog, 'Vis-Cal-Catalog': SExtractor + PSFEx
+    FITS_LDAC, one LDAC_IMHEAD + LDAC_OBJECTS per quadrant, 144 quadrants), downloaded whole by
+    ~/data_bootes/bp3m/euclid/euclid_fetch.py into <euclid_dir>/store/<obs_id>/ with a manifest
+    <euclid_dir>/fields/<field>/euclid_frames.csv (exposures touching the field's HST images).
+
+Prep (prepare_field, once per field; outputs <euclid_dir>/bp3m/<field>/):
+  units.csv           one row per exposure: unit = obs * 10000 + dither * 10 + expnum, mjd (mid-exposure), exptime,
+                      pointing ra0 / dec0 / pa, observer offset from Earth (header POS_X/Y/Z, km -> AU), saturation
+                      magnitude cut, exposure-level Gaia alignment (A, B, C, D, offsets, sigmas, n stars, rms)
+  quads/<unit>.parquet the slim catalogue: det (quadrant 0-143, HDU order), extname, src_index (row in the quadrant's
+                      LDAC_OBJECTS), x / y (XPSF / YPSF_IMAGE, px), ra / dec (pipeline sky), the PSF position-error
+                      ellipse as (xi, eta) covariance [mas^2], mag (MAG_PSF), magerr, sex_flags (SExtractor FLAGS; not 'flags': pandas attribute), spread_model
+  matched_gaia/<unit>.parquet  det, src_index, gaia_source_id (usable calibrators only, see below)
+Detections kept: FLAGS <= 3 (SExtractor saturation flag 4 excluded), finite PSF position, MAG_PSF < 90, and fainter than
+the exposure's saturation cut (G 18.0 for 560 s, G 16.0 for 89 s, measured 11-12 on Draco obs 3230: the point-like
+residual vs G table), converted to MAG_PSF with the exposure's median MAG_PSF - G of the calibrators.
+Gaia: the field's corrected tables (Gaia/corrected_bp3m/*_gaiacorr_<model>.csv of Gaia/<F>_gaia_files.json; v3_domain
+rows only -- no Gaia astrometry of out-of-domain 5p / 6p stars), full 5D propagation to the mid-exposure epoch for the
+Euclid observer (barycentric Earth + POS_X/Y/Z).  Calibrators = point-like (|SPREAD_MODEL| < 0.005), clean, G in the
+unsaturated range, matched within 0.3" (unique pairs).
+Exposure-level alignment (initialisation + weak prior of every quadrant image): gnomonic about the pointing, Gaia =
+M (pipeline) + t, weighted (Euclid PSF error + Gaia propagated error + 2 mas), 3 x 4-sigma clipping.  Every quadrant image
+starts from it (the pipeline WCS is coherent across the focal plane); per-quadrant prior widths: see bulk_posterior.
+
+Store interface: bp3m.pipeline.ground_stores (duck-typed), plus tele_xyz(unit): Euclid's barycentric position [AU, ICRS] per
+exposure (Earth at mid-exposure + header POS_X/Y/Z), handed to the solver as image meta['tele_xyz'] -- the JWST convention
+(jwst-integration: meta['tele_xyz'] from JWST_X/Y/Z), so HST / JWST / Euclid share one observer code path.
+"""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+AU_KM = 1.495978707e8
+MAS_PER_DEG = 3.6e6
+USABLE_G = {560: (18.0, 20.7), 89: (16.0, 20.7)}     # unsaturated Gaia range per exposure time [G]
+POINT_SPREAD = 0.005
+MATCH_MAS = 300.0
+ALIGN_FLOOR_MAS = 2.0
+DEFAULT_ROOT = Path('/home/jupyter-kmckinnon/data_bootes/bp3m/euclid')
+_TAG = re.compile(r'EUC_VIS_SWL-CAT-(\d{6})-(\d{2,3})-(\d)-')
+
+
+def unit_of(obs, dith, expn) -> int:
+    return int(obs) * 10000 + int(dith) * 10 + int(expn)
+
+
+def _gnom(ra, dec, ra0, dec0):
+    ra, dec = np.radians(np.asarray(ra, float)), np.radians(np.asarray(dec, float))
+    a0, d0 = np.radians(ra0), np.radians(dec0)
+    c = np.sin(d0) * np.sin(dec) + np.cos(d0) * np.cos(dec) * np.cos(ra - a0)
+    xi = np.cos(dec) * np.sin(ra - a0) / c
+    eta = (np.cos(d0) * np.sin(dec) - np.sin(d0) * np.cos(dec) * np.cos(ra - a0)) / c
+    return np.degrees(xi) * MAS_PER_DEG, np.degrees(eta) * MAS_PER_DEG
+
+
+def _ignom(xi_mas, eta_mas, ra0, dec0):
+    x, y = np.radians(np.asarray(xi_mas) / MAS_PER_DEG), np.radians(np.asarray(eta_mas) / MAS_PER_DEG)
+    a0, d0 = np.radians(ra0), np.radians(dec0)
+    rho = np.hypot(x, y); c = np.arctan(rho)
+    with np.errstate(invalid='ignore', divide='ignore'):
+        dec = np.arcsin(np.cos(c) * np.sin(d0) + np.where(rho > 0, y * np.sin(c) * np.cos(d0) / rho, 0.0))
+        ra = a0 + np.arctan2(x * np.sin(c), rho * np.cos(d0) * np.cos(c) - y * np.sin(d0) * np.sin(c))
+    return np.degrees(ra) % 360.0, np.degrees(dec)
+
+
+def _psf_cov_mas2(a_deg, b_deg, theta_deg):
+    """SExtractor ERRAPSF / ERRBPSF_WORLD [deg] and ERRTHETAPSF_J2000 [deg, east of north] -> (xi, eta) covariance [mas^2]."""
+    a, b = np.asarray(a_deg, float) * MAS_PER_DEG, np.asarray(b_deg, float) * MAS_PER_DEG
+    th = np.radians(np.asarray(theta_deg, float))
+    ux, uy = np.sin(th), np.cos(th)                     # major axis unit vector in (xi east, eta north)
+    vx, vy = np.cos(th), -np.sin(th)
+    cxx = a * a * ux * ux + b * b * vx * vx
+    cyy = a * a * uy * uy + b * b * vy * vy
+    cxy = a * a * ux * uy + b * b * vx * vy
+    return cxx, cyy, cxy
+
+
+def _field_gaia(field_dir: Path, model: str) -> pd.DataFrame:
+    # 11-15: an Euclid-only Gaia list (<field>_gaia_files_euclid.json = the field's own list + the full-focal-plane boxes, written by
+    # runs_1115/census_xmatch/gaia_fp_main.py) takes precedence, so the Euclid prep sees Gaia over the whole focal plane while the
+    # field's HST list (<field>_gaia_files.json, read by every HST-only run) is never touched (user 11-15: no copies, nothing overwritten)
+    _eu = field_dir / 'Gaia' / f'{field_dir.name}_gaia_files_euclid.json'
+    gl = json.loads((_eu if _eu.exists() else field_dir / 'Gaia' / f'{field_dir.name}_gaia_files.json').read_text())
+    parts = []
+    for p in gl:
+        p = Path(p) if Path(p).is_absolute() else field_dir.parent / p
+        c = p.parent / 'corrected_bp3m' / f'{p.name[:-4]}_gaiacorr_{model}.csv'
+        if not c.exists():
+            raise FileNotFoundError(f'{field_dir.name}: corrected Gaia table missing: {c.name} (build the {model} tables first)')
+        parts.append(pd.read_csv(c, dtype={'source_id': np.int64}, low_memory=False))
+    G = pd.concat(parts, ignore_index=True).drop_duplicates('source_id')
+    dom = G.v3_domain.astype(str).str.strip().str.lower().eq('true')
+    G = G[dom & G.astrometric_params_solved.isin([31, 95]) & G.pmra.notna() & G.parallax.notna()].reset_index(drop=True)
+    return G
+
+
+def _propagate(G, mjd_mid, pos_km):
+    from astropy.time import Time
+    from astropy.coordinates import get_body_barycentric
+    import astropy.units as u
+    t = Time(mjd_mid, format='mjd', scale='utc')
+    b = get_body_barycentric('earth', t.tcb).xyz.to_value(u.AU) + np.asarray(pos_km, float) / AU_KM
+    dt = t.tcb.jyear - G.ref_epoch.to_numpy(float) if 'ref_epoch' in G else t.tcb.jyear - 2016.0
+    ra = np.radians(G.ra.to_numpy(float)); de = np.radians(G.dec.to_numpy(float))
+    Pa = b[0] * np.sin(ra) - b[1] * np.cos(ra)
+    Pd = b[0] * np.sin(de) * np.cos(ra) + b[1] * np.sin(de) * np.sin(ra) - b[2] * np.cos(de)
+    plx = G.parallax.to_numpy(float)
+    gra = G.ra.to_numpy(float) + (G.pmra.to_numpy(float) * dt + plx * Pa) / MAS_PER_DEG / np.cos(de)
+    gde = G.dec.to_numpy(float) + (G.pmdec.to_numpy(float) * dt + plx * Pd) / MAS_PER_DEG
+    # propagated position error (diagonal approximation; the init only needs weights)
+    sg = np.sqrt(G.ra_error.to_numpy(float) ** 2 + (G.pmra_error.to_numpy(float) * dt) ** 2
+                 + (G.parallax_error.to_numpy(float) * np.hypot(Pa, Pd)) ** 2)
+    return gra, gde, sg
+
+
+def _read_exposure(cat_path: Path):
+    from astropy.io import fits
+    rows = []
+    with fits.open(cat_path, memmap=True) as h:
+        P = h[0].header
+        meta = dict(obs=int(P['OBS_ID']), dith=int(P['DITHOBS']), expn=int(P['EXPNUM']), exptime=float(P['EXPTIME']),
+                    mjd=float(P['MJD-OBS']) + float(P['EXPTIME']) / 2.0 / 86400.0, ra0=float(P['RA']), dec0=float(P['DEC']),
+                    pa=float(P['PA']), pos_km=(float(P['POS_X']), float(P['POS_Y']), float(P['POS_Z'])))
+        if len(h) != 289:
+            raise RuntimeError(f'{cat_path.name}: {len(h)} HDUs (expected 289 = primary + 144 x 2)')
+        for det, i in enumerate(range(1, len(h), 2)):
+            hd = fits.Header.fromstring('\n'.join(h[i].data[0][0]), sep='\n'); d = h[i + 1].data
+            q = pd.DataFrame({'x': d['XPSF_IMAGE'].astype(float), 'y': d['YPSF_IMAGE'].astype(float),
+                              'ra': d['ALPHAPSF_J2000'].astype(float), 'dec': d['DELTAPSF_J2000'].astype(float),
+                              'err_a': d['ERRAPSF_WORLD'].astype(float), 'err_b': d['ERRBPSF_WORLD'].astype(float),
+                              'err_th': d['ERRTHETAPSF_J2000'].astype(float),
+                              'mag': d['MAG_PSF'].astype(float), 'magerr': d['MAGERR_PSF'].astype(float),
+                              'sex_flags': d['FLAGS'].astype(int), 'spread_model': d['SPREAD_MODEL'].astype(float)})
+            q['src_index'] = np.arange(len(q)); q['det'] = det; q['extname'] = hd['EXTNAME']
+            rows.append(q)
+    return meta, pd.concat(rows, ignore_index=True)
+
+
+def _affine_fit(xp, yp, xg, yg, w):
+    """xg = A xp + B yp + tx ; yg = C xp + D yp + ty (weighted LS).  Returns params, sigmas, residual rms."""
+    X = np.c_[xp, yp, np.ones_like(xp)]
+    Wx = X * w[:, None]
+    N = X.T @ Wx
+    px = np.linalg.solve(N, Wx.T @ xg); py = np.linalg.solve(N, Wx.T @ yg)
+    rx = xg - X @ px; ry = yg - X @ py
+    chi2 = float(np.sum(w * (rx ** 2 + ry ** 2))) / max(2 * len(xp) - 6, 1)
+    cov = np.linalg.inv(N) * max(chi2, 1.0)
+    s = np.sqrt(np.diag(cov))
+    return px, py, s, rx, ry
+
+
+def prepare_field(output_dir, field, euclid_dir=DEFAULT_ROOT, gaia_model='v3real4c', force=False, verbose=True):
+    """Build <euclid_dir>/bp3m/<field>/ from the downloaded catalogues of the field manifest.  Returns the field root."""
+    output_dir, euclid_dir = Path(output_dir), Path(euclid_dir)
+    man = euclid_dir / 'fields' / field / 'euclid_frames.csv'
+    if not man.exists():
+        raise FileNotFoundError(f'{field}: no Euclid manifest {man} (run euclid_fetch.py {field} first)')
+    M = pd.read_csv(man)
+    bad = M[~M.status.astype(str).str.startswith('ok')]
+    if len(bad):
+        raise RuntimeError(f'{field}: {len(bad)} manifest exposures not downloaded / valid: {bad.cat_file.tolist()[:5]}')
+    root = euclid_dir / 'bp3m' / field
+    (root / 'quads').mkdir(parents=True, exist_ok=True); (root / 'matched_gaia').mkdir(exist_ok=True)
+    G = _field_gaia(output_dir / field, gaia_model)
+    U = []
+    old = pd.read_csv(root / 'units.csv') if (root / 'units.csv').exists() and not force else None
+    for k, r in enumerate(M.itertuples(), 1):
+        cat = euclid_dir / 'store' / str(int(r.observation_id)) / r.cat_file
+        mt = _TAG.search(r.cat_file)
+        unit = unit_of(*mt.groups())
+        if old is not None and unit in set(old.unit) and (root / 'quads' / f'{unit}.parquet').exists() \
+                and str(old.set_index('unit').loc[unit, 'cat_file']) == r.cat_file:
+            U.append(old.set_index('unit').loc[unit].to_dict() | {'unit': unit}); continue
+        meta, Q = _read_exposure(cat)
+        if unit_of(meta['obs'], meta['dith'], meta['expn']) != unit:
+            raise RuntimeError(f'{r.cat_file}: header OBS_ID/DITHOBS/EXPNUM disagree with the file name')
+        Q = Q[(Q['sex_flags'] <= 3) & np.isfinite(Q.x) & np.isfinite(Q.ra) & (Q.mag < 90) & (Q.err_a > 0)].reset_index(drop=True)
+        cxx, cyy, cxy = _psf_cov_mas2(Q.err_a, Q.err_b, Q.err_th)
+        Q['cov_xx'], Q['cov_yy'], Q['cov_xy'] = cxx, cyy, cxy
+        # Gaia calibrators at the exposure epoch for the L2 observer
+        gra, gde, sg = _propagate(G, meta['mjd'], meta['pos_km'])
+        from scipy.spatial import cKDTree
+        gx, gy = _gnom(gra, gde, meta['ra0'], meta['dec0'])
+        px, py = _gnom(Q.ra, Q.dec, meta['ra0'], meta['dec0'])
+        dd, j = cKDTree(np.c_[gx, gy]).query(np.c_[px, py], distance_upper_bound=MATCH_MAS)
+        m = np.isfinite(dd)
+        P = pd.DataFrame({'i': np.where(m)[0], 'gi': j[m], 'dd': dd[m]}).sort_values('dd').drop_duplicates('gi')
+        P['G'] = G.gmag.to_numpy()[P.gi]
+        et = 560 if meta['exptime'] > 300 else 89
+        lo, hi = USABLE_G[et]
+        point = (Q.spread_model.abs() < POINT_SPREAD).to_numpy()
+        good = point[P.i] & (P.G >= lo).to_numpy() & (P.G < hi).to_numpy()
+        C = P[good]
+        # saturation cut in MAG_PSF: G_lo + median(MAG_PSF - G) of the calibrators
+        if len(C) < 20:
+            raise RuntimeError(f'{r.cat_file}: only {len(C)} Gaia calibrators -- outside the field Gaia coverage?')
+        zp = float(np.median(Q.mag.to_numpy()[C.i] - C.G.to_numpy()))
+        mag_sat = lo + zp
+        # exposure-level affine, 3 x 4-sigma clipping
+        w_e = (Q.cov_xx.to_numpy()[C.i] + Q.cov_yy.to_numpy()[C.i]) / 2 + sg[C.gi] ** 2 + ALIGN_FLOOR_MAS ** 2
+        keep = np.ones(len(C), bool)
+        for _ in range(3):
+            prm_x, prm_y, s, rx, ry = _affine_fit(px[C.i][keep], py[C.i][keep], gx[C.gi][keep], gy[C.gi][keep], 1 / w_e[keep])
+            rall_x = gx[C.gi] - (prm_x[0] * px[C.i] + prm_x[1] * py[C.i] + prm_x[2])
+            rall_y = gy[C.gi] - (prm_y[0] * px[C.i] + prm_y[1] * py[C.i] + prm_y[2])
+            keep = np.hypot(rall_x, rall_y) / np.sqrt(w_e) < 4.0
+        rms = float(np.sqrt(np.mean(rx ** 2 + ry ** 2) / 2))
+        # aligned sky positions (all detections, still at the Euclid epoch)
+        xa = prm_x[0] * px + prm_x[1] * py + prm_x[2]; ya = prm_y[0] * px + prm_y[1] * py + prm_y[2]
+        Q['ra_al'], Q['dec_al'] = _ignom(xa, ya, meta['ra0'], meta['dec0'])
+        Q['saturated_cut'] = Q.mag < mag_sat
+        Q.drop(columns=['err_a', 'err_b', 'err_th']).to_parquet(root / 'quads' / f'{unit}.parquet')
+        mg = pd.DataFrame({'det': Q.det.to_numpy()[C.i][keep], 'src_index': Q.src_index.to_numpy()[C.i][keep],
+                           'gaia_source_id': G.source_id.to_numpy()[C.gi][keep].astype(str)})
+        mg.to_parquet(root / 'matched_gaia' / f'{unit}.parquet')
+        row = dict(unit=unit, obs=meta['obs'], dith=meta['dith'], expn=meta['expn'], exptime=meta['exptime'],
+                   mjd=meta['mjd'], ra0=meta['ra0'], dec0=meta['dec0'], pa=meta['pa'],
+                   obs_dx_au=meta['pos_km'][0] / AU_KM, obs_dy_au=meta['pos_km'][1] / AU_KM, obs_dz_au=meta['pos_km'][2] / AU_KM,
+                   zp_magpsf_minus_G=zp, mag_sat=mag_sat, A=prm_x[0], B=prm_x[1], tx_mas=prm_x[2], C=prm_y[0], D=prm_y[1],
+                   ty_mas=prm_y[2], sigma_A=s[0], sigma_B=s[1], sigma_tx_mas=s[2], n_cal=int(keep.sum()), n_cal_all=len(C),
+                   rms_mas=rms, n_det=len(Q), cat_file=r.cat_file, gaia_model=gaia_model)
+        U.append(row)
+        if verbose:
+            print(f'  euclid prep [{k}/{len(M)}] {unit} ({meta["exptime"]:.0f} s): {len(Q)} detections, {int(keep.sum())}/{len(C)} '
+                  f'Gaia calibrators, rms {rms:.1f} mas/axis, MAG_PSF sat cut {mag_sat:.2f}', flush=True)
+    pd.DataFrame(U).sort_values('unit').to_csv(root / 'units.csv', index=False)
+    (root / 'prep.json').write_text(json.dumps(dict(field=field, gaia_model=gaia_model, n_units=len(U), manifest=str(man),
+                                                    distortion='pipeline TPV (ALPHAPSF/DELTAPSF); bp3m fits linear terms',
+                                                    usable_G=USABLE_G, point_spread=POINT_SPREAD), indent=1))
+    return root
+
+
+class EuclidStore:
+    """Euclid VIS store (store interface of bp3m.pipeline.ground_stores).  unit = exposure, det = quadrant (0-143)."""
+    label = 'euclid'
+    title = 'HST x Euclid VIS cross-match'
+    step = '4f'
+    pscale_mas = 100.0            # VIS 0.1"/px pseudo-pixels
+    pos_floor_mas = 2.0           # added in quadrature to the PSFEx position covariance (first look 11-12: ~1.9 mas excess)
+    half_deg = 0.55               # VIS focal plane half-diagonal: per-HST-image exposure gate
+    # per-quadrant prior widths BEFORE x prior_inflate (bulk_posterior): rotation / scale ~ 2e-6 (0.4 mas at the quadrant
+    # edge), pointing 1 mas -> with the default x10: 2e-5 and 10 mas, wide against the pipeline's per-quadrant offsets
+    # (rsd 1-2.5 mas, 11-12 first look)
+    quad_sigma_abcd = 2e-6
+    quad_sigma_pointing_mas = 1.0
+
+    def __init__(self, field_root, tag=None):
+        self.root = Path(field_root)
+        # tagged variant (user 2026-11-15: Euclid variants live in the MAIN field folder, no field copies): every product
+        # name follows the label -> matched_euclid_<tag>*.csv, xmatch_euclid_<tag>_status.json, images euclid_<tag>_<unit>_<det>
+        self.tag = tag or None
+        # measured detection floor (11-15 errcal: 0.75 mas, inflation 1, flat in magnitude): BP3M_EUCLID_FLOOR_MAS overrides the
+        # 11-12 first-look 2.0 mas; recorded on the instance so run logs show it
+        import os as _os
+        if _os.environ.get('BP3M_EUCLID_FLOOR_MAS'):
+            self.pos_floor_mas = float(_os.environ['BP3M_EUCLID_FLOOR_MAS'])
+            print(f'  EuclidStore: position floor {self.pos_floor_mas:g} mas (BP3M_EUCLID_FLOOR_MAS)')
+        if self.tag:
+            import re as _re
+            if not _re.fullmatch(r'[A-Za-z][A-Za-z0-9]*', self.tag) or _re.fullmatch(r'v\d+', self.tag):
+                raise ValueError(f'euclid tag must be alphanumeric, start with a letter and not look like a version (v<N>), got {tag!r}')
+            self.label = f'euclid_{self.tag}'
+        self.units = pd.read_csv(self.root / 'units.csv').set_index('unit')
+        self._q, self._fp, self._tele = {}, {}, {}
+
+    def _quads(self, unit):
+        unit = int(unit)
+        if unit not in self._q:
+            self._q = {unit: pd.read_parquet(self.root / 'quads' / f'{unit}.parquet')}   # one exposure in memory
+        return self._q[unit]
+
+    def observer_offset_au(self, unit):
+        u = self.units.loc[int(unit)]
+        return np.array([u.obs_dx_au, u.obs_dy_au, u.obs_dz_au], float)
+
+    def tele_xyz(self, unit):
+        """Barycentric ICRS position [AU] of Euclid at the exposure's mid-time: barycentric Earth (astropy, as
+        get_tele_position) + the header POS_X/Y/Z offset.  Same meaning as the JWST loaders' meta['tele_xyz'] (which reads
+        JWST_X/Y/Z), so the solver's observer handling is one code path; checked 11-12: the offset points along the
+        Earth's heliocentric direction (L2), i.e. equatorial ICRS."""
+        unit = int(unit)
+        if unit not in self._tele:
+            from astropy.time import Time
+            from bp3m.astro_utils import get_tele_position
+            u = self.units.loc[unit]
+            xyz = get_tele_position(Time(float(u.mjd), format='mjd'), curr_id='earth') + self.observer_offset_au(unit)
+            if not (np.all(np.isfinite(xyz)) and 0.5 < np.linalg.norm(xyz) < 1.5):
+                raise RuntimeError(f'Euclid unit {unit}: implausible observer position {xyz}')
+            self._tele[unit] = xyz
+        return self._tele[unit]
+
+    def inventory(self, ra, dec, radius_deg):
+        U = self.units.reset_index()
+        sep = np.hypot((U.ra0 - ra) * np.cos(np.radians(dec)), U.dec0 - dec)
+        out = U[sep < radius_deg + self.half_deg][['unit', 'mjd', 'ra0', 'dec0']].copy()
+        out['sep_deg'] = sep[sep < radius_deg + self.half_deg]
+        return out.reset_index(drop=True)
+
+    def extended_star_ids(self, matches, thresh=POINT_SPREAD):
+        """Faint HST+Euclid stars (star_id < 0) whose MEDIAN SPREAD_MODEL over their matched VIS detections exceeds thresh
+        (point-like = |SPREAD_MODEL| < POINT_SPREAD, the calibrator definition).  User 2026-11-15: galaxies stay OUT of the
+        alignment until their centroid systematics are understood (11-14 centroid swap: as alignment stars they moved faint member
+        PMs by 0.01-0.04 mas/yr).  Inclusive on purpose: compact stars Euclid calls extended (Ret II: 91 of 203 'galaxies' with
+        Re < 1.5 px) also leave the alignment, which costs alignment stars but cannot bias the frame.  Gaia stars are untouched.
+        Returns (set of star ids, dict of counts)."""
+        L = self.label
+        k = [f'{L}_expnum', f'{L}_ext', f'{L}_src_index']
+        m = matches[k + ['star_id', 'is_gaia']].drop_duplicates(k)
+        parts = []
+        for unit, g in m.groupby(f'{L}_expnum'):
+            Q = self._quads(unit)[['det', 'src_index', 'spread_model']]
+            parts.append(g.merge(Q, left_on=[f'{L}_ext', f'{L}_src_index'], right_on=['det', 'src_index'], how='left')
+                         [['star_id', 'is_gaia', 'spread_model']])
+        if not parts:
+            return set(), dict(n_faint=0, n_faint_extended=0, n_gaia_extended_untouched=0, n_no_spread=0)
+        S = pd.concat(parts, ignore_index=True)
+        med = S.groupby('star_id').agg(spread=('spread_model', 'median'), gaia=('is_gaia', 'first'))
+        g = med.gaia.astype(bool).to_numpy(); sid = med.index.to_numpy(np.int64)
+        ext = (med.spread > thresh).to_numpy()
+        ids = set(sid[ext & ~g & (sid < 0)].tolist())
+        return ids, dict(n_faint=int((~g).sum()), n_faint_extended=len(ids), n_gaia_extended_untouched=int((ext & g).sum()),
+                         n_no_spread=int(med.spread.isna().sum()))
+
+    def footprints(self, unit):
+        Q = self._quads(unit)
+        return (Q.groupby('det').agg(ra_min=('ra_al', 'min'), ra_max=('ra_al', 'max'), dec_min=('dec_al', 'min'),
+                                     dec_max=('dec_al', 'max'), n_src=('ra', 'size')).reset_index())
+
+    # ── 11-19 (src_1119_ev4, coordinator-approved): saturated-star fragments, opt-in BP3M_EUCLID_SATFRAG=1 ──────────────────────
+    # In exposure u a star brighter than mag_sat(u) is saturated and cut (saturated_cut is a magnitude cut only), but the long exposures
+    # keep VIS ~21-22 FRAGMENTS of its core 20-400 mas away (HVS3: 4 of its 7 merged Euclid detections).  With the switch on, every
+    # detection of u within R of a star saturated in u and more than SATFRAG_DM mag fainter than that star is dropped here, so the anchor,
+    # the class-aware / direct match, v2 and the likelihood all see the same detections.  Saturated-in-u stars: (i) store detections of the
+    # SHORT exposures with VIS < mag_sat(u); (ii) Gaia stars of BP3M_EUCLID_GAIA_LIST (all of them, also out-of-domain ones: masking only)
+    # with G + zp_magpsf_minus_G(u) < mag_sat(u) + SATFRAG_GMARGIN, 5D-propagated to the exposure epoch for the Euclid observer.
+    # R = SATFRAG_R0 x 10^(0.2 max(0, mag_sat - 2 - m)), capped at SATFRAG_RMAX.  Off: nothing here runs (bit-identical).
+    SATFRAG_R0_AS, SATFRAG_RMAX_AS, SATFRAG_DM, SATFRAG_GMARGIN = 1.0, 5.0, 1.0, 0.3
+    # 11-19 (src_1119_ev5): the short-exposure bright list is SOURCES (detections of the short exposures merged within SATFRAG_MERGE_AS),
+    # kept only if POINT-LIKE by the source-level median SPREAD_MODEL over its short-exposure detections (<= SATFRAG_SPREAD) -- bright
+    # galaxies are not saturated stars (COSMOS 11-19 dry count: they masked faint galaxy pairings); the masked area is deduplicated
+    SATFRAG_MERGE_AS, SATFRAG_SPREAD = 0.3, 0.005
+
+    def _satfrag_on(self):
+        import os as _o
+        return _o.environ.get('BP3M_EUCLID_SATFRAG', '') == '1'
+
+    def _satfrag_sources(self):
+        """Cached (short-exposure bright detections, Gaia bright rows) for the whole store."""
+        if getattr(self, '_sf_src', None) is not None:
+            return self._sf_src
+        import os as _o, json as _j
+        U = self.units
+        msat_max = float(U.mag_sat.max())
+        short = U.index[U.mag_sat < msat_max - 1.0]
+        S = []
+        for u in short:
+            q = pd.read_parquet(self.root / 'quads' / f'{int(u)}.parquet', columns=['ra_al', 'dec_al', 'mag', 'spread_model', 'saturated_cut'])
+            q = q[~q.saturated_cut & (q.mag < msat_max)]
+            S.append(pd.DataFrame({'ra': q.ra_al.to_numpy(), 'dec': q.dec_al.to_numpy(), 'mag': q.mag.to_numpy(), 'spread': q.spread_model.to_numpy()}))
+        S = pd.concat(S, ignore_index=True) if S else pd.DataFrame(columns=['ra', 'dec', 'mag', 'spread'])
+        self._sf_short_stats = dict(n_short_detections=int(len(S)))
+        if len(S):
+            from scipy.spatial import cKDTree
+            from scipy.sparse import coo_matrix
+            from scipy.sparse.csgraph import connected_components
+            from ground_to_gaia_xmatch.geometry import gnomonic
+            ra0, de0 = float(np.median(S.ra)), float(np.median(S.dec))
+            x, y = gnomonic(S.ra.to_numpy(float), S.dec.to_numpy(float), ra0, de0)
+            pr = cKDTree(np.c_[x, y]).query_pairs(self.SATFRAG_MERGE_AS * 1000.0, output_type='ndarray')
+            n = len(S)
+            A = coo_matrix((np.ones(len(pr)), (pr[:, 0], pr[:, 1])), shape=(n, n)) if len(pr) else coo_matrix((n, n))
+            _, S['src'] = connected_components(A, directed=False)
+            S = S.groupby('src').agg(ra=('ra', 'mean'), dec=('dec', 'mean'), mag=('mag', 'median'), spread=('spread', 'median'), n=('mag', 'size')).reset_index(drop=True)
+            self._sf_short_stats.update(n_short_sources=int(len(S)), n_short_pointlike=int((S.spread <= self.SATFRAG_SPREAD).sum()))
+            S = S[S.spread <= self.SATFRAG_SPREAD]
+        S = S.assign(kind='short')[['ra', 'dec', 'mag', 'kind']] if len(S) else pd.DataFrame(columns=['ra', 'dec', 'mag', 'kind'])
+        lst = _o.environ.get('BP3M_EUCLID_GAIA_LIST', '')
+        if not lst:
+            raise RuntimeError('BP3M_EUCLID_SATFRAG=1 needs BP3M_EUCLID_GAIA_LIST (the Gaia tables of the bright-star mask; no fallback)')
+        gh = Path(_o.environ.get('BP3M_GAIAHUB_ROOT', '/home/jupyter-kmckinnon/data_bootes/bp3m/GaiaHub_results'))
+        paths = [Path(p) if Path(p).is_absolute() else gh / p for p in _j.loads(Path(lst).read_text())]
+        gmax = msat_max - float(U.zp_magpsf_minus_G.min()) + self.SATFRAG_GMARGIN
+        cols = ('source_id', 'SOURCE_ID', 'ra', 'dec', 'ra_error', 'dec_error', 'parallax', 'parallax_error', 'pmra', 'pmra_error', 'pmdec',
+                'pmdec_error', 'ra_dec_corr', 'ra_parallax_corr', 'ra_pmra_corr', 'ra_pmdec_corr', 'dec_parallax_corr', 'dec_pmra_corr',
+                'dec_pmdec_corr', 'parallax_pmra_corr', 'parallax_pmdec_corr', 'pmra_pmdec_corr', 'gmag', 'phot_g_mean_mag', 'ref_epoch')
+        G = []
+        for p in paths:
+            if not p.exists():
+                raise FileNotFoundError(f'BP3M_EUCLID_SATFRAG: Gaia table {p} missing (no fallback)')
+            g = pd.read_csv(p, usecols=lambda c: c in cols).rename(columns={'SOURCE_ID': 'source_id', 'phot_g_mean_mag': 'gmag'})
+            G.append(g[g.gmag < gmax])
+        G = pd.concat(G, ignore_index=True).drop_duplicates('source_id') if G else pd.DataFrame(columns=['ra', 'dec', 'gmag'])
+        self._sf_src = (S, G.reset_index(drop=True))
+        return self._sf_src
+
+    def _satfrag_stars(self, unit):
+        """Stars saturated in this exposure: DataFrame x, y [mas, gnomonic about the exposure pointing], mag (VIS scale), R [mas], kind."""
+        unit = int(unit)
+        if not hasattr(self, '_sf_stars'):
+            self._sf_stars = {}
+        if unit in self._sf_stars:
+            return self._sf_stars[unit]
+        from astropy.time import Time
+        from ground_to_gaia_xmatch.geometry import gnomonic
+        S, G = self._satfrag_sources()
+        u = self.units.loc[unit]; msat = float(u.mag_sat)
+        s = S[S.mag < msat]
+        parts = [pd.DataFrame({'ra': s.ra.to_numpy(), 'dec': s.dec.to_numpy(), 'mag': s.mag.to_numpy(), 'kind': 'short'})]
+        if len(G):
+            gm = G.gmag.to_numpy(float) + float(u.zp_magpsf_minus_G)
+            g = G[gm < msat + self.SATFRAG_GMARGIN].copy(); g['mag'] = gm[gm < msat + self.SATFRAG_GMARGIN]
+            if len(g):
+                ra, de = g.ra.to_numpy(float).copy(), g.dec.to_numpy(float).copy()
+                five = np.isfinite(g.pmra.to_numpy(float)) & np.isfinite(g.pmdec.to_numpy(float)) & np.isfinite(g.parallax.to_numpy(float))
+                if five.any():
+                    from bp3m.pipeline.euclid_anchor import gaia_at_epoch
+                    gg = g[five].copy()
+                    for c in ('ra_error', 'dec_error', 'pmra_error', 'pmdec_error', 'parallax_error'):
+                        gg[c] = gg[c].fillna(0.0) if c in gg else 0.0
+                    r5, d5, _ = gaia_at_epoch(gg, Time(float(u.mjd), format='mjd').jyear, self.tele_xyz(unit))
+                    ra[five], de[five] = r5, d5
+                parts.append(pd.DataFrame({'ra': ra, 'dec': de, 'mag': g.mag.to_numpy(), 'kind': 'gaia'}))
+        B = pd.concat(parts, ignore_index=True)
+        x, y = gnomonic(B.ra.to_numpy(float), B.dec.to_numpy(float), float(u.ra0), float(u.dec0))
+        B['x'], B['y'] = np.asarray(x, float), np.asarray(y, float)          # gnomonic() returns mas
+        B['R'] = np.minimum(self.SATFRAG_R0_AS * 10 ** (0.2 * np.maximum(0.0, msat - 2.0 - B.mag.to_numpy())), self.SATFRAG_RMAX_AS) * 1000.0
+        self._sf_stars[unit] = B
+        return B
+
+    def _satfrag_filter(self, unit, det, src):
+        """Keep mask for the detections src of (unit, det); per-(unit, det) stats appended to BP3M_EUCLID_SATFRAG_LOG (jsonl) once."""
+        import os as _o, json as _j
+        from scipy.spatial import cKDTree
+        from ground_to_gaia_xmatch.geometry import gnomonic
+        B = self._satfrag_stars(unit)
+        keep = np.ones(len(src), bool); nb = 0
+        if len(B) and len(src):
+            u = self.units.loc[int(unit)]
+            x, y = gnomonic(src.ra_al.to_numpy(float), src.dec_al.to_numpy(float), float(u.ra0), float(u.dec0))
+            x, y = np.asarray(x, float), np.asarray(y, float)                    # mas
+            near = cKDTree(np.c_[x, y]).query_ball_point(np.c_[B.x, B.y], B.R.to_numpy())
+            m = src.mag.to_numpy(float)
+            for k, h in enumerate(near):
+                if h:
+                    h = np.asarray(h, int); h = h[m[h] > B.mag.iat[k] + self.SATFRAG_DM]
+                    if len(h):
+                        keep[h] = False; nb += 1
+            inside = ((B.x > x.min()) & (B.x < x.max()) & (B.y > y.min()) & (B.y < y.max())).to_numpy() if len(x) else np.zeros(len(B), bool)
+            area = 0.0
+            if inside.any():                       # deduplicated: the same object from Gaia and the short exposures counts once (largest R)
+                Bi = B[inside]
+                pr = cKDTree(np.c_[Bi.x, Bi.y]).query_pairs(self.SATFRAG_MERGE_AS * 1000.0, output_type='ndarray')
+                from scipy.sparse import coo_matrix
+                from scipy.sparse.csgraph import connected_components
+                n_ = len(Bi)
+                A_ = coo_matrix((np.ones(len(pr)), (pr[:, 0], pr[:, 1])), shape=(n_, n_)) if len(pr) else coo_matrix((n_, n_))
+                _, cl = connected_components(A_, directed=False)
+                area = float((np.pi * (pd.Series(Bi.R.to_numpy()).groupby(cl).max() / 1000.0) ** 2).sum())
+        else:
+            area = 0.0
+        if not hasattr(self, '_sf_logged'):
+            self._sf_logged = set()
+        lg = _o.environ.get('BP3M_EUCLID_SATFRAG_LOG', '')
+        if lg and (int(unit), int(det)) not in self._sf_logged:
+            self._sf_logged.add((int(unit), int(det)))
+            with open(lg, 'a') as fh:
+                fh.write(_j.dumps(dict(store=str(self.root), unit=int(unit), det=int(det), n_det=int(len(src)), n_dropped=int((~keep).sum()),
+                                       dropped_src_index=[int(v) for v in src.src_index.to_numpy()[~keep]], n_masking_stars=int(nb),
+                                       masked_area_arcsec2=area)) + '\n')
+        return keep
+
+    def load_detector(self, unit, det):
+        Q = self._quads(unit)
+        src = Q[(Q.det == int(det)) & ~Q.saturated_cut].copy()
+        if self._satfrag_on():
+            src = src[self._satfrag_filter(unit, det, src)]
+        src['sig_mas'] = np.sqrt(0.5 * (src.cov_xx + src.cov_yy) + self.pos_floor_mas ** 2)
+        mg = pd.read_parquet(self.root / 'matched_gaia' / f'{int(unit)}.parquet')
+        mg = mg[(mg.det == int(det)) & mg.src_index.isin(src.src_index)][['src_index', 'gaia_source_id']].reset_index(drop=True)
+        u = self.units.loc[int(unit)]
+        t = dict(mjd=float(u.mjd), ra0=float(u.ra0), dec0=float(u.dec0), posterior_align=True)
+        return src.reset_index(drop=True), mg, t
+
+    def load_detector_2p(self, unit, det, src_index_ok):
+        """11-16 (src_1116_g2p): Gaia 2-parameter stars matched to this detector (matched_gaia_2p/<unit>.parquet, written by
+        runs_1115/fullfield/build_gaia2p_matches.py; absent file -> none).  Astrometry-only: they never enter the alignment."""
+        import os as _os_x
+        _xd = _os_x.environ.get('BP3M_EUCLID_EXTRA_DIR')      # 11-16 src_1116_rcut2: e.g. matched_gaia_extra_sat (saturation-limited rebuild)
+        if _xd:
+            f = self.root / _xd / f'{int(unit)}.parquet'
+            if not f.exists():
+                raise FileNotFoundError(f'BP3M_EUCLID_EXTRA_DIR={_xd}: {f} missing (no fallback)')
+            m = pd.read_parquet(f)
+            return m[(m.det == int(det)) & m.src_index.isin(src_index_ok)][['src_index', 'gaia_source_id']].reset_index(drop=True)
+        f = self.root / 'matched_gaia_extra' / f'{int(unit)}.parquet'      # 11-16 src_1116_gx: every non-calibrator Gaia source (build_gaia_extra_matches.py)
+        if not f.exists():
+            f = self.root / 'matched_gaia_2p' / f'{int(unit)}.parquet'
+        if not f.exists():
+            return pd.DataFrame(columns=['src_index', 'gaia_source_id'])
+        m = pd.read_parquet(f)
+        return m[(m.det == int(det)) & m.src_index.isin(src_index_ok)][['src_index', 'gaia_source_id']].reset_index(drop=True)
+
+    def bulk_posterior(self, unit, det):
+        u = self.units.loc[int(unit)]
+        # the exposure-level alignment is already applied to ra_al / dec_al (identity init); per-quadrant widths are the
+        # documented constants above (the exposure fit's own sigmas would be ~100x tighter than quadrant-level freedom)
+        return dict(abcd=(1.0, 0.0, 0.0, 1.0),
+                    sigma_abcd=(self.quad_sigma_abcd,) * 4,
+                    sigma_pointing_mas=(self.quad_sigma_pointing_mas,) * 2,
+                    ra0=float(u.ra0), dec0=float(u.dec0), mjd=float(u.mjd), n_stars=int(u.n_cal))
+
+    def _kidx(self, unit):
+        return int(np.searchsorted(self.units.index.to_numpy(), int(unit)))
+
+    def encode(self, unit, det, src):
+        return self._kidx(unit) * 10**9 + int(det) * 10**6 + np.asarray(src, dtype=np.int64)
+
+    def decode(self, sid):
+        sid = np.asarray(sid, dtype=np.int64)
+        return self.units.index.to_numpy()[sid // 10**9], (sid // 10**6) % 1000, sid % 10**6
+
+    def band(self, unit):
+        return 'VIS'
+
+    def lam_nm(self, unit):
+        return 715.0                  # VIS 550-900 nm broad band
+
+    def image_name(self, unit, det):
+        return f'{self.label}_{int(unit)}_{int(det):03d}'
+
+    def image_meta(self, unit, det):
+        u = self.units.loc[int(unit)]
+        return dict(instrument='EUCLID', detector='VIS', filter='VIS', exptime=float(u.exptime),
+                    tele_xyz=self.tele_xyz(unit))
+
+
+__all__ = ['EuclidStore', 'prepare_field', 'unit_of', 'USABLE_G']

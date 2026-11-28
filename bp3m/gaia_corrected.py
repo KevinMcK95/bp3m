@@ -723,8 +723,18 @@ def build(field_csv, anchors_csv, sample_csv, out_dir=None, models=None, sample_
             elif is2.any():
                 n[is2] = np.nan
             xin = PKx.loc[sid[has]]
-            for c_s, c_f in (('gmag', 'gmag'), ('ruwe', 'ruwe'), ('astrometric_params_solved', 'astrometric_params_solved')):
-                if c_f in G0.columns and not np.allclose(xin[c_s].to_numpy(float), G0[c_f].to_numpy(float)[has], rtol=0, atol=1e-9, equal_nan=True):
+            # 11-23 (ev15): gmag and ruwe are single-precision (REAL) columns in gaiadr3.gaia_source; a field CSV fetched from another
+            # mirror / format (Fornax: ESA async, 09-11) carries the same float32 values with a different float64 expansion (<= 1e-6 mag).
+            # Compare them at float32 (exact equality there, NaN = NaN); astrometric_params_solved stays exact.  A different release
+            # still differs at float32 and stops here.
+            for c_s, c_f, f32 in (('gmag', 'gmag', True), ('ruwe', 'ruwe', True),
+                                  ('astrometric_params_solved', 'astrometric_params_solved', False)):
+                if c_f not in G0.columns:
+                    continue
+                a_, b_ = xin[c_s].to_numpy(float), G0[c_f].to_numpy(float)[has]
+                same = (np.array_equal(a_.astype(np.float32), b_.astype(np.float32), equal_nan=True) if f32
+                        else np.array_equal(a_, b_, equal_nan=True))
+                if not same:
                     raise SystemExit(f'{field_csv.name}: {c_s} differs between the field CSV and the package download (different release?)')
             # The noise law is evaluated where the package is calibrated (manifest 'domain'): star rows inside the v3 quality domain
             # and the model's quasar rows.  Out-of-domain star rows carry no Gaia astrometry downstream (gaia_model.apply_reference_domain)

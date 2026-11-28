@@ -28,6 +28,7 @@ The iterative algorithm:
   5. Update R_j from new (a,b,c,d) in r_hat; repeat from 2
 """
 
+import os
 import numpy as np
 from scipy import linalg
 import astropy.units as u
@@ -231,6 +232,100 @@ def _make_pair_coupling_inv(meta_hi, poly_order=1,
 #   GATE_MULT=3.0    -> gate at 13.05 (df=5); gates ~1/418 HST fields.
 #   CEILING_MULT=6.0 -> 90.5 (df=5); HST max adaptive is 83.6, so 0/418 bind.
 THRESH_GATE_MULT_DEFAULT    = 3.0
+_EUCLID_TEST3 = os.environ.get('BP3M_EUCLID_TEST3') == '1'
+# 11-19 ev11 (memprof_1119, opt-in, default OFF = byte-identical to ev10):
+#   BP3M_MEMOPT=1       dense shared solve without the H_rr copy, diagonal scaling / unscaling in place (bit-identical results)
+#   BP3M_MEMOPT_CHOL=1  the need_cov inverse by in-place Cholesky (LAPACK potrf + potri) instead of np.linalg.inv (LU with 2 n^2
+#                       workspace): ~3 fewer n x n copies, ~2x faster; changes results at the 1e-15 relative level; a matrix that is not
+#                       positive definite falls back to the unchanged LU / pinv path (the pass is recomputed).
+_MEMOPT = os.environ.get('BP3M_MEMOPT') == '1'
+_MEMOPT_CHOL = os.environ.get('BP3M_MEMOPT_CHOL') == '1'
+# 11-19 ev12 (memprof_1119, opt-in, default OFF = byte-identical to ev11):
+#   BP3M_MEMOPT_LU=1        the need_cov inverse by numpy's OWN bundled LAPACK dgesv called in place on the (in-place scaled) matrix after
+#                           an exact in-place transpose (the call np.linalg.inv makes, without its 2 n^2 workspace + n^2 output):
+#                           byte-identical to np.linalg.inv, ~2 fewer n x n copies.  Singular -> the pass is recomputed with inv / pinv.
+#   BP3M_MEMOPT_CHOL=final  Cholesky only in the covariance pass of the 'final (mask frozen)' inner convergence (iterations unchanged)
+#   BP3M_POST_PERSTAR=1     compute_analytic_posteriors from each star's own image blocks of C_r (no dense K_all @ C_r)
+_MEMOPT_LU = os.environ.get('BP3M_MEMOPT_LU') == '1'
+_MEMOPT_CHOL_FINAL = os.environ.get('BP3M_MEMOPT_CHOL') == 'final'
+_POST_PERSTAR = os.environ.get('BP3M_POST_PERSTAR') == '1'
+_NP_DGESV = []
+
+
+def _transpose_inplace(M, b=256):
+    """Exact in-place transpose of a square C-contiguous matrix (block swaps through small temporaries)."""
+    n = M.shape[0]
+    for i0 in range(0, n, b):
+        i1 = min(n, i0 + b)
+        blk = M[i0:i1, i0:i1]
+        blk[...] = blk.T.copy()
+        for j0 in range(i1, n, b):
+            j1 = min(n, j0 + b)
+            t = M[i0:i1, j0:j1].copy()
+            M[i0:i1, j0:j1] = M[j0:j1, i0:i1].T
+            M[j0:j1, i0:i1] = t.T
+    return M
+
+
+def _inv_inplace_nplapack(M):
+    """np.linalg.inv(M) with ~2 fewer n x n copies and the same bytes: numpy's inv linearises M into column-major order and calls
+    its bundled LAPACK dgesv (scipy_dgesv_64_ of numpy.libs/libscipy_openblas64_*) with B = identity; this does the same call on M's own
+    buffer after an exact in-place transpose, then transposes the column-major result back in place.  M is destroyed.  Raises
+    np.linalg.LinAlgError when dgesv reports a singular matrix (M is then overwritten: the caller must rebuild it)."""
+    import ctypes, glob as _glob
+    if not (M.flags.c_contiguous and M.dtype == np.float64 and M.ndim == 2 and M.shape[0] == M.shape[1]):
+        raise ValueError('_inv_inplace_nplapack: need a square C-contiguous float64 matrix')
+    if not _NP_DGESV:
+        import numpy.linalg._umath_linalg  # noqa: F401  (numpy's OpenBLAS is loaded)
+        lib = _glob.glob(os.path.join(os.path.dirname(np.__file__), '..', 'numpy.libs', 'libscipy_openblas64_*.so'))
+        if len(lib) != 1:
+            raise RuntimeError(f'_inv_inplace_nplapack: numpy LAPACK library not found uniquely: {lib}')
+        f = ctypes.CDLL(lib[0]).scipy_dgesv_64_
+        f.restype = None
+        _NP_DGESV.append(f)
+    n = M.shape[0]
+    _transpose_inplace(M)
+    B = np.zeros((n, n)); B[np.arange(n), np.arange(n)] = 1.0
+    ipiv = np.zeros(n, np.int64)
+    N = ctypes.c_int64(n); INFO = ctypes.c_int64(0)
+    _NP_DGESV[0](ctypes.byref(N), ctypes.byref(N), M.ctypes.data_as(ctypes.c_void_p), ctypes.byref(N),
+                 ipiv.ctypes.data_as(ctypes.c_void_p), B.ctypes.data_as(ctypes.c_void_p), ctypes.byref(N), ctypes.byref(INFO))
+    if INFO.value != 0:
+        raise np.linalg.LinAlgError(f'dgesv info {INFO.value}')
+    return _transpose_inplace(B)
+
+
+def _chol_inv_inplace(M):
+    """In-place inverse of the symmetric positive-definite C-contiguous float64 matrix M (LAPACK dpotrf + dpotri on its Fortran view,
+    no n x n copy), symmetrised in row blocks.  Returns M.  Raises np.linalg.LinAlgError when M is not positive definite (M is then
+    partly overwritten: the caller must rebuild it)."""
+    from scipy.linalg import lapack as _lapack
+    if not (M.flags.c_contiguous and M.dtype == np.float64 and M.ndim == 2 and M.shape[0] == M.shape[1]):
+        raise ValueError('_chol_inv_inplace: need a square C-contiguous float64 matrix')
+    F = M.T
+    c, info = _lapack.dpotrf(F, lower=1, clean=0, overwrite_a=1)
+    if info != 0 or not np.shares_memory(c, M):
+        raise np.linalg.LinAlgError(f'dpotrf info {info} (in place: {np.shares_memory(c, M)})')
+    c, info = _lapack.dpotri(c, lower=1, overwrite_c=1)
+    if info != 0 or not np.shares_memory(c, M):
+        raise np.linalg.LinAlgError(f'dpotri info {info} (in place: {np.shares_memory(c, M)})')
+    n = M.shape[0]; b = 512                    # valid triangle: F lower = M upper -> mirror into M's lower triangle
+    for i0 in range(0, n, b):
+        i1 = min(n, i0 + b)
+        M[i0:i1, :i0] = M[:i0, i0:i1].T
+        blk = M[i0:i1, i0:i1]
+        iu = np.triu_indices(i1 - i0, 1)
+        blk[(iu[1], iu[0])] = blk[iu]
+    return M
+# 11-19 ev9 (approved): BP3M_EUCLID_TEST3_PT=1 = the ev7 TEST3 restricted to Euclid detections of point-like FAINT stars (no Gaia stars)
+# (stars on the run's extended list -- euclid_anchor.LAST_JOIN['_extended'], written as euclid_extended_star_ids.csv -- are never clipped:
+# galaxies are passive and stay out of the alignment likelihood).  Requires the extended list (BP3M_EUCLID_ANCHOR=1); no fallback.
+_EUCLID_TEST3_PT = os.environ.get('BP3M_EUCLID_TEST3_PT') == '1'
+# 11-19 (user / coordinator): class list BP3M_EUCLID_TEST3_CLASSES = pt | pt,ext (faint point-like / faint extended; Gaia never);
+# BP3M_EUCLID_TEST3_PT=1 alone = 'pt'.  Unset (and TEST3_PT unset) = off.
+_EUCLID_TEST3_CLASSES = set(c.strip() for c in os.environ.get('BP3M_EUCLID_TEST3_CLASSES', '').split(',') if c.strip()) or ({'pt'} if _EUCLID_TEST3_PT else set())
+assert _EUCLID_TEST3_CLASSES <= {'pt', 'ext'}, f'BP3M_EUCLID_TEST3_CLASSES: unknown class in {_EUCLID_TEST3_CLASSES}'
+_EUCLID_TEST3_PT = _EUCLID_TEST3_PT or bool(_EUCLID_TEST3_CLASSES)   # 11-19 ev7: test 3 on astrometry-only Euclid detections (default off)
 THRESH_CEILING_MULT_DEFAULT = 6.0
 
 
@@ -956,8 +1051,14 @@ class BP3MSolver:
 
             # Parallax factors: difference between HST epoch and Gaia epoch
             #Gaia has already removed the parallax, so no need to subtract plx at J2016
-            tele_xyz = get_tele_position(hst_time,curr_id='earth')
-            meta['tele_XYZ'] = tele_xyz
+            # Observer position: the loader supplies meta['tele_xyz'] (AU, barycentric ICRS) for observers away from
+            # Earth -- JWST from its header ephemeris (jwst-integration convention, Liwen Chen's fork), Euclid per
+            # exposure (barycentric Earth at mid-exposure + header POS_X/Y/Z; 2026-11-12); HST / ground use the Earth
+            # centre (HST's 6.9e3 km orbit = 0.05 uas per mas of parallax).
+            tele_xyz = meta.get('tele_xyz')
+            if tele_xyz is None:
+                tele_xyz = get_tele_position(hst_time,curr_id='earth')
+            meta['tele_XYZ'] = np.asarray(tele_xyz, dtype=float)
             d_plx_ra,  d_plx_dec  = get_parallax_factors(ra_g, dec_g, tele_xyz)
 
             # U matrix for each star: (n, 2, 5)
@@ -1010,13 +1111,19 @@ class BP3MSolver:
             for k in range(n):
                 C_hst[k] = hst_position_cov(x_err[k], y_err[k], xy_cor[k])
 
+            # 11-24 (src_1124_ev16, user: "we want our analysis to be using the correct priors for each telescope"): the CLI / GDC-default
+            # widths (--prior_sigma_*; pos_corr_model -> SIGMA_SKEW_CORRECTED) are HST priors.  Before ev16 they REPLACED every image's own
+            # width, ground-survey images included (Euclid quadrants: meant ~flat under BP3M_EUCLID_EXPFRAME, got the HST scale / skew).
+            # Now a ground-survey image (meta 'ground_survey') always keeps its own widths; BP3M_LEGACY_GROUND_PRIOR=1 restores the old
+            # behaviour (regression comparison ONLY).
+            _gr_own = bool(meta.get("ground_survey")) and os.environ.get("BP3M_LEGACY_GROUND_PRIOR", "") != "1"
             r_prior, C_r_prior_inv = _make_image_prior(
                 meta, poly_order=self.poly_order,
-                sigma_rot_deg  = self._sigma_rot_deg_cli,
-                sigma_scale    = self._sigma_scale_cli,
-                sigma_skew     = self._sigma_skew_cli,
+                sigma_rot_deg  = None if _gr_own else self._sigma_rot_deg_cli,
+                sigma_scale    = None if _gr_own else self._sigma_scale_cli,
+                sigma_skew     = None if _gr_own else self._sigma_skew_cli,
                 # per-image override (v2 visit prealign: pointing known from the visit siblings)
-                sigma_pointing = meta.get("sigma_pointing_override", self._sigma_pointing_cli),
+                sigma_pointing = meta.get("sigma_pointing_override", None if _gr_own else self._sigma_pointing_cli),
                 sigma_poly_px  = getattr(self, '_sigma_poly_px_cli', None),
                 n_chip         = self.N_CHIP,
                 sigma_chip_px  = self._sigma_chip_px_cli,
@@ -1332,6 +1439,31 @@ class BP3MSolver:
             dev = np.concatenate([r_current[base + j * nr:base + (j + 1) * nr] - self._img_data[self.image_names[j]]["r_prior"]
                                   for j in idx])
             rhs[pos] -= D @ dev
+
+        # 11-13 TEST (src_1113_expgrp): Euclid exposure groups.  BP3M_EUCLID_GROUP_SIGMA="rot_deg,scale,skew,pointing_mas" couples
+        # all quadrant images of one Euclid exposure (meta ground_survey == 'euclid', same expnum; pseudo-pixels in the EXPOSURE frame,
+        # BP3M_EUCLID_EXPFRAME=1) as r_q = r_E + delta_q, delta_q ~ N(0, Sigma), r_E with a flat prior.  Marginalising r_E exactly gives
+        # the precision kron(I_N - 11^T / N, Sigma^-1) on the stacked r_q (= every pair coupled with Sigma^-1 / N).  Poly / chip
+        # columns are not coupled (_make_pair_coupling_inv).  Sigma from the NEP joint calibration (quadrant offsets 0.2-0.6 mas).
+        self._euclid_groups = []
+        _egs = os.environ.get('BP3M_EUCLID_GROUP_SIGMA')
+        if _egs:
+            _r, _sc, _sk, _pt = [float(v) for v in _egs.split(',')]
+            _grp = {}
+            for j_idx, name in enumerate(self.image_names):
+                m_ = self.images[name]
+                if str(m_.get('ground_survey', '')).startswith('euclid'):   # incl. tagged euclid_<tag> (11-15)
+                    _grp.setdefault(int(m_['expnum']), []).append(j_idx)
+            for _u, _idx in sorted(_grp.items()):
+                if len(_idx) < 2:
+                    continue
+                C_g = _make_pair_coupling_inv(self.images[self.image_names[_idx[0]]], self.poly_order, sigma_pair_rot_deg=_r,
+                                              sigma_pair_scale=_sc, sigma_pair_skew=_sk, sigma_pair_pointing=_pt, n_chip=self.N_CHIP)
+                cols = np.concatenate([np.arange(k * self.N_R, (k + 1) * self.N_R) for k in _idx])
+                self._euclid_groups.append((cols, len(_idx), C_g))
+            print(f"  Euclid exposure groups: {len(self._euclid_groups)} exposures, {sum(g[1] for g in self._euclid_groups)} quadrant images coupled; "
+                  f"Sigma = (rot {_r:g} deg, scale {_sc:g}, skew {_sk:g}, pointing {_pt:g} mas)")
+
 
     def _append_chip_cols(self, X_mat, chip_hi):
         """Append the two 8p chip-offset columns to an (n, 2, N_R-2) design block."""
@@ -1817,6 +1949,9 @@ class BP3MSolver:
 
         # ── 11-27 sibling coupling prior (same visit) ────────────────────────
         self._sib_add_H(H_rr, nr)
+        # ── Euclid exposure groups (src_1113_expgrp): centring coupling ──────
+        for _cols, _N, _C in getattr(self, '_euclid_groups', []):
+            H_rr[np.ix_(_cols, _cols)] += np.kron(np.eye(_N) - 1.0 / _N, _C)
 
         # ── Hi/lo chip coupling prior: off-diagonal blocks in H_rr ───────────
         for hi_idx, lo_idx in self._chip_pairs:
@@ -1851,7 +1986,11 @@ class BP3MSolver:
         a       = np.einsum('nij,nj->ni', C_vT, h_all)    # returned stellar posteriors
 
         # ── Schur complement for the shared parameters (r blocks + epoch-D) ──
-        Cr_inv = H_rr.copy()
+        if _MEMOPT:                                   # ev11 BP3M_MEMOPT: H_rr is not used below -> no copy (bit-identical)
+            Cr_inv = H_rr
+            del H_rr
+        else:
+            Cr_inv = H_rr.copy()
         rhs    = np.zeros(n_s)
 
         # Star-major Schur assembly (default): the diagonal K^T C_vT K and all
@@ -1992,6 +2131,10 @@ class BP3MSolver:
                 del B_til
 
         self._sib_add_rhs(rhs, r_current, nr)    # 11-27 sibling coupling prior
+        # ── Euclid exposure groups (src_1113_expgrp): rhs pull toward the group mean ─
+        for _cols, _N, _C in getattr(self, '_euclid_groups', []):
+            _rg = r_current[_cols].reshape(_N, -1)
+            rhs[_cols] -= ((_rg - _rg.mean(0)) @ _C.T).ravel()
 
         # ── Hi/lo chip coupling prior: rhs pull toward partner's current iterate ─
         for hi_idx, lo_idx in self._chip_pairs:
@@ -2010,13 +2153,61 @@ class BP3MSolver:
         #  → C_r = D^{-1} inv(Cr_inv_sc) D^{-1};  delta_r = C_r @ rhs
         d_diag     = np.sqrt(np.maximum(np.abs(np.diag(Cr_inv)), 1e-30))
         d_inv      = 1.0 / d_diag
-        Cr_inv_sc  = d_inv[:, None] * Cr_inv * d_inv[None, :]
-        if need_cov:
+        _chol = need_cov and (_MEMOPT_CHOL or (_MEMOPT_CHOL_FINAL and getattr(self, '_chol_final_pass', False))) \
+            and not getattr(self, '_memopt_chol_off_once', False)
+        _luip = need_cov and _MEMOPT_LU and not _chol and not getattr(self, '_memopt_lu_off_once', False)
+        if _MEMOPT or _chol or _luip:                          # ev11: scale in place ((d_i * x_ij) * d_j, the same products as below)
+            Cr_inv *= d_inv[:, None]
+            Cr_inv *= d_inv[None, :]
+            Cr_inv_sc = Cr_inv
+            del Cr_inv
+        else:
+            Cr_inv_sc  = d_inv[:, None] * Cr_inv * d_inv[None, :]
+        if need_cov and _chol:                        # ev11 BP3M_MEMOPT_CHOL: in-place Cholesky inverse
+            try:
+                C_r_sc = _chol_inv_inplace(Cr_inv_sc)
+            except np.linalg.LinAlgError as _e:
+                print(f'    BP3M_MEMOPT_CHOL: {_e} -> this pass recomputed with the LU inverse')
+                self._memopt_chol_off_once = True
+                try:
+                    return self._solve_one_pass(r_current, z_weights=z_weights, need_cov=need_cov)
+                finally:
+                    self._memopt_chol_off_once = False
+            del Cr_inv_sc
+            C_r_sc *= d_inv[:, None]
+            C_r_sc *= d_inv[None, :]
+            C_r = C_r_sc
+            del C_r_sc
+            delta_r = C_r @ rhs
+        elif need_cov and _luip:                      # ev12 BP3M_MEMOPT_LU: np.linalg.inv's own LAPACK call, in place
+            try:
+                C_r_sc = _inv_inplace_nplapack(Cr_inv_sc)
+            except np.linalg.LinAlgError as _e:
+                print(f'    BP3M_MEMOPT_LU: {_e} -> this pass recomputed with inv / pinv')
+                self._memopt_lu_off_once = True
+                try:
+                    return self._solve_one_pass(r_current, z_weights=z_weights, need_cov=need_cov)
+                finally:
+                    self._memopt_lu_off_once = False
+            del Cr_inv_sc
+            C_r_sc *= d_inv[:, None]
+            C_r_sc *= d_inv[None, :]
+            C_r = C_r_sc
+            del C_r_sc
+            delta_r = C_r @ rhs
+        elif need_cov:
             try:
                 C_r_sc = np.linalg.inv(Cr_inv_sc)
             except np.linalg.LinAlgError:
                 C_r_sc = np.linalg.pinv(Cr_inv_sc)
-            C_r     = d_inv[:, None] * C_r_sc * d_inv[None, :]
+            if _MEMOPT:                               # ev11: unscale in place (same products), no n x n temporaries
+                del Cr_inv_sc
+                C_r_sc *= d_inv[:, None]
+                C_r_sc *= d_inv[None, :]
+                C_r = C_r_sc
+                del C_r_sc
+            else:
+                C_r     = d_inv[:, None] * C_r_sc * d_inv[None, :]
             delta_r = C_r @ rhs
         else:
             # Intermediate inner passes only need Δr: a Cholesky solve avoids
@@ -2618,6 +2809,7 @@ class BP3MSolver:
                     img: d["use_for_fit"].copy()
                     for img, d in self._img_data.items() if d is not None}
 
+                _hst_n_pre3 = self._hst_astrom_count()          # (ev7) log-only
                 clip_info, ok_star_new, n_use_changed = self._update_use_for_fit(
                     r_hat, a_arr, C_r, C_vT, clip_sigma, iteration=it_outer,
                     adaptive_delta=adaptive_delta,
@@ -2627,6 +2819,11 @@ class BP3MSolver:
                     inflate_alpha_max=inflate_alpha_max,
                     hst_fit_sigma_mult=hst_fit_sigma_mult,
                     chi2_threshold=chi2_threshold, alpha_scale_chi2=alpha_scale_chi2)
+                self._log_hst_loss(_hst_n_pre3, 'test-1/2/3', it_outer, r_hat, a_arr)   # (ev7) log-only
+                if (_EUCLID_TEST3 or _EUCLID_TEST3_PT) and getattr(self, '_euclid_test3_counts', None):
+                    _c3 = np.array(list(self._euclid_test3_counts.values()))
+                    print(f'    EUCLID-TEST3 outer {it_outer + 1}: astrometry-only Euclid detections {int(_c3[:, 0].sum())}, '
+                          f'clipped {int(_c3[:, 1].sum())} ({100 * _c3[:, 1].sum() / max(_c3[:, 0].sum(), 1):.2f}%)')
 
                 # Directional mask-change counts for the re-admissions-only
                 # stop: a NEW REJECTION means the converged solution contained
@@ -2699,6 +2896,7 @@ class BP3MSolver:
                 _t4_thresh_sr = _t4_thresh_sd = float('nan')
                 if use_influence_clip and it_outer >= min_outer and _n_consec_stable < 2:
                     _diag_rows = [] if diag_influence_path is not None else None
+                    _hst_n_pre4 = self._hst_astrom_count()      # (ev7) log-only
                     n_inf_new, _t4_flagged_info, _t4_thresh_sr, _t4_thresh_sd = \
                         self._apply_influence_clip(
                             r_hat, C_r, a_arr,
@@ -2709,6 +2907,7 @@ class BP3MSolver:
                             raw_cooks_d=influence_raw_cooks_d,
                             diag_rows=_diag_rows,
                             it_outer=it_outer + 1)
+                    self._log_hst_loss(_hst_n_pre4, 'test-4', it_outer, r_hat, a_arr)   # (ev7) log-only
                     if diag_influence_path is not None and _diag_rows:
                         import csv, os
                         _write_header = not os.path.exists(diag_influence_path)
@@ -2858,8 +3057,12 @@ class BP3MSolver:
             # frozen mask, rather than wherever the test-3 limit cycle happened
             # to be when the loop stopped.
             if n_iter > 0:
-                r_hat, C_r, a_arr, K_img, C_vT = _inner_converge(
-                    r_hat, 'final (mask frozen)')
+                self._chol_final_pass = _MEMOPT_CHOL_FINAL     # ev12 BP3M_MEMOPT_CHOL=final: only this closing pass
+                try:
+                    r_hat, C_r, a_arr, K_img, C_vT = _inner_converge(
+                        r_hat, 'final (mask frozen)')
+                finally:
+                    self._chol_final_pass = False
 
             # The loop tests a_arr at the top and re-solves at the bottom, so
             # the a_arr reported below was never itself tested.  Re-run tests
@@ -3413,6 +3616,37 @@ class BP3MSolver:
             # it is managed externally by V2AlignmentCallback.
             new_use_astrom = np.asarray(self._img_data[img]["use_for_astrom"], dtype=bool).copy()
             new_use_astrom[align_init] = _admit[align_init]
+            # 11-19 (src_1119_ev7, opt-in BP3M_EUCLID_TEST3=1): Euclid images only -- the per-detection test 3 also governs the
+            # astrometry-only detections (align_init False), which otherwise keep use_for_astrom unchanged and can never be clipped
+            # (COSMOS v2: 45- and 103-sigma Euclid detections kept; test 4 then removed the stars' HST detections instead).  Same
+            # per-image threshold and hysteresis as the alignment stars (admit / expel), the star-level tests, and the never-re-admit
+            # ceiling of the initial filter (use_for_astrom_init).  CFHT / LSST / other ground images: unchanged.  Off: unchanged.
+            if (_EUCLID_TEST3 or _EUCLID_TEST3_PT) and str(self.images[img].get('ground_survey', '')).startswith('euclid'):
+                _d3 = self._img_data[img]
+                if "use_for_astrom_init" not in _d3:
+                    _d3["use_for_astrom_init"] = np.asarray(_d3["use_for_astrom"], dtype=bool).copy()
+                _ao = ~align_init & _d3["use_for_astrom_init"]
+                if _EUCLID_TEST3_PT and not _EUCLID_TEST3:     # (ev9) only Gaia stars and point-like faint stars
+                    if getattr(self, '_test3_pt_ok', None) is None:
+                        from bp3m.pipeline import euclid_anchor as _ea9
+                        if '_extended' not in _ea9.LAST_JOIN:
+                            raise RuntimeError('BP3M_EUCLID_TEST3_PT=1 needs the extended-star list (BP3M_EUCLID_ANCHOR=1 run); none found')
+                        _ext9 = np.fromiter(_ea9.LAST_JOIN['_extended'], dtype=np.int64)
+                        _ids9 = np.zeros(self.n_stars, dtype=np.int64)
+                        for _g9, _i9 in self.star_id_to_idx.items():
+                            _ids9[_i9] = int(_g9)
+                        _isext9 = np.isin(_ids9, _ext9)
+                        self._test3_pt_ok = (_ids9 < 0) & ((('pt' in _EUCLID_TEST3_CLASSES) & ~_isext9) | (('ext' in _EUCLID_TEST3_CLASSES) & _isext9))   # Gaia never
+                        print(f'    EUCLID-TEST3 classes {sorted(_EUCLID_TEST3_CLASSES)}: {int(self._test3_pt_ok.sum())} of {self.n_stars} stars eligible (Gaia excluded; {len(_ext9)} on the extended list)')
+                    _ao = _ao & self._test3_pt_ok[sidx]
+                _prev_a = np.asarray(_d3["use_for_astrom"], dtype=bool)
+                _ok_a = np.where(_prev_a, sig_sq_eff < thresh_expel, sig_sq_eff < thresh_admit) if adaptive_delta > 0 else (sig_sq_eff < thresh_admit)
+                _ok_a = _ok_a & ok_glob_here
+                if infl_excl is not None:
+                    _ok_a = _ok_a & ~infl_excl
+                n_use_changed += int(np.sum(_prev_a[_ao] != _ok_a[_ao]))
+                new_use_astrom[_ao] = _ok_a[_ao]
+                self.__dict__.setdefault('_euclid_test3_counts', {})[img] = (int(_ao.sum()), int((_ao & ~_ok_a).sum()))
             # NOTE (2026-09-02): an astrometry-tier-only re-admission of
             # Phase-6 pairs was tried here and REVERTED the same day.  In the
             # joint solve, astrometry detections feed the star's PM, so blend
@@ -3767,11 +4001,107 @@ class BP3MSolver:
         n_gz    = getattr(self, 'n_gz', 0)
         n_s_tot = n_r_tot + self.n_ed + n_gz
         n_stars = self.n_stars
+        _n_det = getattr(self, '_gonly_start', None)
+        if _n_det is not None and not n_gz and _n_det < n_stars:
+            # src_1116_gonly: rows >= _gonly_start are Gaia-only stars with NO detection (bp3m.pipeline.gaia_only; checked
+            # there): K = 0, so C_extra = 0 exactly.  Build the (n x 5 x n_r) arrays for the detected rows only (memory).
+            self._gonly_start = None
+            try:
+                _C_vT_d = C_vT[:_n_det]
+                _n_full = n_stars
+                self.n_stars = _n_det
+                _, _ce = self.compute_analytic_posteriors(r_hat, C_r, a_arr[:_n_det], K_img, _C_vT_d)
+            finally:
+                self.n_stars = _n_full
+                self._gonly_start = _n_det
+            C_extra = np.zeros((n_stars, 5, 5))
+            C_extra[:_n_det] = _ce
+            return a_arr.copy(), C_extra
 
+        # 11-17 src_1117_kchunk: the dense (n_stars, 5, n_s_tot) K_all does not fit for large fields (COSMOS_spot1: 80k stars x 19.8k
+        # parameters = 59 GB) -> same algebra over chunks of stars (C_extra is per star, so chunking is exact).
+        if _POST_PERSTAR:     # ev12 BP3M_POST_PERSTAR: each star from its own image blocks of C_r
+            return a_arr.copy(), self._c_extra_perstar(0, n_stars, r_hat, C_r, K_img, C_vT, nr, n_r_tot, n_s_tot, n_gz)
+        _cb = int(os.environ.get('BP3M_KALL_CHUNK_GB', '2'))
+        _chunk = max(1, int(_cb * 1e9 // (8 * 5 * max(n_s_tot, 1) * 3)))
+        if not getattr(self, '_kall_chunk_active', False) and n_stars > _chunk:
+            C_extra = np.zeros((n_stars, 5, 5))
+            for _lo in range(0, n_stars, _chunk):
+                _hi = min(n_stars, _lo + _chunk)
+                C_extra[_lo:_hi] = self._c_extra_rows(_lo, _hi, r_hat, C_r, K_img, C_vT, nr, n_r_tot, n_s_tot, n_gz)
+            return a_arr.copy(), C_extra
+        return a_arr.copy(), self._c_extra_rows(0, n_stars, r_hat, C_r, K_img, C_vT, nr, n_r_tot, n_s_tot, n_gz)
+
+    def _c_extra_perstar(self, lo, hi, r_hat, C_r, K_img, C_vT, nr, n_r_tot, n_s_tot, n_gz):
+        """ev12 BP3M_POST_PERSTAR: C_extra for stars lo..hi-1 by the algebra of _c_extra_rows restricted to each star's non-zero columns:
+        K_i (5 x m) = the star's summed K over its detections (image r block, epoch-D slice, Gaia-mode block), A_i = C_vT_i K_i,
+        C_extra_i = A_i C_r[cols, cols] A_i^T.  Zero columns of K_all contribute exact zeros to the dense product, so this is the same
+        quantity summed in a different order (float-tolerance identical); memory O(n_det), time O(sum m_i^2) instead of
+        O(n_stars n_s^2)."""
+        from scipy import sparse as _sp
+        n_rows = hi - lo
+        n_c = C_r.shape[0]
+        R_l, C_l, V_l = [], [], []
+        for j_idx, img in enumerate(self.image_names):
+            if K_img.get(img) is None:
+                continue
+            d = self._img_data[img]
+            use_fit = d['use_for_fit']
+            use_any = use_fit | d.get('use_for_astrom', use_fit)
+            if not use_any.any():
+                continue
+            sidx = d['sidx'][use_any]
+            K = K_img[img][use_any]
+            _in = (sidx >= lo) & (sidx < hi)
+            if not _in.any():
+                continue
+            sidx = sidx[_in] - lo; K = K[_in]
+            cs = j_idx * nr
+            ec = self._ed_cols(img)
+            if ec is None or K.shape[2] == nr:
+                cols = np.arange(cs, cs + nr); K = K[:, :, :nr]
+            else:
+                cols = np.concatenate([np.arange(cs, cs + nr), np.arange(ec[0], ec[0] + self.ED_K)])
+            n_d, _, w = K.shape
+            R_l.append(np.repeat(5 * sidx, 5 * w) + np.tile(np.repeat(np.arange(5), w), n_d))
+            C_l.append(np.tile(cols, 5 * n_d))
+            V_l.append(K.reshape(-1))
+        if n_gz and n_c == n_s_tot:              # Gaia field modes: each Gaia source's coupling to z
+            Kz = self.gaia_Kz[lo:hi]
+            nzr = np.nonzero(np.abs(Kz).reshape(n_rows, -1).sum(1))[0]
+            if len(nzr):
+                zc = np.arange(n_r_tot + self.n_ed, n_r_tot + self.n_ed + n_gz)
+                R_l.append(np.repeat(5 * nzr, 5 * n_gz) + np.tile(np.repeat(np.arange(5), n_gz), len(nzr)))
+                C_l.append(np.tile(zc, 5 * len(nzr)))
+                V_l.append(Kz[nzr].reshape(-1))
+        out = np.zeros((n_rows, 5, 5))
+        if not R_l:
+            return out
+        R_a = np.concatenate(R_l); C_a = np.concatenate(C_l); V_a = np.concatenate(V_l)
+        keep = C_a < n_c                        # as _c_extra_rows: columns beyond C_r (no epoch-D / modes in C_r) are dropped
+        Ks = _sp.csr_matrix((V_a[keep], (R_a[keep], C_a[keep])), shape=(5 * n_rows, n_c))
+        Ks.sum_duplicates(); Ks.sort_indices()
+        ip, ix, dv = Ks.indptr, Ks.indices, Ks.data
+        for i in range(n_rows):
+            a0, a1 = ip[5 * i], ip[5 * i + 5]
+            if a1 == a0:
+                continue
+            cols = np.unique(ix[a0:a1])
+            Ki = np.zeros((5, len(cols)))
+            for a in range(5):
+                b0, b1 = ip[5 * i + a], ip[5 * i + a + 1]
+                Ki[a, np.searchsorted(cols, ix[b0:b1])] = dv[b0:b1]
+            Ai = C_vT[lo + i] @ Ki
+            out[i] = Ai @ C_r[np.ix_(cols, cols)] @ Ai.T
+        return out
+
+    def _c_extra_rows(self, lo, hi, r_hat, C_r, K_img, C_vT, nr, n_r_tot, n_s_tot, n_gz):
+        """C_extra for stars lo..hi-1 (identical algebra to the former dense K_all path, restricted to those rows)."""
+        n_rows = hi - lo
         # Build K_all[i, :, cols(j)] = Σ_{detections of star i in img j} K_{ij}
         # cols(j) = the image's r block plus (when fit_epoch_distortion) its
         # group's epoch-D slice — K_img columns follow the same layout.
-        K_all = np.zeros((n_stars, 5, n_s_tot))
+        K_all = np.zeros((n_rows, 5, n_s_tot))
 
         for j_idx, img in enumerate(self.image_names):
             if K_img.get(img) is None:
@@ -3784,26 +4114,28 @@ class BP3MSolver:
                 continue
             sidx = d['sidx'][use_any]
             K    = K_img[img][use_any]   # (n, 5, m)
+            _in  = (sidx >= lo) & (sidx < hi)
+            if not _in.any():
+                continue
+            sidx = sidx[_in] - lo; K = K[_in]
             cs   = j_idx * nr
             ec   = self._ed_cols(img)
             if ec is None or K.shape[2] == nr:
                 np.add.at(K_all[:, :, cs:cs + nr], sidx, K)
             else:
                 np.add.at(K_all[:, :, cs:cs + nr], sidx, K[:, :, :nr])
-                _tmp = np.zeros((n_stars, 5, self.ED_K))
+                _tmp = np.zeros((n_rows, 5, self.ED_K))
                 np.add.at(_tmp, sidx, K[:, :, nr:])
                 K_all[:, :, ec[0]:ec[0] + self.ED_K] += _tmp
 
         if n_gz and C_r.shape[0] == n_s_tot:      # Gaia field modes: each Gaia source's coupling to z
-            K_all[:, :, n_r_tot + self.n_ed:] += self.gaia_Kz
+            K_all[:, :, n_r_tot + self.n_ed:] += self.gaia_Kz[lo:hi]
         elif C_r.shape[0] != n_s_tot:
             K_all = K_all[:, :, :C_r.shape[0]]
 
         # C_extra[i] = (C_vT[i] @ K_all[i]) @ C_r @ (C_vT[i] @ K_all[i]).T
-        CvT_K   = np.einsum('nij,njk->nik', C_vT, K_all)           # (n_stars, 5, n_r_tot)
-        C_extra = CvT_K @ C_r @ np.swapaxes(CvT_K, -1, -2)        # (n_stars, 5, 5)
-
-        return a_arr.copy(), C_extra
+        CvT_K   = np.einsum('nij,njk->nik', C_vT[lo:hi], K_all)    # (n_rows, 5, n_r_tot)
+        return CvT_K @ C_r @ np.swapaxes(CvT_K, -1, -2)           # (n_rows, 5, 5)
 
     def sample_posteriors(self, r_hat, C_r, a_arr, K_img, C_vT,
                           n_samples=1000, seed=42):
@@ -3857,6 +4189,38 @@ class BP3MSolver:
                            for i in range(self.n_stars)])     # (n_stars, 5, 5)
 
         return r_samp, v_mean, v_cov
+
+    # ── 11-19 (src_1119_ev7) log-only: stars that lose ALL their HST detections in one test-3 / test-4 pass ──────────
+    def _hst_astrom_count(self):
+        """Per-star count of HST (non-ground) detections with use_for_astrom.  Read-only."""
+        n = np.zeros(self.n_stars, dtype=np.int64)
+        for img, d in self._img_data.items():
+            if d is None or str(self.images[img].get('ground_survey', '')):
+                continue
+            u = np.asarray(d["use_for_astrom"], dtype=bool)
+            n += np.bincount(np.asarray(d["sidx"])[u], minlength=self.n_stars)
+        return n
+
+    def _log_hst_loss(self, before, stage, it_outer, r_hat, v_hat):
+        """Print one line per star whose HST astrometry count went from > 0 to 0 in this pass (star id, n_HST before, the max Euclid
+        sigma_resid of the star in the current solution, outer iteration).  Logging only: nothing is stored or changed."""
+        after = self._hst_astrom_count()
+        lost = np.where((before > 0) & (after == 0))[0]
+        if not len(lost):
+            return
+        ids = {v: k for k, v in self.star_id_to_idx.items()}
+        res = self.compute_residuals(r_hat, v_hat)
+        eu_max = np.full(self.n_stars, np.nan)
+        for img, rd in res.items():
+            if not str(self.images[img].get('ground_survey', '')).startswith('euclid'):
+                continue
+            si = np.asarray(rd["sidx"]); sr = np.asarray(rd["sigma_resid"], float)
+            m = np.isin(si, lost)
+            if m.any():
+                np.fmax.at(eu_max, si[m], sr[m])
+        for i in lost:
+            print(f"    HST-LOSS [{stage}] outer {it_outer + 1}: star {ids.get(int(i), int(i))} lost all {int(before[i])} HST detections; "
+                  f"max Euclid sigma_resid {eu_max[i]:.2f}")
 
     def compute_residuals(self, r_hat, v_hat, C_r=None, C_vT=None):
         """

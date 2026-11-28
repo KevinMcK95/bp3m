@@ -437,6 +437,49 @@ def _parse_args():
     cf.add_argument('--cfht_dir', type=str,
                     default='/bootes_raid6/users/kmckinnon/bp3m/CFHT/UNIONS',
                     help='CFHT/UNIONS store root (default: bootes UNIONS)')
+    ls = p.add_argument_group('LSST integration (DP2, user design 2026-10-05)')
+    ls.add_argument('--use_lsst', action='store_true',
+                    help='Step 4e: build/refresh the LSST store around this field\'s HST '
+                         'images (every LSST detector touching an HST image, downloaded '
+                         'whole and cached per visit/detector), Gaia-align it, cross-match '
+                         'the HST catalogs against it, then include the matched LSST '
+                         'detectors as jointly-solved images in BP3M.  Needs an RSP token '
+                         '(RSP_TOKEN or ~/.rsp_token).')
+    ls.add_argument('--lsst_dir', type=str,
+                    default='/bootes_raid6/users/kmckinnon/bp3m/Rubin/LSST/bp3m_store',
+                    help='LSST store root (detcache/ + fields/<field>/)')
+    ls.add_argument('--lsst_bands', type=str, nargs='+', default=None,
+                    help='restrict LSST to these bands (default: all)')
+    ls.add_argument('--lsst_prior_inflate', type=float, default=10.0,
+                    help='LSST image-prior widths = this x the per-detector alignment '
+                         'posterior sigmas (default 10, as for CFHT)')
+    eu = p.add_argument_group('Euclid integration (DR1 VIS, user 2026-11-12)')
+    eu.add_argument('--use_euclid', action='store_true',
+                    help='Step 4f: prepare the field\'s Euclid DR1 VIS per-exposure catalogues (downloaded by '
+                         'euclid/euclid_fetch.py: every exposure touching the HST images), align each exposure to the '
+                         'corrected Gaia (5D at L2), cross-match the HST catalogs against it, then include the matched '
+                         'VIS quadrants as jointly-solved images (pipeline distortion, linear terms fitted by BP3M).')
+    eu.add_argument('--euclid_dir', type=str, default='/home/jupyter-kmckinnon/data_bootes/bp3m/euclid',
+                    help='Euclid root (store/<obs_id>/ catalogues, fields/<field>/euclid_frames.csv, bp3m/<field>/ prep)')
+    eu.add_argument('--euclid_tag', type=str, default=None,
+                    help='tag for a Euclid variant (e.g. cal5): products are labelled euclid_<tag> (matched_euclid_<tag>*.csv, '
+                         'euclid_<tag>_* images), so several Euclid variants live side by side in the MAIN field folder '
+                         '(user 2026-11-15: no field copies).  Default: label euclid')
+    eu.add_argument('--euclid_extended_align', action='store_true',
+                    help='let Euclid-extended faint sources (galaxies) constrain the alignment (pre-11-15 behaviour).  Default: '
+                         'galaxies are astrometry-only (user 2026-11-15)')
+    eu.add_argument('--euclid_prior_inflate', type=float, default=10.0,
+                    help='Euclid quadrant-prior widths = this x the store constants (EuclidStore.quad_sigma_*; default 10)')
+    eu.add_argument('--euclid_gaia_model', type=str, default='v3real4c',
+                    help='corrected Gaia tables used to align the Euclid exposures (default v3real4c)')
+    eu.add_argument('--euclid_anchor', action='store_true',
+                    help='11-17 (src_1117_eanchor): Euclid-anchored HST images -- sets BP3M_EUCLID_ANCHOR=1: HST images whose Gaia '
+                         'cross-match failed (euclid_recovered) or whose Gaia frame the calibrated Euclid store rejects (euclid_rescued) '
+                         'get their cross-match and starting frame from Euclid and join the joint solve with the standard header prior '
+                         '(bp3m.pipeline.euclid_anchor).  Equivalent to exporting BP3M_EUCLID_ANCHOR=1.  Off: unchanged behaviour')
+    eu.add_argument('--euclid_anchor_pmtol', type=float, default=None,
+                    help='unknown-PM allowance [mas/yr] of point-like non-Gaia Euclid sources in the anchored match '
+                         '(BP3M_EUCLID_ANCHOR_PMTOL; default 10)')
     cf.add_argument('--cfht_prior_inflate', type=float, default=10.0,
                     help='CFHT image-prior widths = this x the bulk posterior '
                          'sigmas (posterior widths double-count the shared '
@@ -672,6 +715,10 @@ def _parse_args():
     ctl.add_argument('--force_validate', action='store_true',
                      help='Re-run cross-image validation (regenerate cross_match_catalog.csv) '
                           'without re-running cross-matching')
+    ctl.add_argument('--telescopes', type=str, default=None,
+                     help='11-24 ev16: the run\'s telescopes besides Gaia (always included), comma list of hst, euclid, jwst; unset = '
+                          'legacy (HST + --use_* surveys).  Without hst: no HST stage runs, the star catalogue is seeded from the Gaia '
+                          'tables and Euclid images come from the store (bp3m.pipeline.telescopes).  Env BP3M_TELESCOPES as default.')
     ctl.add_argument('--skip_psf', action='store_true',
                      help='Skip PSF fitting (use existing catalogs)')
     ctl.add_argument('--skip_crossmatch', action='store_true',
@@ -895,6 +942,24 @@ def _run_indv_one(img_name, run_kw, indv_root, extra_cfg):
 
 def main():
     args = _parse_args()
+    # 11-24 (src_1124_ev16) telescope mode: Gaia + the listed telescopes (bp3m.pipeline.telescopes); without hst every HST stage is off
+    from bp3m.pipeline.telescopes import parse_telescopes as _tel_parse, uses_hst as _tel_hst
+    _TEL = _tel_parse(getattr(args, 'telescopes', None)); _USE_HST = _tel_hst(_TEL)
+    if _TEL is not None:
+        args.telescopes = ','.join(sorted(_TEL)); os.environ['BP3M_TELESCOPES'] = args.telescopes      # pop fit / workers inherit
+        if ('euclid' in _TEL) != bool(getattr(args, 'use_euclid', False)):
+            raise SystemExit("--telescopes: list 'euclid' iff --use_euclid is given")
+    if not _USE_HST:
+        for _k in ('fit_indv_images_only', 'test_synthetic', 'gaia_field_modes', 'use_gaia_dr4_epoch', 'use_delve', 'use_cfht', 'use_lsst'):
+            if getattr(args, _k, False):
+                raise SystemExit(f'--telescopes {args.telescopes}: --{_k} needs HST images (not run)')
+        args.skip_psf = True; args.skip_crossmatch = True
+        print(f'  telescopes: Gaia + {args.telescopes}: HST download / PSF / cross-match / individual fits are not run')
+    if getattr(args, 'euclid_anchor', False):                 # 11-17 src_1117_eanchor: the switch is the env (read by every layer)
+        os.environ['BP3M_EUCLID_ANCHOR'] = '1'
+        if getattr(args, 'euclid_anchor_pmtol', None) is not None:
+            os.environ['BP3M_EUCLID_ANCHOR_PMTOL'] = str(args.euclid_anchor_pmtol)
+        print('  --euclid_anchor: BP3M_EUCLID_ANCHOR=1 (Euclid-anchored HST images)')
     if getattr(args, 'retry_failed_xmatch', False):
         os.environ['BP3M_XMATCH_RETRY_FAILED'] = '1'     # read by cross_match._xmatch_cache_status (pool workers inherit)
     # Learned GDC correction: CLI > $BP3M_HOME/config.toml pos_corr_model > none; "none" disables (arm-A tests)
@@ -1245,7 +1310,7 @@ def main():
             delve_csv_path = _delve_csvs[0]
 
     # ── Step 2: Download HST ─────────────────────────────────────────────────
-    if not args.skip_download:
+    if not args.skip_download and _USE_HST:
         from bp3m.pipeline.download_hst import download_hst_images
         # Load Gaia catalog for footprint star counts if not already in memory
         if gaia_df is None and gaia_csv_paths:
@@ -1362,7 +1427,7 @@ def main():
                   + ', '.join(_added))
 
     # ── Check that we have images before continuing ───────────────────────────
-    if _selected_obsids is not None and len(_selected_obsids) == 0:
+    if _USE_HST and _selected_obsids is not None and len(_selected_obsids) == 0:
         print("\nNo HST images available to process. Check your search "
               "parameters (filters, instruments, search radius, dates).")
         return
@@ -1377,6 +1442,8 @@ def main():
         _bp3m_images = _selected_obsids
     # _restrict is what we pass as restrict_to_obsids to every step from 3 on.
     _restrict = _bp3m_images  # may be None (→ process all on-disk images)
+    if not _USE_HST:                 # 11-24 ev16 telescope mode: no HST image selection reaches any step (the HST manifest is ignored)
+        _bp3m_images = None; _restrict = None; _selected_obsids = None
 
     # ── Filter by --restrict_instdet for steps 3 onwards ─────────────────────
     # BP3M does its own instdet filtering from image metadata, but steps 3/4
@@ -1562,7 +1629,42 @@ def main():
             force=args.force_rematch if hasattr(args, 'force_rematch')
             else False)
 
-    elif getattr(args, 'force_validate', False):
+    # ── Step 4e: LSST store + cross-matching (optional) ──────────────────────
+    if getattr(args, 'use_lsst', False) and not args.skip_crossmatch:
+        from bp3m.pipeline.lsst_store import build_lsst_store
+        from bp3m.pipeline.ground_stores import LSSTStore
+        from bp3m.pipeline.cross_match_ground import run_cross_match_ground
+        _lroot = build_lsst_store(output_dir, field, lsst_dir=args.lsst_dir,
+                                  bands=args.lsst_bands,
+                                  gaia_timeout=getattr(args, 'gaia_timeout', 600))
+        if _lroot is not None:
+            import json as _json_l
+            _sel = _json_l.loads((Path(_lroot) / 'lsst_selection.json').read_text())
+            _ra0, _dec0, _sw0, _sh0 = args.pointings[0]
+            run_cross_match_ground(
+                LSSTStore(_lroot), output_dir=output_dir, field_name=field,
+                ra=_ra0, dec=_dec0, radius_deg=max(_sw0, _sh0),
+                gaia_csv=gaia_csv_path,
+                force=args.force_rematch if hasattr(args, 'force_rematch') else False,
+                store_key=f"{_sel.get('n_detectors')}det/{_sel.get('built')}")
+
+    # ── Step 4f: Euclid DR1 VIS prep + cross-matching (optional) ────────────
+    if getattr(args, 'use_euclid', False) and not args.skip_crossmatch:
+        from bp3m.pipeline.euclid_store import EuclidStore, prepare_field as _eu_prep
+        from bp3m.pipeline.cross_match_ground import run_cross_match_ground
+        print('\n' + '─' * 50 + '\nStep 4f: Euclid DR1 VIS prep\n' + '─' * 50)
+        _eroot = _eu_prep(output_dir, field, euclid_dir=args.euclid_dir, gaia_model=args.euclid_gaia_model)
+        _eu_units = __import__('pandas').read_csv(Path(_eroot) / 'units.csv')
+        run_cross_match_ground(
+            EuclidStore(_eroot, tag=getattr(args, 'euclid_tag', None)), output_dir=output_dir, field_name=field, pointings=args.pointings,
+            gaia_csv=gaia_csv_path,
+            force=args.force_rematch if hasattr(args, 'force_rematch') else False,
+            store_key=f"{len(_eu_units)}exp/{'/'.join(map(str, sorted(_eu_units.unit)))[:200]}")
+
+    # forced validation without a cross-match (this branch originally paired with
+    # `if not args.skip_crossmatch:` above; the Step 4d insertion had re-attached it
+    # to the CFHT condition — restored 2026-10-05)
+    if args.skip_crossmatch and getattr(args, 'force_validate', False):
         from bp3m.pipeline.cross_match import _validate_catalog_if_needed
         print("\n" + "─"*50)
         print("Step 4: Cross-image validation (forced)")
@@ -2079,6 +2181,14 @@ def main():
                 use_cfht=args.use_cfht,
                 cfht_dir=args.cfht_dir,
                 cfht_prior_inflate=args.cfht_prior_inflate,
+                use_lsst=args.use_lsst,
+                lsst_dir=args.lsst_dir,
+                lsst_prior_inflate=args.lsst_prior_inflate,
+                use_euclid=getattr(args, 'use_euclid', False),
+                euclid_dir=getattr(args, 'euclid_dir', None),
+                euclid_prior_inflate=getattr(args, 'euclid_prior_inflate', 10.0),
+                euclid_tag=getattr(args, 'euclid_tag', None),
+                ground_extended_align=getattr(args, 'euclid_extended_align', False),
                 mask_tol_frac=args.bp3m_mask_tol_frac,
                 checkpoint_dir=Path(args.checkpoint_dir) if args.checkpoint_dir else None,
                 use_influence_clip=not args.no_influence_clip,
@@ -2177,6 +2287,15 @@ def main():
                 use_cfht=args.use_cfht,
                 cfht_dir=args.cfht_dir,
                 cfht_prior_inflate=args.cfht_prior_inflate,
+                use_lsst=args.use_lsst,
+                lsst_dir=args.lsst_dir,
+                lsst_prior_inflate=args.lsst_prior_inflate,
+                use_euclid=getattr(args, 'use_euclid', False),
+                euclid_dir=getattr(args, 'euclid_dir', None),
+                euclid_prior_inflate=getattr(args, 'euclid_prior_inflate', 10.0),
+                euclid_tag=getattr(args, 'euclid_tag', None),
+                telescopes=getattr(args, 'telescopes', None),        # 11-24 ev16
+                ground_extended_align=getattr(args, 'euclid_extended_align', False),
                 mask_tol_frac=args.bp3m_mask_tol_frac,
                 checkpoint_dir=Path(args.checkpoint_dir) if args.checkpoint_dir else None,
                 use_influence_clip=not args.no_influence_clip,

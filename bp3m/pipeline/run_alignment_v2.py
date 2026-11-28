@@ -523,6 +523,8 @@ def _compute_full_catalog_residuals_from_df(
         hst_time = Time(float(meta['hst_time_mjd']), format='mjd')
         hst_yr   = float(hst_time.jyear)
         _tele    = meta.get('tele_XYZ')
+        if _tele is None:
+            _tele = meta.get('tele_xyz')        # JWST / Euclid loaders (barycentric AU); None -> Earth (HST)
         tele_xyz = (_tele if _tele is not None
                     else get_tele_position(hst_time, curr_id='earth'))
 

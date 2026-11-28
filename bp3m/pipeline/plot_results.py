@@ -391,11 +391,15 @@ def make_plots(solver, images, gaia_catalog,
     # rows, and the interesting provenance split is the cfht_tier column
     # (gaia_hst / gaia_cfht_hst / gaia_cfht / cfht_hst).  The PM 1:1,
     # uncertainty and improvement panels below all switch to tier groups.
-    _cfht_mode = 'cfht_tier' in _gc.columns
+    # (--use_lsst: the same panels keyed on lsst_tier; CFHT wins when both ran)
+    _GL = next((_l for _l in ('cfht', 'lsst') if f'{_l}_tier' in _gc.columns), None)
+    _cfht_mode = _GL is not None
     if _cfht_mode:
-        _tier_pm = _gc['cfht_tier'].astype(str).to_numpy()
-        _TIER_C = {'gaia_hst': 'tab:blue', 'gaia_cfht_hst': 'tab:green',
-                   'gaia_cfht': 'tab:purple', 'cfht_hst': 'tab:orange'}
+        _tier_pm = _gc[f'{_GL}_tier'].astype(str).to_numpy()
+        _TIER_C = {'gaia_hst': 'tab:blue', f'gaia_{_GL}_hst': 'tab:green',
+                   f'gaia_{_GL}': 'tab:purple', f'{_GL}_hst': 'tab:orange'}
+        _GB = (str(_gc[f'{_GL}_band'].dropna().iloc[0]) if f'{_GL}_band' in _gc.columns
+               and _gc[f'{_GL}_band'].notna().any() else 'r')
 
     for ax, gaia_pm, bp3m_pm_g, sig_g, sig_b_g, d_pm, d_sig, comp in zip(
             [ax_pmra, ax_pmdec],
@@ -409,7 +413,7 @@ def make_plots(solver, images, gaia_catalog,
         if _cfht_mode:
             # provenance-tier groups (Gaia-PM stars only; the faint cfht_hst
             # tier has no prior PM, so it has no place on a 1:1 panel)
-            for _zt, _t in enumerate(('gaia_cfht', 'gaia_cfht_hst',
+            for _zt, _t in enumerate((f'gaia_{_GL}', f'gaia_{_GL}_hst',
                                       'gaia_hst')):
                 _tm = (_tier_pm == _t) & _gaia_not_qso
                 if _tm.any():
@@ -478,20 +482,20 @@ def make_plots(solver, images, gaia_catalog,
         np.isfinite(_d_pmdec_err) & (_d_pmdec_err > 0),
         np.sqrt(_d_pmra_err * _d_pmdec_err), np.nan)
     if _cfht_mode:
-        for _zt, _t in enumerate(('gaia_cfht', 'gaia_cfht_hst', 'gaia_hst')):
+        for _zt, _t in enumerate((f'gaia_{_GL}', f'gaia_{_GL}_hst', 'gaia_hst')):
             _tm = bp3m_converged & (_tier_pm == _t) & _not_qso
             if _tm.any():
                 ax_unc.scatter(gmag[_tm], sig_pm_bp3m[_tm], s=6, alpha=0.7,
                                color=_TIER_C[_t],
                                label=f'BP3M {_t} ({int(_tm.sum())})',
                                zorder=3 + _zt)
-        _tm = bp3m_converged & (_tier_pm == 'cfht_hst')
+        _tm = bp3m_converged & (_tier_pm == f'{_GL}_hst')
         if _tm.any():
-            # faint HST+CFHT stars: G is the CFHT-r proxy magnitude
+            # faint HST+ground stars: G is the ground-band proxy magnitude
             ax_unc.scatter(gmag[_tm], sig_pm_bp3m[_tm], s=10, alpha=0.8,
-                           color=_TIER_C['cfht_hst'], marker='^',
-                           label=f'BP3M cfht_hst, faint ({int(_tm.sum())}; '
-                                 f'G = CFHT r proxy)', zorder=6)
+                           color=_TIER_C[f'{_GL}_hst'], marker='^',
+                           label=f'BP3M {_GL}_hst, faint ({int(_tm.sum())}; '
+                                 f'G = {_GL.upper()} {_GB} proxy)', zorder=6)
     else:
         _has_delve_unc = np.isfinite(_d_sig_pm) & _not_qso
         if _has_delve_unc.any():
@@ -526,7 +530,7 @@ def make_plots(solver, images, gaia_catalog,
     if _cfht_mode:
         # improvement vs the Gaia 5p prior, split by provenance tier
         # (2p/faint diffuse priors ~100 mas/yr would dominate the axis)
-        for _zt, _t in enumerate(('gaia_cfht', 'gaia_cfht_hst', 'gaia_hst')):
+        for _zt, _t in enumerate((f'gaia_{_GL}', f'gaia_{_GL}_hst', 'gaia_hst')):
             _tm = (_tier_pm == _t) & _gaia_not_qso
             if _tm.any():
                 ax_unc_improve.scatter(gmag[_tm],
@@ -1050,32 +1054,36 @@ def make_plots(solver, images, gaia_catalog,
     # because DELVE-only stars (negative Gaia_id) have gmag=NaN and would
     # be excluded entirely if we reused the Gaia `ok` mask.
     _ok_delve_base = bp3m_converged & np.isfinite(pm_size)
-    # ── CFHT tier figure (--use_cfht): sky + PM VPD + CMDs coloured by
-    # provenance: gaia_hst / gaia_cfht_hst / gaia_cfht / cfht_hst ────────────
-    if 'cfht_tier' in _gc.columns:
+    # ── Ground tier figures (--use_cfht / --use_lsst): sky + PM VPD + CMDs coloured by
+    # provenance: gaia_hst / gaia_<L>_hst / gaia_<L> / <L>_hst, one figure per survey ──
+    for _GLt in [_l for _l in ('cfht', 'lsst') if f'{_l}_tier' in _gc.columns]:
+        _GBt = (str(_gc[f'{_GLt}_band'].dropna().iloc[0]) if f'{_GLt}_band' in _gc.columns
+                and _gc[f'{_GLt}_band'].notna().any() else 'r')
+        _GLAM = {'u': 367.0, 'g': 483.0, 'r': 640.0 if _GLt == 'cfht' else 622.0,
+                 'i': 755.0, 'z': 869.0, 'y': 971.0}.get(_GBt, 640.0)
         try:
-            _tiers_arr = _gc['cfht_tier'].astype(str).to_numpy()
-            _t_colors = {'gaia_hst': 'tab:blue', 'gaia_cfht_hst': 'tab:green',
-                         'gaia_cfht': 'tab:purple', 'cfht_hst': 'tab:orange'}
-            _cmag_arr = (pd.to_numeric(_gc['cfht_rmag'], errors='coerce')
-                         .to_numpy(float) if 'cfht_rmag' in _gc.columns
+            _tiers_arr = _gc[f'{_GLt}_tier'].astype(str).to_numpy()
+            _t_colors = {'gaia_hst': 'tab:blue', f'gaia_{_GLt}_hst': 'tab:green',
+                         f'gaia_{_GLt}': 'tab:purple', f'{_GLt}_hst': 'tab:orange'}
+            _cmag_arr = (pd.to_numeric(_gc[f'{_GLt}_rmag'], errors='coerce')
+                         .to_numpy(float) if f'{_GLt}_rmag' in _gc.columns
                          else np.full(len(_gc), np.nan))
-            # HST vs HST-CFHT deep CMD: blue-minus-red colour ordering set by
-            # the dominant HST filter's wavelength vs CFHT r (~640 nm)
-            _hmag_arr = (pd.to_numeric(_gc['hst_cfht_mag'], errors='coerce')
-                         .to_numpy(float) if 'hst_cfht_mag' in _gc.columns
+            # HST vs HST-ground deep CMD: blue-minus-red colour ordering set by
+            # the dominant HST filter's wavelength vs the ground band (CFHT r ~640 nm)
+            _hmag_arr = (pd.to_numeric(_gc[f'hst_{_GLt}_mag'], errors='coerce')
+                         .to_numpy(float) if f'hst_{_GLt}_mag' in _gc.columns
                          else np.full(len(_gc), np.nan))
-            _hfilt = (str(_gc['hst_cfht_filter'].dropna().iloc[0])
-                      if 'hst_cfht_filter' in _gc.columns
-                      and _gc['hst_cfht_filter'].notna().any() else 'F606W')
+            _hfilt = (str(_gc[f'hst_{_GLt}_filter'].dropna().iloc[0])
+                      if f'hst_{_GLt}_filter' in _gc.columns
+                      and _gc[f'hst_{_GLt}_filter'].notna().any() else 'F606W')
             import re as _re_t
             _lam_h = float((_re_t.findall(r'F(\d+)', _hfilt) or ['606'])[0])
-            if _lam_h < 640.0:
+            if _lam_h < _GLAM:
                 _col_arr = _hmag_arr - _cmag_arr
-                _col_lbl = f'HST {_hfilt} − r_CFHT (mag)'
+                _col_lbl = f'HST {_hfilt} − {_GBt}_{_GLt.upper()} (mag)'
             else:
                 _col_arr = _cmag_arr - _hmag_arr
-                _col_lbl = f'r_CFHT − HST {_hfilt} (mag)'
+                _col_lbl = f'{_GBt}_{_GLt.upper()} − HST {_hfilt} (mag)'
             figt, axt = plt.subplots(2, 2, figsize=(13, 11))
             for _t, _c in _t_colors.items():
                 _m = (_tiers_arr == _t) & bp3m_converged
@@ -1106,15 +1114,15 @@ def make_plots(solver, images, gaia_catalog,
             axt[1, 1].invert_yaxis()
             axt[1, 1].set_xlabel(_col_lbl)
             axt[1, 1].set_ylabel(f'HST {_hfilt} (mag)')
-            axt[1, 1].set_title('HST x CFHT CMD (full match depth)')
+            axt[1, 1].set_title(f'HST x {_GLt.upper()} CMD (full match depth)')
             for _ax in axt.ravel():
                 _ax.legend(fontsize=7)
-            figt.suptitle('HST x CFHT provenance tiers')
+            figt.suptitle(f'HST x {_GLt.upper()} provenance tiers')
             figt.tight_layout(rect=(0, 0, 1, 0.97))
-            figt.savefig(plot_dir / 'sky_cmd_pm_cfht_tiers.png', dpi=130)
+            figt.savefig(plot_dir / f'sky_cmd_pm_{_GLt}_tiers.png', dpi=130)
             plt.close(figt)
         except Exception as _e:
-            print(f'  sky_cmd_pm_cfht_tiers.png failed: {_e}')
+            print(f'  sky_cmd_pm_{_GLt}_tiers.png failed: {_e}')
 
     _DELVE_COLORS = [
         ('delve_gmag', 'delve_rmag', 'DELVE g − r (mag)', 'DELVE r (mag)', 'sky_cmd_pm_delve_gr.png'),
