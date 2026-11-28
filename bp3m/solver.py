@@ -146,10 +146,20 @@ def _make_image_prior(meta, poly_order=1,
             C_r_prior_inv[k, k] = _sig_c ** -2
     # Trailing chip-offset columns (8p model): zero-mean Gaussian in pixels.
     if n_chip:
-        if sigma_chip_px is None:
-            sigma_chip_px = meta.get("sigma_chip_px", _SIGMA_CHIP_PX)
-        for k in range(n_r_poly, n_r):
-            C_r_prior_inv[k, k] = float(sigma_chip_px) ** -2
+        _cp = meta.get("chip_prior_det")
+        if _cp is not None:
+            # 11-27 calib_priors: calibrated upper-chip offset (detector px, measured - Gaia-predicted) -> pseudo-image px.
+            # The chip columns move the upper chip's detections in the pseudo frame (pseudo = A X + ...), so the offset that
+            # cancels a detector-frame shift c is -A c; covariance A S A^T.  An explicit sigma_chip_px (CLI) replaces S.
+            A = np.array([[r_prior[0], r_prior[1]], [r_prior[2], r_prior[3]]])
+            S = np.asarray(_cp[1], float) if sigma_chip_px is None else float(sigma_chip_px) ** 2 * np.eye(2)
+            r_prior[n_r_poly:n_r_poly + 2] = -A @ np.asarray(_cp[0], float)
+            C_r_prior_inv[n_r_poly:n_r_poly + 2, n_r_poly:n_r_poly + 2] = np.linalg.inv(A @ S @ A.T)
+        else:
+            if sigma_chip_px is None:
+                sigma_chip_px = meta.get("sigma_chip_px", _SIGMA_CHIP_PX)
+            for k in range(n_r_poly, n_r):
+                C_r_prior_inv[k, k] = float(sigma_chip_px) ** -2
 
     return r_prior, C_r_prior_inv
 
@@ -1158,6 +1168,82 @@ class BP3MSolver:
                       f"scale={self._prior_sigma_pair_scale}, "
                       f"skew={self._prior_sigma_pair_skew}, "
                       f"point={self._prior_sigma_pair_pointing}mas)")
+        self._build_sibling_couplings()          # 11-27 calib_priors (off unless BP3M_HST_SIBLING_PRIOR=1)
+
+    # ── 11-27 calib_priors: same-visit SIBLING coupling prior ─────────────────────────────────────────────────────────
+    def _sibling_precision(self, meta, w):
+        """N_R x N_R precision of ONE image's deviation (r - r_prior) about its visit mean, from the calibrated sibling widths w
+        (rot deg, scale, skew, pointing mas, chip px [sx, sy] in DETECTOR px).  Poly terms are not coupled."""
+        nr = self.N_R; n_poly = nr - self.N_CHIP
+        rot_rad = meta["orig_rot_deg"] * DEG2RAD; s = meta.get("initial_scale_ratio", 1.0); cr, sr = np.cos(rot_rad), np.sin(rot_rad)
+        J = np.array([[-s*sr, cr, 1, 0], [s*cr, sr, 0, 1], [-s*cr, -sr, 0, 1], [-s*sr, cr, -1, 0]])
+        sig = np.array([float(w["sigma_rot_deg"]) * DEG2RAD, float(w["sigma_scale"]), float(w["sigma_skew"]), float(w["sigma_skew"])])
+        L = np.zeros((nr, nr)); L[:4, :4] = np.linalg.inv(J @ np.diag(sig ** 2) @ J.T)
+        L[4, 4] = L[5, 5] = float(w["sigma_pointing_mas"]) ** -2
+        if self.N_CHIP:
+            A = np.array([[s*cr, s*sr], [-s*sr, s*cr]])          # detector px -> pseudo px (header linear part)
+            S = np.diag(np.asarray(w["sigma_chip_px"], float) ** 2)
+            L[n_poly:n_poly + 2, n_poly:n_poly + 2] = np.linalg.inv(A @ S @ A.T)
+        return L
+
+    def _build_sibling_couplings(self):
+        """Images of one visit (rootname[:6]) and one orbit (mid-time gaps <= max_gap_min), same instrument / detector / filter /
+        chip-split suffix: each image's deviation
+        from its prior centre ~ N(visit mean, Sigma_sib) with a flat visit mean <=> pairwise precision Lambda_sib / n for every
+        pair of the n images (sum_i |x_i - xbar|^2 = (1/n) sum_{i<j} |x_i - x_j|^2).  Off (no couplings) unless
+        BP3M_HST_SIBLING_PRIOR=1 and the --hst_prior_model file carries sibling widths for the detector."""
+        from bp3m.hst_prior import sibling_widths
+        self._sib_couplings = []
+        groups = {}
+        for j_idx, name in enumerate(self.image_names):
+            meta = self.images.get(name)
+            if meta is None or self._img_data.get(name) is None:
+                continue
+            w = sibling_widths(meta.get("instrument", ""), meta.get("detector", ""))
+            if w is None:
+                continue
+            root = name.split("_")[0]
+            key = (root[:6], meta.get("instrument"), meta.get("detector"), meta.get("filter"), name[len(root):])
+            groups.setdefault(key, []).append((j_idx, w))
+        n_grp = 0
+        for key, mem0 in groups.items():
+            # one ORBIT per group: split the visit where consecutive exposure mid-times differ by more than max_gap_min
+            # (a guide-star re-acquisition can move the pointing / linear terms beyond the calibrated sibling widths)
+            gap_d = float(mem0[0][1].get("max_gap_min", 40.0)) / 1440.0
+            mem0 = sorted(mem0, key=lambda m: float(self.images[self.image_names[m[0]]].get("hst_time_mjd", 0.0)))
+            orbits, cur = [], [mem0[0]]
+            for m in mem0[1:]:
+                t_prev = float(self.images[self.image_names[cur[-1][0]]].get("hst_time_mjd", 0.0))
+                t_this = float(self.images[self.image_names[m[0]]].get("hst_time_mjd", 0.0))
+                if t_this - t_prev > gap_d:
+                    orbits.append(cur); cur = [m]
+                else:
+                    cur.append(m)
+            orbits.append(cur)
+            for mem in orbits:
+                n = len(mem)
+                if n < 2:
+                    continue
+                n_grp += 1
+                L = self._sibling_precision(self.images[self.image_names[mem[0][0]]], mem[0][1]) / n
+                for a in range(n):
+                    for b in range(a + 1, n):
+                        self._sib_couplings.append((mem[a][0], mem[b][0], L))
+        if self._sib_couplings:
+            print(f"  Sibling coupling prior (calibrated, hst_prior_model): {n_grp} visit/orbit group(s), {len(self._sib_couplings)} image pair(s)")
+
+    def _sib_add_H(self, H, nr, base=0):
+        for i, j, L in getattr(self, "_sib_couplings", ()):
+            a, b = base + i * nr, base + j * nr
+            H[a:a+nr, a:a+nr] += L; H[b:b+nr, b:b+nr] += L; H[a:a+nr, b:b+nr] -= L; H[b:b+nr, a:a+nr] -= L
+
+    def _sib_add_rhs(self, rhs, r_current, nr, base=0):
+        """rhs of the Newton step for the sibling prior: -grad of 0.5 (dev_i - dev_j)^T L (dev_i - dev_j), dev = r - r_prior."""
+        for i, j, L in getattr(self, "_sib_couplings", ()):
+            a, b = base + i * nr, base + j * nr
+            di = r_current[a:a+nr] - self._img_data[self.image_names[i]]["r_prior"]
+            dj = r_current[b:b+nr] - self._img_data[self.image_names[j]]["r_prior"]
+            g = L @ (di - dj); rhs[a:a+nr] -= g; rhs[b:b+nr] += g
 
     def _append_chip_cols(self, X_mat, chip_hi):
         """Append the two 8p chip-offset columns to an (n, 2, N_R-2) design block."""
@@ -1641,6 +1727,9 @@ class BP3MSolver:
         if n_gz:
             H_rr[np.ix_(gz_cols, gz_cols)] += self.gaia_WCW + np.eye(n_gz)
 
+        # ── 11-27 sibling coupling prior (same visit) ────────────────────────
+        self._sib_add_H(H_rr, nr)
+
         # ── Hi/lo chip coupling prior: off-diagonal blocks in H_rr ───────────
         for hi_idx, lo_idx in self._chip_pairs:
             C_cp = self._chip_pair_couplings[(hi_idx, lo_idx)]
@@ -1813,6 +1902,8 @@ class BP3MSolver:
             if B_til is not None:
                 Cr_inv -= (B_til.T @ B_til).toarray()
                 del B_til
+
+        self._sib_add_rhs(rhs, r_current, nr)    # 11-27 sibling coupling prior
 
         # ── Hi/lo chip coupling prior: rhs pull toward partner's current iterate ─
         for hi_idx, lo_idx in self._chip_pairs:

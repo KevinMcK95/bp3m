@@ -245,6 +245,9 @@ def main():
     from bp3m.hst_prior import set_model as _hp_set
     if _hp_set(_v1_cfg.get('hst_prior_model')):
         print(f"  hst_prior_model from v1: {_v1_cfg.get('hst_prior_model')}")
+    from bp3m.hst_prior import set_sibling as _hp_sib
+    if _hp_sib(bool(_v1_cfg.get('hst_sibling_prior', False))):
+        print("  hst_sibling_prior from v1: on")
     _prior_kw = {k_out: _hp[k_in] for k_in, k_out in (
         ('sigma_rot_deg', 'prior_sigma_rot_deg'), ('sigma_scale', 'prior_sigma_scale'),
         ('sigma_skew', 'prior_sigma_skew'), ('sigma_pointing_mas', 'prior_sigma_pointing'),

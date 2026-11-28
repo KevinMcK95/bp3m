@@ -28,6 +28,8 @@ Images whose filter the reference does not cover keep f unchanged.
 Spec syntax (everything that goes through make_pos_corr, incl. run_config.json, inherits it):
     DIR:TAG#gauge=affine6                       6p gauge (default per-image model)
     DIR:TAG#gauge=affine8                       8p gauge (with --fit_chip_offset)
+    DIR:TAG#gauge=affine8k                      8p projection, only the common linear part removed (11-27: the model's
+                                                calibrated chip step kept; BP3M's chip prior = calibrated deviation)
     DIR:TAG#gauge=affine6,gauge_ref=DIR2:TAG2   affine part taken from the reference model
     DIR:TAG#gauge=affine6,gauge_ref=prior:PATH  affine part from learned per-image prior centres (option C,
                                                 bp3m.pos_corr_prior; PATH = prior_model.json)
@@ -37,7 +39,7 @@ from __future__ import annotations
 import os
 import numpy as np
 
-GAUGE_MODES = ('affine6', 'affine8')
+GAUGE_MODES = ('affine6', 'affine8', 'affine8k')   # 11-27 affine8k: 8p projection, the model's chip step KEPT
 _NGRID_X, _NGRID_Y = 24, 12
 _MIN_ROWS_CHIP = 30
 
@@ -104,7 +106,7 @@ def _hi_of(y):
 def _design(xg, yg, hi, mode):
     u = (np.asarray(xg, float) - 2048.0) / 2048.0; v = (np.asarray(yg, float) - 2048.0) / 2048.0
     cols = [np.ones_like(u), u, v]
-    if mode == 'affine8':
+    if mode in ('affine8', 'affine8k'):
         cols.append(np.asarray(hi, float))
     return np.stack(cols, axis=-1)
 
@@ -217,8 +219,8 @@ class GaugeFixedPosCorr:
                             dx0=float(cx[0]), dy0=float(cy[0]),
                             scale=float(0.5 * (jxx + jyy)), rot_rad=float(0.5 * (jyx - jxy)),
                             on_skew=float(0.5 * (jxx - jyy)), off_skew=float(0.5 * (jxy + jyx)),
-                            chip_dx=float(cx[3]) if mode == 'affine8' else 0.0,
-                            chip_dy=float(cy[3]) if mode == 'affine8' else 0.0,
+                            chip_dx=float(cx[3]) if mode in ('affine8', 'affine8k') else 0.0,
+                            chip_dy=float(cy[3]) if mode in ('affine8', 'affine8k') else 0.0,
                             rms_removed=float(np.sqrt(np.mean((A @ cx) ** 2 + (A @ cy) ** 2))),
                             rms_before=float(np.sqrt(np.mean(bx[ok] ** 2 + by[ok] ** 2))),
                             rms_after=float(np.sqrt(np.mean((bx[ok] - A @ cx) ** 2 + (by[ok] - A @ cy) ** 2))))
@@ -236,8 +238,13 @@ class GaugeFixedPosCorr:
         if p is None:
             return b
         cx, cy = p['cx'], p['cy']
+        if p['mode'] == 'affine8k':
+            # 11-27 (calib_priors): the 8p projection separates the common linear part from the chip step, but only the common
+            # [1, u, v] part is removed / replaced; the model's chip step (pinned to the calibration) stays in f, so BP3M's
+            # per-image chip offset is the calibrated deviation (hst_prior chip block), not the whole step.
+            cx, cy = np.r_[cx[:3], 0.0], np.r_[cy[:3], 0.0]
         if self.ref is not None and getattr(self.ref, 'is_prior', False):
-            pc = self.ref.coef(hdr, self.base, mode=p['mode'])
+            pc = self.ref.coef(hdr, self.base, mode='affine8' if p['mode'] == 'affine8k' else p['mode'])
             if pc is None:                      # detector / time not covered by the prior model: model as trained
                 return b
             rx, ry = pc[0][:len(cx)], pc[1][:len(cy)]
@@ -250,6 +257,8 @@ class GaugeFixedPosCorr:
                 cx, cy, rx, ry = cx[:3], cy[:3], pr['cx'][:3], pr['cy'][:3]
             else:
                 rx, ry = pr['cx'], pr['cy']
+                if p['mode'] == 'affine8k' and len(rx) == 4:     # affine8k: only the common linear part is replaced
+                    rx, ry = np.r_[rx[:3], 0.0], np.r_[ry[:3], 0.0]
             cx, cy = cx - rx, cy - ry
         names = tbl.dtype.names or ()
         x = np.asarray(tbl['x'], float); y = np.asarray(tbl['y'], float)

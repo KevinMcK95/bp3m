@@ -190,6 +190,12 @@ class BP3MSolverSparse(BP3MSolver):
                 _coo_block(cs,  cs2, -block)
                 _coo_block(cs2, cs,  -block.T)
 
+        # 11-27 calib_priors: same-visit sibling coupling prior (dense blocks via COO; rhs as the dense solver)
+        for i_s, j_s, L_s in getattr(self, "_sib_couplings", ()):
+            a_s, b_s = i_s * nr, j_s * nr
+            _coo_block(a_s, a_s, L_s); _coo_block(b_s, b_s, L_s); _coo_block(a_s, b_s, -L_s); _coo_block(b_s, a_s, -L_s)
+        self._sib_add_rhs(rhs, r_current, nr)
+
         # Build sparse CSC matrix
         if coo_r:
             all_r = np.concatenate(coo_r)

@@ -756,6 +756,7 @@ def _joint_solve_pop(
                   - sigma_pm_inv_sq * np.einsum('nki,nk->i', _A_mem, _m_mem))
 
     if not fix_r:
+        solver._sib_add_H(H_rr_block, nr)        # 11-27 calib_priors: same-visit sibling coupling prior (none unless enabled)
         Lambda[idx_r,  idx_r]  = H_rr_block
         Lambda[idx_mu, idx_mu] = H_mu
         for j_idx, img in enumerate(image_names):
@@ -766,6 +767,7 @@ def _joint_solve_pop(
             rhs[cs:cs + nr] += d['C_r_prior_inv'] @ (d['r_prior'] - r_current[cs:cs + nr])
             if img in XCs_xresid:
                 rhs[cs:cs + nr] += XCs_xresid[img].sum(axis=0)
+        solver._sib_add_rhs(rhs, r_current, nr)   # 11-27 sibling coupling prior (rhs block of r is first in the shared vector)
     else:
         Lambda[idx_mu, idx_mu] = H_mu
 
@@ -2395,6 +2397,9 @@ def run_pop_fit(
     _hpm = _hp_set(v1_cfg.get('hst_prior_model'))
     if _hpm:
         _hp_check(pos_corr_model); print(f"  hst_prior_model (source run): {_hpm}")
+    from bp3m.hst_prior import set_sibling as _hp_sib
+    if _hp_sib(bool(v1_cfg.get('hst_sibling_prior', False))):
+        print("  hst_sibling_prior (source run): on")
     v1_prior_sigma_rot_deg       = _v1_hp.get('sigma_rot_deg',           None)
     v1_prior_sigma_scale         = _v1_hp.get('sigma_scale',              None)
     v1_prior_sigma_skew          = _v1_hp.get('sigma_skew',               None)

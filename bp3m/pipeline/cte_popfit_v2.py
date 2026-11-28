@@ -612,6 +612,8 @@ class _NewtonCTE:
             d = self.s._img_data[img]; uf = d['use_for_fit'] & p['shift']
             ufa = d['use_for_fit']
             X, W = d['X_mat'], p['W']
+            if getattr(self.s, '_sib_couplings', None):   # 11-27: sibling prior not implemented in this solve path (fail loudly)
+                raise NotImplementedError('the calibrated sibling prior (--hst_sibling_prior) is not implemented in this solve path')
             H = np.einsum('nia,nij,njb->ab', X[ufa], W[ufa], X[ufa]) + d['C_r_prior_inv']
             rows = np.flatnonzero(uf)
             if len(rows) == 0:

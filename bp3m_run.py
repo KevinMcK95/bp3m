@@ -359,6 +359,10 @@ def _parse_args():
                          'hst_dist_corr/ml/v13a/v13cA/priorC/bp3m_prior_widths_v13c_8p.json); valid only with the pos_corr_model + '
                          'gauge_ref it names (hard error otherwise). Default: config.toml hst_prior_model; "none" disables. '
                          'Explicit --prior_sigma_* still override. Recorded in run_config.json (v2 / pop fit inherit).')
+    bp.add_argument('--hst_sibling_prior', action='store_true',
+                    help='Same-visit, same-orbit SIBLING coupling prior with the calibrated widths of --hst_prior_model (its '
+                         '"sibling" block): each image\'s plate / pointing / chip terms about its orbit mean (bp3m/solver.py). '
+                         'Recorded in run_config.json (v2 / pop fit inherit). Off by default.')
     bp.add_argument('--bp3m_pos_err_floor', type=float, default=None,
                     help='Per-detection positional systematics floor in pixels, added '
                          'IN QUADRATURE to the HST uncertainties before BP3M '
@@ -898,6 +902,10 @@ def main():
     args.hst_prior_model = _hp_set(args.hst_prior_model)
     if args.hst_prior_model:
         _hp_check(args.pos_corr_model); print(f'  hst_prior_model: {args.hst_prior_model}')
+    from bp3m.hst_prior import set_sibling as _hp_sib
+    if args.hst_sibling_prior and not args.hst_prior_model:
+        raise SystemExit('--hst_sibling_prior needs --hst_prior_model (calibrated sibling widths)')
+    _hp_sib(args.hst_sibling_prior)
     if args.bp3m_pos_err_floor is None:
         args.bp3m_pos_err_floor = 0.0 if args.hst_noise_model else 0.05
     if args.hst_noise_model:
@@ -1838,6 +1846,7 @@ def main():
                 'pos_err_floor': args.bp3m_pos_err_floor,
                 'hst_noise_model': args.hst_noise_model,
                 'hst_prior_model': args.hst_prior_model,
+                'hst_sibling_prior': bool(args.hst_sibling_prior),
                 'pos_corr_model': (str(args.pos_corr_model) if args.pos_corr_model else None),
                 'indv_fit_version': INDV_FIT_VERSION,
             }

@@ -1161,6 +1161,8 @@ def _joint_solve_cte(
 
         XCsX = np.einsum('nki,nkl,nlj->ij',
                          X[use_fit], Cs_inv[use_fit], X[use_fit])
+        if getattr(solver, '_sib_couplings', None):   # 11-27: sibling prior not implemented in this solve path (fail loudly)
+            raise NotImplementedError('the calibrated sibling prior (--hst_sibling_prior) is not implemented in this solve path')
         H_rr[cs:cs+nr, cs:cs+nr] += XCsX + d["C_r_prior_inv"]
         XCs_xresid[img] = np.einsum('nki,nkl,nl->ni',
                                     X[use_fit], Cs_inv[use_fit], x_resid[use_fit])

@@ -323,6 +323,12 @@ def _read_image_meta(img_dir: Path, img_name: str,
         except Exception:
             pass  # catalog absent or malformed — fall back to shared pointing
 
+    # 11-27 (calib_priors): calibrated upper-chip offset prior (detector px; solver maps it to the pseudo-image frame)
+    from bp3m.hst_prior import chip_prior_det as _hp_chip
+    _cp = _hp_chip(instrument, detector, hst_time_mjd)
+    if _cp is not None:
+        meta["chip_prior_det"] = _cp
+
     return meta
 
 
