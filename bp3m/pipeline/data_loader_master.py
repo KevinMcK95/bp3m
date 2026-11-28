@@ -219,6 +219,7 @@ def _apply_overrides(base: str, fd: dict | None, jac) -> int:
         fd["x"][ci], fd["y"][ci] = xf, yf
         fd["x_gdc"][ci] += g[0]; fd["y_gdc"][ci] += g[1]
         fd["cov_xx"][ci], fd["cov_yy"][ci], fd["cov_xy"][ci] = C[0, 0], C[1, 1], C[0, 1]
+        fd.setdefault("_override_rows", set()).add(int(ci))
         n += 1
     return n
 
@@ -926,6 +927,17 @@ def load_master_v2(
         _meta_hn = images.get(sub_name)
         if _meta_hn is not None and _hn_covers(_meta_hn.get("instrument", ""), _meta_hn.get("detector", ""), _meta_hn.get("filter", "")):
             _ok = cidx >= 0
+            # 11-28 (audit H15): position-OVERRIDE rows (eGSF forward-model galaxy centres, --position_overrides) carry the
+            # override's own CALIBRATED covariance; the starH k^2(mag) scaling was fitted on pypass PSF-fit stellar
+            # covariances and does not describe a template fit, so it is NOT applied to them: they keep catalogue
+            # (override) covariance + pos_err_floor^2, exactly as before the noise model existed.
+            _ovr = fits_data.get("_override_rows") if fits_data is not None else None
+            if _ovr:
+                _is_ov = np.isin(cidx, np.fromiter(_ovr, dtype=int)) & _ok
+                if _is_ov.any():
+                    _ok = _ok & ~_is_ov
+                    print(f"    hst_noise: {sub_name}: {int(_is_ov.sum())} position-override row(s) keep their calibrated "
+                          f"covariance + floor (noise k^2 not applied to template-fit centres)")
             if _ok.any():
                 _ci = cidx[_ok]
                 _cxx, _cyy, _cxy = _hn_cov(_meta_hn, fits_data["mag"][_ci], fits_data["cov_xx"][_ci],

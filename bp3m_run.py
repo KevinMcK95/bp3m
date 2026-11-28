@@ -990,13 +990,22 @@ def main():
         args.hst_sibling_prior = _hp_sib_resolve(args.hst_sibling_prior)
     except ValueError as _e_sib:
         raise SystemExit(str(_e_sib))
+    _floor_explicit = args.bp3m_pos_err_floor is not None
     if args.bp3m_pos_err_floor is None:
         args.bp3m_pos_err_floor = 0.0 if args.hst_noise_model else 0.05
+    from bp3m.hst_noise import set_uncovered_floor as _hn_unc, check_consistent as _hn_check, LEGACY_FLOOR_PX as _hn_legacy
     if args.hst_noise_model:
         print(f'  hst_noise_model: {args.hst_noise_model} (extra scalar floor {args.bp3m_pos_err_floor} px)')
-    if args.pos_corr_model and getattr(args, 'pos_corr_gauge', None) not in (None, 'none') and '#gauge=' not in str(args.pos_corr_model):
-        args.pos_corr_model = f'{args.pos_corr_model}#gauge={args.pos_corr_gauge}'
-        print(f'  pos_corr_model with gauge fix: {args.pos_corr_model}')
+        # 11-28 (audit H8, user decision 4): keys the model does not cover keep the legacy floor (explicit floor, else 0.05 px)
+        _unc = _hn_unc(args.bp3m_pos_err_floor if _floor_explicit else _hn_legacy)
+        print(f'  hst_noise_model: keys it does not cover keep the scalar floor {_unc} px (legacy)')
+        # 11-28 (audit H7): the noise model's recorded GDC / gauge must be this run's (when the model records them)
+        try:
+            _hn_check(args.pos_corr_model)
+        except ValueError as _e_hn:
+            raise SystemExit(str(_e_hn))
+    else:
+        _hn_unc(None)
     if getattr(args, 'gaia_uwu_mag', False):
         from bp3m.astro_utils import set_gaia_uwu_mag
         set_gaia_uwu_mag(True)

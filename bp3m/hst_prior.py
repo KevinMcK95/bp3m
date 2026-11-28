@@ -243,6 +243,17 @@ def inherit_settings(cfg, stage, upstream, cli=None, legacy=_KEEP):
             missing.append(k)
             if legacy != _KEEP and k in legacy:
                 setters[k](legacy[k])
+    # 11-28 (H8): the floor of the keys the noise model does not cover (recorded value inherited; an environment value that
+    # differs is a hard error; not recorded -> the pre-11-28 behaviour: the stage's own pos_err_floor)
+    if UNC_KEY in cfg:
+        rec = cfg[UNC_KEY]
+        envv = os.environ.get(hst_noise.UNC_ENV)
+        if envv not in (None, '') and (rec is None or abs(float(envv) - float(rec)) > 1e-12):
+            raise SystemExit(f'{stage}: {hst_noise.UNC_ENV}={envv} (environment) differs from the {upstream} alignment\'s '
+                             f'recorded {UNC_KEY} {rec!r}')
+        hst_noise.set_uncovered_floor(rec)
+    elif legacy != _KEEP:
+        hst_noise.set_uncovered_floor(None)
     if missing:
         how = 'process state left as is' if legacy == _KEEP else 'pre-11-28 behaviour of this stage'
         print(f'  WARNING: {stage}: the {upstream} run_config.json records no {", ".join(missing)} (run before 11-28): '
@@ -267,4 +278,10 @@ def check_recorded(cfg, stage, upstream):
         if rec != cur[k]:
             raise SystemExit(f'{stage}: {upstream} was fitted with {k}={rec!r} but this run uses {cur[k]!r}; refit it '
                              f'(--force_indv_refit) or run with its settings')
+    from bp3m import hst_noise
+    if UNC_KEY in (cfg or {}) and cur['hst_noise_model'] is not None:     # 11-28 (H8): recorded since this fix
+        envv = os.environ.get(hst_noise.UNC_ENV)
+        a = None if cfg[UNC_KEY] is None else float(cfg[UNC_KEY]); b = None if envv in (None, '') else float(envv)
+        if b is not None and a != b:              # unset here = the run's pos_err_floor (compared by the caller)
+            raise SystemExit(f'{stage}: {upstream} was fitted with {UNC_KEY}={a!r} but this run uses {b!r}; refit it')
     return missing
