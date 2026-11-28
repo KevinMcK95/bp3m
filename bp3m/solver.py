@@ -1253,37 +1253,15 @@ class BP3MSolver:
             excl_str = f"  ← {n_excl} lost to ruwe/q_hst/resid filter" if n_excl > 0 else ""
             print(f"  {label:>3}  {n_cat:>7}  {n_img:>9}  {n_admit:>8}  {n_excl:>8}{excl_str}")
 
-        # ── Build _hi/_lo chip pair index and precomputed coupling matrices ──────
-        self._chip_pairs = []
-        self._chip_pair_couplings = {}
-        if self._use_pair_prior:
-            hi_map, lo_map = {}, {}
-            for j_idx, name in enumerate(self.image_names):
-                if name.endswith('_hi'):
-                    hi_map[name[:-3]] = j_idx
-                elif name.endswith('_lo'):
-                    lo_map[name[:-3]] = j_idx
-            for root, hi_idx in hi_map.items():
-                if root not in lo_map:
-                    continue
-                lo_idx = lo_map[root]
-                meta_hi = self.images[self.image_names[hi_idx]]
-                C_cp = _make_pair_coupling_inv(
-                    meta_hi, self.poly_order,
-                    sigma_pair_rot_deg  = self._sigma_pair_rot_deg_cli,
-                    sigma_pair_scale    = self._sigma_pair_scale_cli,
-                    sigma_pair_skew     = self._sigma_pair_skew_cli,
-                    sigma_pair_pointing = self._sigma_pair_pointing_cli,
-                    n_chip              = self.N_CHIP,
-                )
-                self._chip_pairs.append((hi_idx, lo_idx))
-                self._chip_pair_couplings[(hi_idx, lo_idx)] = C_cp
-            if self._chip_pairs:
-                print(f"  Chip-pair coupling prior: {len(self._chip_pairs)} hi/lo pair(s)  "
-                      f"σ_pair=(rot={self._prior_sigma_pair_rot_deg}°, "
-                      f"scale={self._prior_sigma_pair_scale}, "
-                      f"skew={self._prior_sigma_pair_skew}, "
-                      f"point={self._prior_sigma_pair_pointing}mas)")
+        # ── Build _hi/_lo chip pair index (11-28, audit decision 6 / H11: HIERARCHICAL coupling, n = 2) ──────
+        # The old pairwise coupling added (theta_hi - theta_lo) ~ N(0, Sigma_pair) ON TOP of each chip's full prior N(c, tau^2),
+        # counting the prior twice for the exposure mean (the sibling-prior flaw, n = 2).  Now each pair is a group of the
+        # shared hierarchical builder (_sibling_group_precision): theta_chip = m + e_chip, e ~ N(0, Sigma_pair / 2), so every
+        # chip keeps exactly N(c, tau^2) and theta_hi - theta_lo ~ N(0, Sigma_pair).  The groups join self._sib_groups, so
+        # every solve path that applies the sibling prior (dense, sparse, pop fit, rotation, CTE, CTE v2) applies the pair
+        # coupling identically.  Sigma_pair / 2 must lie below tau^2 per parameter (hard error otherwise: the coupling would
+        # need a negative correlation, which the hierarchical form cannot express).
+        self._build_pair_groups()
         self._build_sibling_couplings()          # 11-27 calib_priors (off unless BP3M_HST_SIBLING_PRIOR=1; hierarchical 11-28)
 
     # ── same-visit SIBLING prior (11-27; HIERARCHICAL form 11-28, audit finding H11) ───────────────────────────────────
@@ -1296,35 +1274,37 @@ class BP3MSolver:
     # keep adding C_r_prior_inv per image and add D = Q_group - blockdiag(C_r_prior_inv[K, K]) through _sib_add_H /
     # _sib_add_rhs (one builder for every path: dense, sparse, pop fit, rotation, CTE joint, CTE v2).  Polynomial terms
     # are not coupled (their per-image prior is untouched).
-    def _sib_coupled_idx(self):
+    def _sib_coupled_idx(self, chip=True):
         nr = self.N_R; n_poly = nr - self.N_CHIP
+        if not chip:                                  # 11-28: Euclid exposure groups couple the linear + pointing terms only
+            return np.arange(6)
         return np.r_[np.arange(6), np.arange(n_poly, nr)].astype(int)
 
-    def _sibling_param_map(self, meta):
+    def _sibling_param_map(self, meta, chip=True):
         """G (K x K): coupled-parameter deviations (rot rad, scale, on-skew, off-skew, pointing x, y [mas][, chip x, y in
         DETECTOR px]) -> r deviations, with the same header Jacobians as _make_image_prior."""
         rot_rad = meta["orig_rot_deg"] * DEG2RAD; s = meta.get("initial_scale_ratio", 1.0); cr, sr = np.cos(rot_rad), np.sin(rot_rad)
-        k = 6 + self.N_CHIP; G = np.zeros((k, k))
+        k = 6 + (self.N_CHIP if chip else 0); G = np.zeros((k, k))
         G[:4, :4] = [[-s*sr, cr, 1, 0], [s*cr, sr, 0, 1], [-s*cr, -sr, 0, 1], [-s*sr, cr, -1, 0]]
         G[4, 4] = G[5, 5] = 1.0
-        if self.N_CHIP:
+        if self.N_CHIP and chip:
             G[6:8, 6:8] = [[s*cr, s*sr], [-s*sr, s*cr]]          # detector px -> pseudo px (header linear part)
         return G
 
-    def _sibling_param_var(self, w):
+    def _sibling_param_var(self, w, chip=True):
         """Sibling variances sigma_sib^2 of the coupled parameters (same order as _sibling_param_map)."""
         v = [float(w["sigma_rot_deg"]) * DEG2RAD, float(w["sigma_scale"]), float(w["sigma_skew"]), float(w["sigma_skew"]),
              float(w["sigma_pointing_mas"]), float(w["sigma_pointing_mas"])]
-        if self.N_CHIP:
+        if self.N_CHIP and chip:
             v += [float(x) for x in w["sigma_chip_px"]]
         return np.asarray(v) ** 2
 
     _SIB_PARAM_NAMES = ('rot', 'scale', 'skew_on', 'skew_off', 'pointing_x', 'pointing_y', 'chip_x', 'chip_y')
 
-    def _sibling_group_precision(self, members, w):
+    def _sibling_group_precision(self, members, w, chip=True):
         """D (n*N_R x n*N_R) for one group (solver image indices `members`): exact precision of the hierarchical prior on
         the coupled parameters minus the members' own per-image prior blocks there (which the solve paths add anyway)."""
-        nr = self.N_R; K = self._sib_coupled_idx(); k = len(K); n = len(members)
+        nr = self.N_R; K = self._sib_coupled_idx(chip); k = len(K); n = len(members)
         names = [self.image_names[j] for j in members]
         P = [np.asarray(self._img_data[nm]["C_r_prior_inv"], float) for nm in names]
         notK = np.setdiff1d(np.arange(nr), K)
@@ -1332,9 +1312,9 @@ class BP3MSolver:
             if len(notK) and np.any(Pi[np.ix_(K, notK)] != 0):
                 raise ValueError(f"sibling prior: {nm}: the per-image prior couples the linear / pointing / chip terms to the "
                                  f"polynomial terms; the hierarchical sibling form needs them separate")
-        G = [self._sibling_param_map(self.images[nm]) for nm in names]
+        G = [self._sibling_param_map(self.images[nm], chip) for nm in names]
         Gi = [np.linalg.inv(g) for g in G]
-        s2 = self._sibling_param_var(w)
+        s2 = self._sibling_param_var(w, chip)
         pnames = self._SIB_PARAM_NAMES[:k]
         flat = [not np.any(Pi[np.ix_(K, K)]) for Pi in P]
         Q = np.zeros((n * k, n * k))
@@ -1371,6 +1351,83 @@ class BP3MSolver:
                 D[np.ix_(ra, b * nr + K)] += Q[a*k:(a+1)*k, b*k:(b+1)*k]
             D[np.ix_(ra, ra)] -= P[a][np.ix_(K, K)]
         return D
+
+    def _build_pair_groups(self):
+        """hi/lo chip pairs (11-28 hierarchical coupling, see the comment at the call site); fills self._pair_groups."""
+        self._chip_pairs = []                 # kept for API compatibility: the old pairwise terms are no longer added
+        self._chip_pair_couplings = {}
+        self._pair_groups = []
+        if self._use_pair_prior:
+            if self.N_CHIP:
+                raise ValueError("use_pair_prior with the 8p chip-offset columns (fit_chip_offset): the hi/lo pair prior is "
+                                 "defined for split-chip images (no chip columns); not supported")
+            hi_map, lo_map = {}, {}
+            for j_idx, name in enumerate(self.image_names):
+                if name.endswith('_hi'):
+                    hi_map[name[:-3]] = j_idx
+                elif name.endswith('_lo'):
+                    lo_map[name[:-3]] = j_idx
+            for root, hi_idx in sorted(hi_map.items()):
+                if root not in lo_map:
+                    continue
+                lo_idx = lo_map[root]
+                if self._img_data.get(self.image_names[hi_idx]) is None or self._img_data.get(self.image_names[lo_idx]) is None:
+                    continue
+                meta_hi = self.images[self.image_names[hi_idx]]
+                w = self._pair_sibling_widths(meta_hi)
+                self._pair_groups.append((np.array([hi_idx, lo_idx], int), w))
+            if self._pair_groups:
+                print(f"  Chip-pair coupling prior (hierarchical, n = 2): {len(self._pair_groups)} hi/lo pair(s)  "
+                      f"σ_pair=(rot={self._prior_sigma_pair_rot_deg}°, "
+                      f"scale={self._prior_sigma_pair_scale}, "
+                      f"skew={self._prior_sigma_pair_skew}, "
+                      f"point={self._prior_sigma_pair_pointing}mas)")
+
+    def _euclid_group_members(self):
+        """Euclid exposure groups (BP3M_EUCLID_GROUP_SIGMA="rot_deg,scale,skew,pointing_mas"): all quadrant images of one
+        Euclid exposure (meta ground_survey euclid*, same expnum; pseudo-pixels in the exposure frame with BP3M_EUCLID_EXPFRAME=1).
+
+        11-28 (user decision 7, audit H11 n-counting): HIERARCHICAL, as the sibling prior: theta_q = m_E + delta_q,
+        delta_q ~ N(0, Sigma), m_E ~ N(c, tau^2 - Sigma), so each quadrant keeps exactly its own prior N(c, tau^2) and the
+        exposure mean has variance tau^2 - Sigma + Sigma / N (hard error if Sigma >= tau^2 for a coupled parameter).  Before:
+        the flat-mean precision kron(I_N - 11^T/N, Sigma^-1) ON TOP of each quadrant's own prior (the exposure mean got the own
+        prior N times; ~12x too tight at N = 144 without EXPFRAME).  With near-flat own priors (EXPFRAME) the two agree.
+        [(solver image indices, sibling-style widths)], groups of >= 2 quadrants."""
+        _egs = os.environ.get('BP3M_EUCLID_GROUP_SIGMA')
+        if not _egs:
+            return []
+        _r, _sc, _sk, _pt = [float(v) for v in _egs.split(',')]
+        w = {'sigma_rot_deg': _r, 'sigma_scale': _sc, 'sigma_skew': _sk, 'sigma_pointing_mas': _pt}
+        _grp = {}
+        for j_idx, name in enumerate(self.image_names):
+            m_ = self.images[name]
+            if self._img_data.get(name) is None:
+                continue
+            if str(m_.get('ground_survey', '')).startswith('euclid'):   # incl. tagged euclid_<tag> (11-15)
+                _grp.setdefault(int(m_['expnum']), []).append(j_idx)
+        out = [(np.array(_idx, int), w) for _u, _idx in sorted(_grp.items()) if len(_idx) >= 2]
+        if out:
+            print(f"  Euclid exposure groups (hierarchical): {len(out)} exposures, {sum(len(g[0]) for g in out)} quadrant images "
+                  f"coupled; Sigma = (rot {_r:g} deg, scale {_sc:g}, skew {_sk:g}, pointing {_pt:g} mas)")
+        return out
+
+    def _check_no_align_prior_couplings(self):
+        """11-28 (audit fix 8): no_align_prior with a coupling prior on is a hard error (the couplings are alignment priors)."""
+        _on = [n for n, v in (('same-visit sibling / chip-pair prior', getattr(self, "_sib_groups", None)),
+                              ('Euclid exposure-group coupling', getattr(self, "_euclid_groups", None))) if v]
+        if _on:
+            raise ValueError(f"no_align_prior with {' and '.join(_on)} on: the coupling priors are alignment priors too; "
+                             f"turn them off (--no_hst_sibling_prior / no use_pair_prior / unset BP3M_EUCLID_GROUP_SIGMA)")
+
+    def _pair_sibling_widths(self, meta_hi):
+        """Sibling widths of a hi/lo pair: sigma_sib = sigma_pair / sqrt(2) (difference of two members = sigma_pair)."""
+        rot = self._sigma_pair_rot_deg_cli if self._sigma_pair_rot_deg_cli is not None else meta_hi.get("sigma_pair_rot_deg", _SIGMA_PAIR_ROT_DEG)
+        sc = self._sigma_pair_scale_cli if self._sigma_pair_scale_cli is not None else meta_hi.get("sigma_pair_scale", _SIGMA_PAIR_SCALE)
+        sk = self._sigma_pair_skew_cli if self._sigma_pair_skew_cli is not None else meta_hi.get("sigma_pair_skew", _SIGMA_PAIR_SKEW)
+        pt = self._sigma_pair_pointing_cli if self._sigma_pair_pointing_cli is not None else meta_hi.get("sigma_pair_pointing", _SIGMA_PAIR_POINTING)
+        r2 = np.sqrt(2.0)
+        return {'sigma_rot_deg': float(rot) / r2, 'sigma_scale': float(sc) / r2, 'sigma_skew': float(sk) / r2,
+                'sigma_pointing_mas': float(pt) / r2, 'sigma_chip_px': [0.0, 0.0]}
 
     def _build_sibling_couplings(self):
         """Visit/orbit groups: images of one visit (rootname[:6]), same instrument / detector / filter / chip-split suffix,
@@ -1414,6 +1471,35 @@ class BP3MSolver:
         if self._sib_groups:
             print(f"  Sibling prior (calibrated, hst_prior_model; hierarchical): {len(self._sib_groups)} visit/orbit group(s), "
                   f"{sum(len(g[0]) for g in self._sib_groups)} images ({n_pair} pairs)")
+        # 11-28 (decision 6): the hi/lo chip-pair coupling, same builder (n = 2).  A chip in both a sibling group and a pair
+        # would need a three-level hierarchy (visit -> exposure -> chip): not supported, hard error.
+        pairs = getattr(self, '_pair_groups', None) or []
+        if pairs:
+            in_sib = {int(j) for g in self._sib_groups for j in g[0]}
+            both = [self.image_names[int(j)] for idx, _w in pairs for j in idx if int(j) in in_sib]
+            if both:
+                raise ValueError(f"use_pair_prior together with the same-visit sibling prior on the same images "
+                                 f"({both[:3]} ...): not supported (it needs a visit -> exposure -> chip hierarchy)")
+            for idx, w in pairs:
+                try:
+                    self._sib_groups.append((idx, self._sibling_group_precision(idx, w)))
+                except ValueError as e:
+                    raise ValueError(f"chip-pair prior: {e} (sigma_pair / sqrt(2) must be below the per-image prior width; "
+                                     f"lower --prior_sigma_pair_* or drop use_pair_prior)") from None
+        # 11-28 (user decision 7): the Euclid exposure-group coupling, same builder (linear + pointing terms; poly / chip
+        # columns uncoupled as before)
+        self._euclid_groups = self._euclid_group_members()
+        if self._euclid_groups:
+            used = {int(j) for g in self._sib_groups for j in g[0]}
+            both = [self.image_names[int(j)] for idx, _w in self._euclid_groups for j in idx if int(j) in used]
+            if both:
+                raise ValueError(f"Euclid exposure groups overlap another coupling group ({both[:3]} ...): not supported")
+            for idx, w in self._euclid_groups:
+                try:
+                    self._sib_groups.append((idx, self._sibling_group_precision(idx, w, chip=False)))
+                except ValueError as e:
+                    raise ValueError(f"Euclid exposure-group coupling (BP3M_EUCLID_GROUP_SIGMA): {e} (Sigma must lie below "
+                                     f"each quadrant's own prior width; hierarchical form, user decision 7)") from None
 
     def _sib_check_order(self, image_names):
         """11-28: the groups index self.image_names; a solve path that stacks r over its own image list (CTE, rotation,
@@ -1439,31 +1525,6 @@ class BP3MSolver:
             dev = np.concatenate([r_current[base + j * nr:base + (j + 1) * nr] - self._img_data[self.image_names[j]]["r_prior"]
                                   for j in idx])
             rhs[pos] -= D @ dev
-
-        # 11-13 TEST (src_1113_expgrp): Euclid exposure groups.  BP3M_EUCLID_GROUP_SIGMA="rot_deg,scale,skew,pointing_mas" couples
-        # all quadrant images of one Euclid exposure (meta ground_survey == 'euclid', same expnum; pseudo-pixels in the EXPOSURE frame,
-        # BP3M_EUCLID_EXPFRAME=1) as r_q = r_E + delta_q, delta_q ~ N(0, Sigma), r_E with a flat prior.  Marginalising r_E exactly gives
-        # the precision kron(I_N - 11^T / N, Sigma^-1) on the stacked r_q (= every pair coupled with Sigma^-1 / N).  Poly / chip
-        # columns are not coupled (_make_pair_coupling_inv).  Sigma from the NEP joint calibration (quadrant offsets 0.2-0.6 mas).
-        self._euclid_groups = []
-        _egs = os.environ.get('BP3M_EUCLID_GROUP_SIGMA')
-        if _egs:
-            _r, _sc, _sk, _pt = [float(v) for v in _egs.split(',')]
-            _grp = {}
-            for j_idx, name in enumerate(self.image_names):
-                m_ = self.images[name]
-                if str(m_.get('ground_survey', '')).startswith('euclid'):   # incl. tagged euclid_<tag> (11-15)
-                    _grp.setdefault(int(m_['expnum']), []).append(j_idx)
-            for _u, _idx in sorted(_grp.items()):
-                if len(_idx) < 2:
-                    continue
-                C_g = _make_pair_coupling_inv(self.images[self.image_names[_idx[0]]], self.poly_order, sigma_pair_rot_deg=_r,
-                                              sigma_pair_scale=_sc, sigma_pair_skew=_sk, sigma_pair_pointing=_pt, n_chip=self.N_CHIP)
-                cols = np.concatenate([np.arange(k * self.N_R, (k + 1) * self.N_R) for k in _idx])
-                self._euclid_groups.append((cols, len(_idx), C_g))
-            print(f"  Euclid exposure groups: {len(self._euclid_groups)} exposures, {sum(g[1] for g in self._euclid_groups)} quadrant images coupled; "
-                  f"Sigma = (rot {_r:g} deg, scale {_sc:g}, skew {_sk:g}, pointing {_pt:g} mas)")
-
 
     def _append_chip_cols(self, X_mat, chip_hi):
         """Append the two 8p chip-offset columns to an (n, 2, N_R-2) design block."""
@@ -1949,9 +2010,7 @@ class BP3MSolver:
 
         # ── 11-27 sibling coupling prior (same visit) ────────────────────────
         self._sib_add_H(H_rr, nr)
-        # ── Euclid exposure groups (src_1113_expgrp): centring coupling ──────
-        for _cols, _N, _C in getattr(self, '_euclid_groups', []):
-            H_rr[np.ix_(_cols, _cols)] += np.kron(np.eye(_N) - 1.0 / _N, _C)
+        # (Euclid exposure groups: hierarchical, inside the _sib_groups terms above since 11-28)
 
         # ── Hi/lo chip coupling prior: off-diagonal blocks in H_rr ───────────
         for hi_idx, lo_idx in self._chip_pairs:
@@ -2131,10 +2190,6 @@ class BP3MSolver:
                 del B_til
 
         self._sib_add_rhs(rhs, r_current, nr)    # 11-27 sibling coupling prior
-        # ── Euclid exposure groups (src_1113_expgrp): rhs pull toward the group mean ─
-        for _cols, _N, _C in getattr(self, '_euclid_groups', []):
-            _rg = r_current[_cols].reshape(_N, -1)
-            rhs[_cols] -= ((_rg - _rg.mean(0)) @ _C.T).ravel()
 
         # ── Hi/lo chip coupling prior: rhs pull toward partner's current iterate ─
         for hi_idx, lo_idx in self._chip_pairs:
@@ -2590,12 +2645,13 @@ class BP3MSolver:
 
         # ── Disable alignment prior if requested ─────────────────────────────
         if no_align_prior:
+            # 11-28 (audit fix 8): "no alignment prior" with a coupling prior left on was inconsistent (the couplings stayed
+            # active, and the run_config claimed both).  Hard error: turn the coupling off explicitly.
+            self._check_no_align_prior_couplings()
             n_r = self.N_R
             for img in self.image_names:
                 self._img_data[img]["C_r_prior_inv"] = np.zeros((n_r, n_r))
             print(" no_align_prior=True: alignment priors zeroed out")
-            if getattr(self, "_sib_groups", None):
-                self._build_sibling_couplings()   # 11-28: the groups' D replaces the (now zero) per-image priors -> rebuild
 
         # ── Phase 0.5: star-only cleaning at FROZEN r ─────────────────────────
         # With r held at its initialization (indv warm start / transformation

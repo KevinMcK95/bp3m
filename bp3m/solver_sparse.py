@@ -254,6 +254,8 @@ class BP3MSolverSparse(BP3MSolver):
             dense solver callback.  Extra keyword arguments from BP3MSolver.fit()
             are accepted but ignored (``**_ignored``).
         """
+        if _ignored.get('no_align_prior'):           # 11-28 (fix 8): was silently ignored here
+            raise NotImplementedError('no_align_prior is not implemented in the sparse solver; drop --sparse')
         r_hat = np.concatenate([self._img_data[img]["r_init"]
                                  for img in self.image_names])
         self._update_R(r_hat)

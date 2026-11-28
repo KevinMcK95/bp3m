@@ -870,18 +870,8 @@ def _joint_solve_pop(
                 rhs[cs:cs + nr] += XCs_xresid[img].sum(axis=0)
         if _sib_on:
             solver._sib_add_rhs(rhs, r_current, nr)   # 11-27 sibling coupling prior (rhs block of r is first in the shared vector)
-        # 11-24 src_1124_ev19: the Euclid exposure-group coupling (BP3M_EUCLID_GROUP_SIGMA, built by BP3MSolver into solver._euclid_groups)
-        # enters the joint (r, mu) solve exactly as in BP3MSolver._solve_one_pass: Hessian kron(I_N - 11^T/N, Sigma^-1) on the stacked
-        # quadrant r of each exposure + the rhs pull toward the exposure mean.  Up to ev18 the pop fit omitted it: quadrants with few or no
-        # Gaia stars were (nearly) free -> C_r ~170x the alignment's (1e8 prior-only entries), per-star marginal PM errors up to 1e3 mas/yr.
-        # The image order is the solver's (BP3MSolver(..., image_names, ...)), so the group column indices apply to idx_r = [0, n_r).
-        _egrp = getattr(solver, '_euclid_groups', [])
-        if _egrp and list(solver.image_names) != list(image_names):
-            raise SystemExit('Euclid exposure groups: the pop-fit image order differs from the solver\'s -- group columns would not map')
-        for _cols, _N, _C in _egrp:
-            Lambda[np.ix_(_cols, _cols)] += np.kron(np.eye(_N) - 1.0 / _N, _C)
-            _rg = r_current[_cols].reshape(_N, -1)
-            rhs[_cols] -= ((_rg - _rg.mean(0)) @ _C.T).ravel()
+        # 11-28 (user decision 7): the Euclid exposure-group coupling is one of the hierarchical groups in solver._sib_groups
+        # (applied above through _sib_add_H / _sib_add_rhs exactly as in the dense solver); the flat-mean terms are gone.
     else:
         Lambda[idx_mu, idx_mu] = H_mu
 
