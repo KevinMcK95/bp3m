@@ -48,6 +48,23 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+# 11-19 ev11 (memprof_1119, opt-in, default OFF = byte-identical to ev10):
+#   BP3M_MEMOPT=1       no held previous-phase / previous-iteration C_shared during a solve, diagonal (un)scaling of Lambda in place,
+#                       K_all / CvT_K of the final posterior step built in star chunks (BP3M_KALL_CHUNK_GB, default 2) -- bit-identical
+#   BP3M_MEMOPT_CHOL=1  the shared-system inverse by in-place Cholesky (bp3m.solver._chol_inv_inplace) instead of np.linalg.inv;
+#                       changes results at the 1e-15 relative level; not positive definite -> that solve is recomputed with the LU path
+_MEMOPT = os.environ.get('BP3M_MEMOPT') == '1'
+_MEMOPT_CHOL = os.environ.get('BP3M_MEMOPT_CHOL') == '1'
+_CHOL_OFF_ONCE = [False]
+# 11-19 ev12 (opt-in, default OFF = byte-identical to ev11): BP3M_MEMOPT_LU=1 -> the shared-system inverse through numpy's own LAPACK dgesv
+# in place (bp3m.solver._inv_inplace_nplapack; byte-identical to np.linalg.inv); BP3M_MEMOPT_CHOL=final -> Cholesky only in the final
+# posterior pass (_CHOL_FINAL_PASS set around that one call)
+_MEMOPT_LU = os.environ.get('BP3M_MEMOPT_LU') == '1'
+_MEMOPT_CHOL_FINAL = os.environ.get('BP3M_MEMOPT_CHOL') == 'final'
+_CHOL_FINAL_PASS = [False]
+_LU_OFF_ONCE = [False]
+_RELEASED = object()      # ev11 MEMOPT: stands for a released C_shared_joint where only 'is None' is asked afterwards
+
 
 # ── Rigid-body perspective field for the member PM prior (--perspective, user 2026-11-04) ─────────────────────────
 # None = the legacy constant member mean (every code path below is then unchanged).  Set by run_pop_fit for one run:
@@ -59,6 +76,8 @@ _MPRIOR: "dict | None" = None   # 2026-11-07 (user): per-star prior membership p
                                  # P(dwarf | position, CMD, flags) BEFORE kinematics: no Gaia astrometry in it, so no double counting);
                                  # set once per run by --member_prior_csv; the selector fills 'p_post' (posterior P(member | PM)).
 _K_PM = 4.740470463533348          # km/s per (mas/yr × kpc)
+_RCUT: "dict | None" = None     # src_1116_rcut: {'ok': (n_stars,) bool r_ell <= max, ...} (BP3M_MEMBER_MAX_RELL_RH); None = no radius trim
+_GONLY: "np.ndarray | None" = None   # src_1116_gonly: (n_stars,) bool, Gaia-only stars (no detection) -> eligible members (BP3M_GAIA_ONLY_STARS)
 
 
 def _sky_frame(ra, dec):
@@ -187,6 +206,10 @@ def _estimate_mu_pop_v1(
 
 # ── Member selection from posterior stellar astrometry ────────────────────────
 
+_NOFB = os.environ.get('BP3M_POPFIT_NO_MEMBER_FALLBACK') == '1'   # src_1124_ev18: no all-stars membership fallback (see _select_members_from_a)
+_CONDPLX: "dict | None" = None  # BP3M_MEMBER_COND_PLX=1 -> membership test on PMs CONDITIONED on plx = plx_pop_eff (11-13 condmem, ported 11-16)
+
+
 def _select_members_from_a(
     a_arr: np.ndarray,
     mu_pop: np.ndarray,
@@ -214,7 +237,11 @@ def _select_members_from_a(
     Only stars with ≥1 HST detection are eligible.
     """
     eidx = np.where(n_hst >= 1)[0]
-    if len(eidx) < min_members:
+    if _GONLY is not None:              # src_1116_gonly: Gaia-only stars (no detection, full Gaia prior) are eligible like every star
+        eidx = np.where((n_hst >= 1) | _GONLY)[0]
+    if _RCUT is not None:               # src_1116_rcut: bulk-PM member trim r_ell <= BP3M_MEMBER_MAX_RELL_RH (same rule for every star)
+        eidx = eidx[_RCUT['ok'][eidx]]
+    if len(eidx) < min_members and not _NOFB:
         return eidx
 
     # Exclude stars with degenerate posteriors (C_vT=0, a_arr=0) — these are
@@ -223,13 +250,25 @@ def _select_members_from_a(
     # if mu_pop is near zero in the solver's internal frame.
     _has_valid_posterior = (C_vT[eidx, 2, 2] > 0) | (C_vT[eidx, 3, 3] > 0)
     eidx = eidx[_has_valid_posterior]
-    if len(eidx) < min_members:
+    if len(eidx) < min_members and not _NOFB:
         return eidx
+    if _NOFB and len(eidx) == 0:
+        raise SystemExit('BP3M_POPFIT_NO_MEMBER_FALLBACK: no eligible star for membership')
 
     pmra  = a_arr[eidx, 2]
     pmdec = a_arr[eidx, 3]
 
-    C_pm_sub = C_vT[eidx, 2:4, 2:4].copy()                             # (n, 2, 2)
+    C_pm_raw = C_vT[eidx, 2:4, 2:4].copy()
+    if _CONDPLX is not None:
+        # 11-13 (src_1113_condmem; ported 11-16 into src_1116_condmem): evaluate the member hypothesis with the parallax at the population
+        # value -- PM | plx = plx_pop_eff (Gaussian conditioning of the free posterior; + the population parallax spread sigma_plx_tot
+        # through the PM-plx covariance).  HST+Euclid-only stars in single-epoch HST footprints were rejected by the marginal sigma cut.
+        cxx = C_vT[eidx, 4, 4]; cpx = C_vT[eidx, 2:4, 4]; okc = np.isfinite(cxx) & (cxx > 0)
+        g = np.where(okc[:, None], cpx / np.where(okc, cxx, 1.0)[:, None], 0.0)
+        dplx = np.where(okc, _CONDPLX['plx'] - a_arr[eidx, 4], 0.0)
+        pmra = pmra + g[:, 0] * dplx; pmdec = pmdec + g[:, 1] * dplx
+        C_pm_raw = C_pm_raw - np.einsum('ni,nj->nij', g, cpx) * okc[:, None, None] + np.einsum('ni,nj->nij', g, g) * _CONDPLX['sig'] ** 2
+    C_pm_sub = C_pm_raw.copy()                                         # (n, 2, 2)
     C_pm_sub[:, 0, 0] += sigma_pm ** 2
     C_pm_sub[:, 1, 1] += sigma_pm ** 2
     if _PERSP is None:
@@ -241,7 +280,7 @@ def _select_members_from_a(
     # Require PM to be meaningfully constrained; stars where C_free_pm is dominated
     # by the diffuse prior trivially pass chi2 and provide no membership evidence.
     sig_free = np.sqrt(np.maximum(
-        (C_vT[eidx, 2, 2] + C_vT[eidx, 3, 3]) / 2, 0))
+        (C_pm_raw[:, 0, 0] + C_pm_raw[:, 1, 1]) / 2, 0))                  # conditioned when _CONDPLX is set
     well_constrained = sig_free < max_sigma_free_pm
 
     keep = np.isfinite(chi2) & (chi2 < sigma_clip ** 2) & well_constrained
@@ -277,7 +316,15 @@ def _select_members_from_a(
         _MPRIOR['bg'] = dict(mean=[float(v) for v in _bm], sigma=[float(v) for v in _bs], n=int(_nb.sum()))
         _MPRIOR['n_decided'] = int((~miss).sum()); _MPRIOR['n_kept_prior'] = int((keep_p & ~miss).sum())
     if keep.sum() < min_members:
-        keep = np.isfinite(chi2) & well_constrained
+        if _NOFB:
+            # 11-24 (src_1124_ev18, opt-in BP3M_POPFIT_NO_MEMBER_FALLBACK=1): NO fallback -- the members are the stars that pass (a UFD can
+            # have < min_members); zero passing members is a hard error.  Off (default): every well-constrained star (the legacy rule, which
+            # on Hor II admitted all 99 candidates within 4 r_h, mostly ~700 pc disk stars, and drove the parallax offset to +1.4 mas).
+            print(f'    membership: {int(keep.sum())} stars pass (< min_members {min_members}); kept as they are (no fallback)')
+            if keep.sum() == 0:
+                raise SystemExit('BP3M_POPFIT_NO_MEMBER_FALLBACK: no star passes the membership test')
+        else:
+            keep = np.isfinite(chi2) & well_constrained
 
     return eidx[keep]
 
@@ -766,6 +813,18 @@ def _joint_solve_pop(
             rhs[cs:cs + nr] += d['C_r_prior_inv'] @ (d['r_prior'] - r_current[cs:cs + nr])
             if img in XCs_xresid:
                 rhs[cs:cs + nr] += XCs_xresid[img].sum(axis=0)
+        # 11-24 src_1124_ev19: the Euclid exposure-group coupling (BP3M_EUCLID_GROUP_SIGMA, built by BP3MSolver into solver._euclid_groups)
+        # enters the joint (r, mu) solve exactly as in BP3MSolver._solve_one_pass: Hessian kron(I_N - 11^T/N, Sigma^-1) on the stacked
+        # quadrant r of each exposure + the rhs pull toward the exposure mean.  Up to ev18 the pop fit omitted it: quadrants with few or no
+        # Gaia stars were (nearly) free -> C_r ~170x the alignment's (1e8 prior-only entries), per-star marginal PM errors up to 1e3 mas/yr.
+        # The image order is the solver's (BP3MSolver(..., image_names, ...)), so the group column indices apply to idx_r = [0, n_r).
+        _egrp = getattr(solver, '_euclid_groups', [])
+        if _egrp and list(solver.image_names) != list(image_names):
+            raise SystemExit('Euclid exposure groups: the pop-fit image order differs from the solver\'s -- group columns would not map')
+        for _cols, _N, _C in _egrp:
+            Lambda[np.ix_(_cols, _cols)] += np.kron(np.eye(_N) - 1.0 / _N, _C)
+            _rg = r_current[_cols].reshape(_N, -1)
+            rhs[_cols] -= ((_rg - _rg.mean(0)) @ _C.T).ravel()
     else:
         Lambda[idx_mu, idx_mu] = H_mu
 
@@ -884,12 +943,56 @@ def _joint_solve_pop(
     # ── Solve with diagonal preconditioning ───────────────────────────────────
     d_diag    = np.sqrt(np.maximum(np.abs(np.diag(Lambda)), 1e-30))
     d_inv     = 1.0 / d_diag
-    Lambda_sc = d_inv[:, None] * Lambda * d_inv[None, :]
-    try:
-        C_sc = np.linalg.inv(Lambda_sc)
-    except np.linalg.LinAlgError:
-        C_sc = np.linalg.pinv(Lambda_sc)
-    C_shared = d_inv[:, None] * C_sc * d_inv[None, :]
+    _chol = (_MEMOPT_CHOL or (_MEMOPT_CHOL_FINAL and _CHOL_FINAL_PASS[0])) and not _CHOL_OFF_ONCE[0]
+    _luip = _MEMOPT_LU and not _chol and not _LU_OFF_ONCE[0]
+    if _MEMOPT or _chol or _luip:        # ev11: scale in place ((d_i * x_ij) * d_j, the same products)
+        Lambda *= d_inv[:, None]
+        Lambda *= d_inv[None, :]
+        Lambda_sc = Lambda
+        del Lambda
+    else:
+        Lambda_sc = d_inv[:, None] * Lambda * d_inv[None, :]
+    if _chol:                            # ev11 BP3M_MEMOPT_CHOL: in-place Cholesky inverse
+        from bp3m.solver import _chol_inv_inplace
+        try:
+            C_sc = _chol_inv_inplace(Lambda_sc)
+        except np.linalg.LinAlgError as _e:
+            print(f'    BP3M_MEMOPT_CHOL: {_e} -> this solve recomputed with the LU inverse')
+            _CHOL_OFF_ONCE[0] = True
+            try:
+                return _joint_solve_pop(solver, image_names, member_sidx, mu_pop_current, sigma_pm, plx_pop, sigma_plx_tot,
+                                        C_pop_prior_inv, mu_pop_prior, r_current, fix_r=fix_r, z_weights=z_weights,
+                                        qso_sidx=qso_sidx, qso_pmra=qso_pmra, qso_pmdec=qso_pmdec, update_z=update_z)
+            finally:
+                _CHOL_OFF_ONCE[0] = False
+        del Lambda_sc
+    elif _luip:                          # ev12 BP3M_MEMOPT_LU: np.linalg.inv's own LAPACK call, in place (byte-identical)
+        from bp3m.solver import _inv_inplace_nplapack
+        try:
+            C_sc = _inv_inplace_nplapack(Lambda_sc)
+        except np.linalg.LinAlgError as _e:
+            print(f'    BP3M_MEMOPT_LU: {_e} -> this solve recomputed with inv / pinv')
+            _LU_OFF_ONCE[0] = True
+            try:
+                return _joint_solve_pop(solver, image_names, member_sidx, mu_pop_current, sigma_pm, plx_pop, sigma_plx_tot,
+                                        C_pop_prior_inv, mu_pop_prior, r_current, fix_r=fix_r, z_weights=z_weights,
+                                        qso_sidx=qso_sidx, qso_pmra=qso_pmra, qso_pmdec=qso_pmdec, update_z=update_z)
+            finally:
+                _LU_OFF_ONCE[0] = False
+        del Lambda_sc
+    else:
+        try:
+            C_sc = np.linalg.inv(Lambda_sc)
+        except np.linalg.LinAlgError:
+            C_sc = np.linalg.pinv(Lambda_sc)
+    if _MEMOPT or _chol or _luip:        # ev11: unscale in place
+        Lambda_sc = None
+        C_sc *= d_inv[:, None]
+        C_sc *= d_inv[None, :]
+        C_shared = C_sc
+        del C_sc
+    else:
+        C_shared = d_inv[:, None] * C_sc * d_inv[None, :]
     delta    = C_shared @ rhs
     solver._persp_dmu_dmur = (None if rhs_c is None else (C_shared @ rhs_c)[idx_mu].copy())
     if n_gz:          # z update (kept on the solver); C_shared keeps its legacy layout, marginalised over z
@@ -2165,6 +2268,8 @@ def _posthoc_sigma_int(bp3m_dir, output_pfr, mu):
     ids = set(pf.loc[pf.is_member.astype(bool), 'Gaia_id'].astype(np.int64))
     u = src[(src.n_hst_used > 0) & ~src.prior_fallback.astype(bool)]
     keep = set(u.Gaia_id.astype(np.int64)) & ids          # usability flags from the source run
+    if 'gaia_only' in pf.columns:                         # src_1116_gonly: Gaia-only members (no detection; posterior = Gaia prior)
+        keep |= set(pf.loc[pf.gaia_only.astype(bool), 'Gaia_id'].astype(np.int64)) & ids
     # Per-star PMs and errors from THIS solve (its alignment, its pos_err_floor, its alpha),
     # diffuse prior for every star.  Until 2026-09-25 they were read from the source v1
     # table, so --pos_err_floor never reached sigma_int / MAD / quoted sigma.
@@ -2245,6 +2350,10 @@ def run_pop_fit(
     plx_pop: float = 0.003873,
     sigma_plx_tot: float = 0.0001425,
     fit_plx_offset: bool = False,
+    use_euclid: bool = False,
+    euclid_dir=None,
+    euclid_prior_inflate: float = 10.0,
+    euclid_tag=None,
     plx_offset_prior_sigma: float = 0.1,
     mu_pop_prior_sigma: float = 0.5,
     n_iter_mu: int = 20,
@@ -2330,6 +2439,10 @@ def run_pop_fit(
 
     global _PERSP
     _PERSP = None             # module state is per run; set below once the star list exists (--perspective)
+    global _RCUT
+    _RCUT = None              # src_1116_rcut: set below once the star list exists (BP3M_MEMBER_MAX_RELL_RH)
+    global _GONLY
+    _GONLY = None             # src_1116_gonly: set below when Gaia-only stars are added
     if perspective is not None and fit_cte_v2 and cte_v2_method == 'fixed_point':
         raise NotImplementedError('--perspective with --cte_v2_method fixed_point: its gamma step marginalises mu_pop '
                                   'with a constant member mean; use the default newton method')
@@ -2349,7 +2462,7 @@ def run_pop_fit(
         _sfx = ''
         if bp3m_results_name and bp3m_results_name != 'BP3M_results':
             _sfx = '_' + bp3m_results_name.replace('BP3M_results_', '')
-        output_pfr = data_root / field_name / f'BP3M_pop_fit_results{_sfx}'
+        output_pfr = data_root / field_name / f'BP3M_pop_fit_results{_sfx}{os.environ.get("BP3M_POPFIT_OUT_TAG", "")}'   # condmem: optional tag
     output_pfr.mkdir(parents=True, exist_ok=True)
 
     # ── Read v1 run_config ─────────────────────────────────────────────────────
@@ -2496,49 +2609,85 @@ def run_pop_fit(
         # pos_corr_model MUST reach the loader (2026-10-02): it was resolved/printed above but never
         # passed, so pop-fits of model-corrected v1 runs fitted RAW positions against the corrected
         # v1 alignment (~0.08 px median bias) and rejected most seed members.
-        imgs, stars_per_image, gaia_catalog = load_image_data_flc(
-            data_root, field_name, pos_corr_table=_pct,
-            pos_err_floor=_floor, gaia_csv=_gcsv,
-            pos_corr_model=pos_corr_model,
-            n_processes=min(8, os.cpu_count() or 1))
-        if imgs is None or len(imgs) == 0:
-            raise RuntimeError(f"No usable images found for '{field_name}'.")
+        # 11-24 (src_1124_ev16) telescope mode: a v1 run made without HST (run_config 'telescopes') is reloaded the same way
+        # (bp3m.pipeline.telescopes: Gaia-seeded catalogue + every store exposure from the store), never through the HST loader
+        _tel_v1 = v1_cfg.get('telescopes')
+        if _tel_v1 is not None and 'hst' not in _tel_v1:
+            from bp3m.pipeline.telescopes import seed_gaia_catalog as _tel_seed, join_ground_only as _tel_join
+            from bp3m.pipeline.ground_join import stores_from_config
+            _gs = v1_cfg.get('ground_surveys') or []
+            if not _gs:
+                raise SystemExit('pop fit: the v1 run (telescopes without hst) records no ground_surveys')
+            gaia_catalog, _ = _tel_seed(data_root, field_name, _gcsv)
+            imgs, filtered_spi, gaia_catalog, _maps = _tel_join(data_root, field_name, gaia_catalog, stores_from_config(_gs))
+            star_id_to_idx, image_names, star_in_image = _maps
+            _miss = sorted(set(image_names) - set(v1_image_names)) if v1_image_names else []
+            if _miss:
+                raise SystemExit(f'pop fit: {len(_miss)} joined images not in the v1 run (e.g. {_miss[:3]}): ground inputs changed since v1')
+            print(f"  telescopes {_tel_v1} (no HST): ground surveys joined {[g['label'] for g in _gs]}; {len(image_names)} images")
+        else:
+            imgs, stars_per_image, gaia_catalog = load_image_data_flc(
+                data_root, field_name, pos_corr_table=_pct,
+                pos_err_floor=_floor, gaia_csv=_gcsv,
+                pos_corr_model=pos_corr_model,
+                n_processes=min(8, os.cpu_count() or 1))
+            if imgs is None or len(imgs) == 0:
+                raise RuntimeError(f"No usable images found for '{field_name}'.")
 
-        star_id_to_idx, image_names, star_in_image = build_index_maps(
-            stars_per_image, gaia_catalog)
-
-        # Filter to the base names that v1 used (strip _hi/_lo before split)
-        if v1_image_names:
-            v1_bases = set()
-            for n in v1_image_names:
-                base = n[:-3] if n.endswith(('_hi', '_lo')) else n
-                v1_bases.add(base)
-            image_names = [n for n in image_names if n in v1_bases]
-        image_names = _restrict_images(image_names, imgs, restrict_filters, restrict_instdet, restrict_images)
-        if not image_names:
-            raise RuntimeError(
-                "No images remain after filtering to v1 image set."
-            )
-
-        filtered_spi = {n: stars_per_image[n] for n in image_names}
-
-        # Filter gaia_catalog to observed stars (same as run_alignment.py)
-        observed_ids: set = set()
-        for spi in filtered_spi.values():
-            observed_ids.update(spi['Gaia_id'].values)
-        gaia_catalog = (gaia_catalog[gaia_catalog['Gaia_id'].isin(observed_ids)]
-                        .reset_index(drop=True))
-        star_id_to_idx = {int(gid): i for i, gid in enumerate(gaia_catalog['Gaia_id'])}
-
-        imgs = {n: imgs[n] for n in image_names}
-
-        # Split ACS chips (same as run_alignment.py)
-        if v1_split_ccd:
-            imgs, filtered_spi = split_images_by_ccd(
-                imgs, filtered_spi, min_stars_per_ccd=min_stars_split_ccd)
-            image_names = sorted(filtered_spi.keys())
             star_id_to_idx, image_names, star_in_image = build_index_maps(
-                filtered_spi, gaia_catalog)
+                stars_per_image, gaia_catalog)
+
+            # Filter to the base names that v1 used (strip _hi/_lo before split)
+            if v1_image_names:
+                v1_bases = set()
+                for n in v1_image_names:
+                    base = n[:-3] if n.endswith(('_hi', '_lo')) else n
+                    v1_bases.add(base)
+                image_names = [n for n in image_names if n in v1_bases]
+            image_names = _restrict_images(image_names, imgs, restrict_filters, restrict_instdet, restrict_images)
+            if not image_names:
+                raise RuntimeError(
+                    "No images remain after filtering to v1 image set."
+                )
+
+            filtered_spi = {n: stars_per_image[n] for n in image_names}
+
+            # Filter gaia_catalog to observed stars (same as run_alignment.py)
+            observed_ids: set = set()
+            for spi in filtered_spi.values():
+                observed_ids.update(spi['Gaia_id'].values)
+            gaia_catalog = (gaia_catalog[gaia_catalog['Gaia_id'].isin(observed_ids)]
+                            .reset_index(drop=True))
+            star_id_to_idx = {int(gid): i for i, gid in enumerate(gaia_catalog['Gaia_id'])}
+
+            imgs = {n: imgs[n] for n in image_names}
+
+            # Split ACS chips (same as run_alignment.py)
+            if v1_split_ccd:
+                imgs, filtered_spi = split_images_by_ccd(
+                    imgs, filtered_spi, min_stars_per_ccd=min_stars_split_ccd)
+                image_names = sorted(filtered_spi.keys())
+                star_id_to_idx, image_names, star_in_image = build_index_maps(
+                    filtered_spi, gaia_catalog)
+
+            # ── Ground / Euclid images of the v1 run (2026-11-12) ────────────────────
+            # The same stores and prior inflations as the v1 joint fit (run_config['ground_surveys']; CLI --use_euclid /
+            # --euclid_dir for v1 runs made before the key existed), joined by the SAME code (bp3m.pipeline.ground_join), so
+            # the pop fit sees every epoch the alignment used (it loaded HST images only before).
+            _gs = v1_cfg.get('ground_surveys') or []
+            if not _gs and use_euclid:
+                _gs = [dict(label=('euclid_' + euclid_tag) if euclid_tag else 'euclid', root=str(Path(euclid_dir) / 'bp3m' / field_name), prior_inflate=euclid_prior_inflate)]
+            if _gs:
+                from bp3m.pipeline.ground_join import join_ground, stores_from_config
+                imgs, filtered_spi, gaia_catalog, _maps = join_ground(
+                    data_root, field_name, imgs, filtered_spi, gaia_catalog, stores_from_config(_gs), _floor,
+                    pos_corr_table=_pct, pos_corr_model=pos_corr_model)
+                if _maps is not None:
+                    star_id_to_idx, image_names, star_in_image = _maps
+                _miss = sorted(set(image_names) - set(v1_image_names)) if v1_image_names else []
+                if _miss:
+                    raise SystemExit(f'pop fit: {len(_miss)} joined images not in the v1 run (e.g. {_miss[:3]}): ground inputs changed since v1')
+                print(f'  ground surveys joined: {[g["label"] for g in _gs]}; {len(image_names)} images')
 
         # ── Apply the v1 epoch-distortion correction to the detector coords ──────
         # The v1 fit may have modelled positions as X r + B d; the pop-fit solver
@@ -2583,6 +2732,33 @@ def run_pop_fit(
         if missing:
             print(f"  WARNING: {len(missing)} v1 images missing from loaded data: "
                   f"{sorted(missing)[:5]} ...")
+
+    # ── Gaia stars without any image detection (src_1116_gonly) ───────────────
+    # The alignment's set when it had them (run_config 'gaia_only_stars'), else the BP3M_GAIA_ONLY_STARS environment.  Adding
+    # them here to an alignment made without them is exact when no Gaia field modes are on: they have K = 0 in every image,
+    # so they never touch r (the user's never-re-align rule stands); with field modes they couple to z -> re-align with them.
+    from bp3m.pipeline.gaia_only import config_from_env as _go_cfg, add_gaia_only_stars as _go_add, \
+        check_same_set as _go_same, mark_detection_free as _go_mark
+    _go_rec = v1_cfg.get('gaia_only_stars')
+    _go_env = _go_cfg()
+    _go_info = None
+    if _go_rec is not None or _go_env is not None:
+        if data_source == 'master_v2':
+            raise SystemExit('Gaia-only stars (BP3M_GAIA_ONLY_STARS) are implemented for the v1 data source only')
+        _go_use = {k: _go_rec[k] for k in ('centre_ra', 'centre_dec', 'radius_deg')} if _go_rec is not None else _go_env
+        if _go_rec is not None and _go_env is not None:
+            for _k in ('centre_ra', 'centre_dec', 'radius_deg'):
+                if not np.isclose(float(_go_env[_k]), float(_go_rec[_k]), rtol=0, atol=1e-12):
+                    raise SystemExit(f'pop fit: BP3M_GAIA_ONLY_* {_k} = {_go_env[_k]} differs from the alignment\'s {_go_rec[_k]}')
+        gaia_catalog, _go_info = _go_add(data_root, field_name, gaia_catalog, _go_use)
+        if _go_rec is not None:
+            _go_same(_go_info, _go_rec, 'pop fit')
+            print(f"  Gaia-only stars: the alignment's set ({_go_info['n_added']} stars, same ids)")
+        else:
+            print(f"  Gaia-only stars added in the pop fit only (the alignment {bp3m_dir.name} was made without them; exact "
+                  f"without Gaia field modes: K = 0 in every image)")
+        star_id_to_idx, image_names, star_in_image = build_index_maps(filtered_spi, gaia_catalog)
+        _GONLY = gaia_catalog['gaia_only'].to_numpy(bool)
 
     print(f"  Images: {len(image_names)}  ", end='')
 
@@ -2709,6 +2885,48 @@ def run_pop_fit(
                         fit_chip_offset=v1_fit_chip_offset,
                         prior_sigma_chip_px=v1_prior_sigma_chip_px)
     print(f"Stars: {solver.n_stars}  N_R/image: {solver.N_R}")
+    if _go_info is not None:
+        if getattr(solver, 'n_gz', 0) and _go_rec is None:
+            raise SystemExit('Gaia-only stars with Gaia field modes couple to z (and through z to r): align with them '
+                             '(BP3M_GAIA_ONLY_STARS=1 in the alignment) instead of adding them in the pop fit only')
+        _go_mark(solver, _go_info)
+
+    # ── src_1116_rcut: member radius trim for bulk PMs (user 11-16: "must be within 4 half light radii", off for debris searches) ──
+    # Elliptical radius in LVD half-light units (rhalf = semi-major axis, arcmin; same definition as build_veto_multiband r_ell_rh),
+    # applied to EVERY star the same way (no survey dependence): only who may be a member changes; every star stays in the joint solve.
+    import os as _os_rc
+    _rc_max = _os_rc.environ.get('BP3M_MEMBER_MAX_RELL_RH')
+    if _rc_max:
+        _rc_key = _os_rc.environ.get('BP3M_MEMBER_RELL_KEY')
+        if not _rc_key:
+            raise SystemExit('BP3M_MEMBER_MAX_RELL_RH needs BP3M_MEMBER_RELL_KEY (the LVD key; no default)')
+        _rc_csv = Path(_os_rc.environ.get('BP3M_LVD_DIR', str(Path.home() / 'data_bootes' / 'bp3m' / 'local_volume_database' / 'data'))) / 'comb_all.csv'
+        _rc_L = pd.read_csv(_rc_csv, low_memory=False)
+        _rc_L = _rc_L[_rc_L['key'] == _rc_key]
+        if len(_rc_L) != 1:
+            raise SystemExit(f'BP3M_MEMBER_RELL_KEY {_rc_key!r}: {len(_rc_L)} rows in {_rc_csv}')
+        _rc_L = _rc_L.iloc[0]
+        _rc_ra, _rc_de, _rc_rh = float(_rc_L['ra']), float(_rc_L['dec']), float(_rc_L['rhalf'])
+        _rc_e, _rc_pa = float(_rc_L['ellipticity']), float(_rc_L['position_angle'])
+        _rc_shape = _os_rc.environ.get('BP3M_MEMBER_RELL_SHAPE')            # 'ell,pa' override, required when LVD has no shape
+        if _rc_shape:
+            _rc_e, _rc_pa = (float(v) for v in _rc_shape.split(','))
+        if not all(np.isfinite(v) for v in (_rc_ra, _rc_de, _rc_rh, _rc_e, _rc_pa)) or _rc_rh <= 0:
+            raise SystemExit(f'BP3M_MEMBER_MAX_RELL_RH: LVD {_rc_key} centre / rhalf / ellipticity / PA not all finite '
+                             f'({_rc_ra}, {_rc_de}, {_rc_rh}, {_rc_e}, {_rc_pa}); set BP3M_MEMBER_RELL_SHAPE=ell,pa explicitly')
+        _rc_sra = gaia_catalog['ra'].to_numpy(float); _rc_sde = gaia_catalog['dec'].to_numpy(float)
+        if not (np.isfinite(_rc_sra).all() and np.isfinite(_rc_sde).all()):
+            raise SystemExit('BP3M_MEMBER_MAX_RELL_RH: non-finite star positions in the solver catalogue')
+        _rc_x = ((_rc_sra - _rc_ra + 180.0) % 360.0 - 180.0) * np.cos(np.radians(_rc_de)) * 60.0; _rc_y = (_rc_sde - _rc_de) * 60.0
+        _rc_t = np.radians(_rc_pa)
+        _rc_r = np.sqrt((_rc_x * np.sin(_rc_t) + _rc_y * np.cos(_rc_t)) ** 2
+                        + ((-_rc_x * np.cos(_rc_t) + _rc_y * np.sin(_rc_t)) / (1.0 - _rc_e)) ** 2) / _rc_rh
+        _RCUT = {'ok': _rc_r <= float(_rc_max), 'r_ell_rh': _rc_r,
+                 'meta': {'max_r_ell_rh': float(_rc_max), 'lvd_key': _rc_key, 'ra0': _rc_ra, 'dec0': _rc_de, 'rhalf_arcmin': _rc_rh,
+                          'ellipticity': _rc_e, 'position_angle': _rc_pa, 'shape_override': bool(_rc_shape),
+                          'n_stars_inside': int((_rc_r <= float(_rc_max)).sum()), 'n_stars': int(len(_rc_r))}}
+        print(f"  Member radius trim (BP3M_MEMBER_MAX_RELL_RH): r_ell <= {float(_rc_max):g} r_h about LVD {_rc_key} "
+              f"(r_h {_rc_rh:.3f}', e {_rc_e:.2f}, PA {_rc_pa:.1f}): {_RCUT['meta']['n_stars_inside']} of {len(_rc_r)} stars may be members")
 
     # ── --perspective: exact rigid-body member means A_i mu_pop + mu_r b_i ─────
     if perspective is not None:
@@ -2932,6 +3150,9 @@ def run_pop_fit(
             _sig_pmra_init, _sig_pmdec_init, _corr_pm_init,
             _mu_boot, member_sigma_clip, sigma_pm, pm_sys_floor)
         print(f"  Initial members: {len(member_sidx)}")
+    if _RCUT is not None:                    # src_1116_rcut: the seed obeys the same radius trim
+        _rc_n0 = len(member_sidx); member_sidx = np.asarray(member_sidx, int)[_RCUT['ok'][np.asarray(member_sidx, int)]]
+        print(f"  Member radius trim: {_rc_n0 - len(member_sidx)} initial members outside r_ell {_RCUT['meta']['max_r_ell_rh']:g} r_h dropped; {len(member_sidx)} remain")
 
     # Freeze semantics: membership refinement in the phases may REMOVE stars
     # from the seed-defined group but can never add stars from outside it.
@@ -3072,12 +3293,26 @@ def run_pop_fit(
             _pids = [int(g) for g in _pas['gaia_source_id'].values]
         _pass_sidx = np.array(sorted(star_id_to_idx[g] for g in _pids if g in star_id_to_idx), dtype=int)
         _phot_veto_sidx = np.setdiff1d(np.arange(solver.n_stars), _pass_sidx)
+        if _GONLY is not None and _GONLY.any():
+            # src_1116_gonly: a Gaia-only star without a veto row would be barred silently -> hard error unless asked for
+            _go_ids = gaia_catalog['Gaia_id'].to_numpy(np.int64)[_GONLY]
+            _go_norow = ~np.isin(_go_ids, _pv['gaia_source_id'].to_numpy(np.int64))
+            _go_rule = os.environ.get('BP3M_GAIA_ONLY_VETO_MISSING', 'error')
+            _go_pass = int(np.isin(np.where(_GONLY)[0], _pass_sidx).sum())
+            print(f"  photometric veto and the {int(_GONLY.sum())} Gaia-only stars: {_go_pass} pass, "
+                  f"{int(_GONLY.sum()) - _go_pass - int(_go_norow.sum())} rejected, {int(_go_norow.sum())} without a row")
+            if _go_norow.any() and _go_rule != 'bar':
+                raise SystemExit(f"photometric veto {Path(photometric_veto).name} has no row for {int(_go_norow.sum())} of the "
+                                 f"{int(_GONLY.sum())} Gaia-only stars (e.g. {_go_ids[_go_norow][:3].tolist()}): they would be barred "
+                                 f"from membership silently.  Build the veto from an alignment made with BP3M_GAIA_ONLY_STARS=1 (its "
+                                 f"stellar_astrometry.csv lists them), or set BP3M_GAIA_ONLY_VETO_MISSING=bar to bar them on purpose")
         _n_rej = int((_pv['phot_status'].astype(str) == 'reject').sum())
         print(f"  photometric veto {Path(photometric_veto).name}: {len(_pas)} passed / {_n_rej} rejected in the "
               f"photometric panels; {len(_pass_sidx)} passing stars in this solve may be members, the other "
               f"{len(_phot_veto_sidx)} (rejected or without a verdict) are barred "
               f"({len(np.intersect1d(np.asarray(member_sidx, int), _phot_veto_sidx))} of the initial members)")
 
+    _CYC = {'hist': [], 'locked': None}      # 11-16 (src_1116_memfreeze): membership limit-cycle guard, see the end of _freeze_members
     def _freeze_members(_sidx):
         _sidx = np.asarray(_sidx, int)
         if _seed_frozen_sidx is not None:
@@ -3092,6 +3327,26 @@ def run_pop_fit(
             _sidx = np.setdiff1d(_sidx, _untrusted_sidx)
         if _qso_bar_sidx is not None:
             _sidx = np.setdiff1d(_sidx, _qso_bar_sidx)
+        # 11-16 (user agreed): hard in/out membership can enter a limit cycle (Ret II: 2008 <-> 2009 members, one star on the boundary,
+        # mu flipping by 0.004 mas/yr every iteration, never converging).  When a member set REPEATS an earlier one (not the immediately
+        # preceding one = convergence) and the states of that cycle differ by at most max(2, 0.2 %) stars, membership is frozen for the
+        # rest of the fit at the stars common to all states of the cycle (the flipping boundary stars are left out).
+        if _CYC['locked'] is not None:
+            return _CYC['locked']
+        _h = _CYC['hist']
+        if len(_h) >= 2 and not np.array_equal(_sidx, _h[-1]):
+            for _k in range(len(_h) - 2, max(-1, len(_h) - 9), -1):
+                if np.array_equal(_sidx, _h[_k]):
+                    _inter, _un = _h[_k], _h[_k]
+                    for _s in _h[_k + 1:]:
+                        _inter = np.intersect1d(_inter, _s); _un = np.union1d(_un, _s)
+                    if len(_un) - len(_inter) <= max(2, int(0.002 * len(_un))):
+                        _CYC['locked'] = _inter
+                        print(f"    membership limit cycle (period {len(_h) - _k}, {len(_un) - len(_inter)} star(s) flipping): membership FROZEN at the "
+                              f"{len(_inter)} stars common to all states of the cycle [src_1116_memfreeze]")
+                        return _inter
+                    break
+        _h.append(_sidx)
         return _sidx
 
     if freeze_member_seed and np.isfinite(max_sigma_free_pm):
@@ -3237,6 +3492,10 @@ def run_pop_fit(
     # w = 1 / (C_free[4,4] + sigma_plx_tot^2), prior delta ~ N(0, plx_offset_prior_sigma^2).  Alternating with the joint
     # (r, mu_pop) solve this is block coordinate ascent on the marginal likelihood.
     _plx = {'eff': float(plx_pop), 'off': 0.0, 'sig': float('nan'), 'n': 0, 'hist': [], 'on': bool(fit_plx_offset), 'prior_sigma': float(plx_offset_prior_sigma)}
+    global _CONDPLX
+    if os.environ.get('BP3M_MEMBER_COND_PLX', '') == '1':
+        _CONDPLX = {'plx': float(plx_pop), 'sig': float(sigma_plx_tot)}
+        print(f"  membership test CONDITIONED on plx = plx_pop_eff ({plx_pop:.5f} mas, sigma {sigma_plx_tot:.5f}) [BP3M_MEMBER_COND_PLX=1, src_1116_condmem]")
 
     def _update_plx_offset(a_free, C_free, member_sidx_arg):
         if not fit_plx_offset or len(member_sidx_arg) == 0:
@@ -3248,6 +3507,7 @@ def run_pop_fit(
         wp = float(plx_offset_prior_sigma) ** -2
         off = float(np.sum(w * d) / (np.sum(w) + wp)); sig = float(1.0 / np.sqrt(np.sum(w) + wp))
         _plx.update(eff=plx_pop + off, off=off, sig=sig, n=int(ok.sum())); _plx['hist'].append(off)
+        if _CONDPLX is not None: _CONDPLX['plx'] = plx_pop + off
         print(f"    parallax offset: delta={off * 1e3:+.4f} ± {sig * 1e3:.4f} uas (n={int(ok.sum())} members; plx_pop_eff={_plx['eff']:.6f} mas)")
 
     # ── Convenience wrapper: inject QSO anchor args into every _joint_solve call
@@ -3264,6 +3524,33 @@ def run_pop_fit(
             qso_pmdec=_qso_pmdec_mas,
             update_z=update_z_arg,
         )
+
+    # 11-27 (user: fix A into production; gaiamag/leo_member_conv): the members' FREE posteriors that drive the parallax-offset
+    # update and the membership test must be evaluated at the NEW (r, mu_pop).  _joint_solve_pop returns a_arr from BEFORE its
+    # shared (r, mu_pop) step; with --fit_plx_offset that stale a_arr made delta track the previous prior centre (free plx moves
+    # -0.75 x the delta step) -> two interleaved chains, a period-2 cycle on Leo I (534 <-> 539 members, mu_ra -43 <-> -100 uas/yr).
+    # One extra fixed-r solve per iteration at the current state (same QSO / perspective / prior arguments through _solve).
+    def _refresh_free_inputs(member_sidx_arg, mu_arg, r_arg, a_prev):
+        solver._update_R(r_arg); solver._update_geometry(r_arg, a_prev)
+        _, _, _, C_vT_n, a_n, _, _ = _solve(member_sidx_arg, mu_arg, r_arg, fix_r_arg=True, update_z_arg=False)
+        return C_vT_n, a_n
+
+    _iter_hist = []          # (phase, mu_pop, n_members, delta_plx) per joint iteration, for the non-convergence check
+
+    def _check_no_cycle(phase_label, converged):
+        """Hard error (user 11-27) when the last joint iterations alternate without shrinking (a limit cycle, not convergence)."""
+        if converged or len(_iter_hist) < 5:
+            return
+        mu = np.array([h[1] for h in _iter_hist[-5:]]); d = np.diff(mu, axis=0)          # 4 steps
+        for k in range(mu.shape[1]):
+            dk = d[:, k]
+            alt = np.all(dk[1:] * dk[:-1] < 0)
+            if alt and abs(dk[-1]) > 1e-3 and abs(dk[-1]) >= 0.5 * abs(dk[-3]):
+                raise RuntimeError(
+                    f"pop fit {phase_label}: mu_pop component {k} alternates without shrinking over the last iterations "
+                    f"(steps {np.round(dk * 1e3, 2).tolist()} uas/yr; members {[h[2] for h in _iter_hist[-5:]]}; "
+                    f"plx offset {[None if h[3] is None else round(h[3] * 1e3, 2) for h in _iter_hist[-5:]]} uas) -- a limit cycle, "
+                    f"not a converged solution (gaiamag/leo_member_conv)")
 
     # ── Phase 1: μ-only solve (r fixed at v1 values) ──────────────────────────
     print(f"\n  Phase 1: μ-only solve ({n_iter_mu} iterations, r fixed)...")
@@ -3323,14 +3610,17 @@ def run_pop_fit(
     print(f"\n  Phase 2: joint solve ({n_iter_joint} iterations)...")
     C_shared_joint = None
     for jt_iter in range(n_iter_joint):
+        if _MEMOPT:                      # ev11: the previous iteration's n x n C_shared is not needed during the solve
+            C_shared_joint = None
         r_new, mu_pop_new, C_shared_joint, C_vT, a_arr, _, _ = _solve(
             member_sidx, mu_pop_current, r_current,
         )
         delta_r  = float(np.max(np.abs(r_new - r_current)))
         delta_mu = float(np.max(np.abs(mu_pop_new - mu_pop_current)))
-        _mu_pop_used = mu_pop_current.copy()   # mu_pop baked into a_arr
         r_current      = r_new
         mu_pop_current = mu_pop_new
+        C_vT, a_arr = _refresh_free_inputs(member_sidx, mu_pop_current, r_current, a_arr)     # 11-27 fix A
+        _mu_pop_used = mu_pop_current.copy()   # mu_pop baked into a_arr (the refreshed one)
         _a_free, _C_free = _compute_free_stellar_posterior(
             a_arr, C_vT, member_sidx, sigma_pm, sigma_plx_tot, _mu_pop_used, _plx['eff'],
             solver._C_VG_inv_per_star)
@@ -3343,6 +3633,7 @@ def run_pop_fit(
             _restrict_to_members(solver, image_names, member_sidx)
         if hst_members_fit:
             _promote_hst_members(solver, image_names, member_sidx, _hst_only_glob, all_hst=hst_all_fit)
+        _iter_hist.append(('phase2', mu_pop_current.copy(), len(member_sidx), _plx['off'] if _plx['on'] else None))
         _smu = _sigma_mu_of(C_shared_joint)
         print(f"    iter {jt_iter + 1}/{n_iter_joint}: "
               f"μ_pop=({mu_pop_current[0]:+.4f}±{_smu[0]:.4f}, "
@@ -3355,12 +3646,16 @@ def run_pop_fit(
         if delta_r < 1e-6 and delta_mu < 1e-6:
             print(f"    Converged.")
             break
+    if n_iter_alpha <= 0:
+        _check_no_cycle('phase 2', converged=(delta_r < 1e-6 and delta_mu < 1e-6) if n_iter_joint > 0 else True)
 
     # ── Phase 3: joint solve + per-image alpha update ────────────────────────
     if n_iter_alpha > 0:
         print(f"\n  Phase 3: joint solve + alpha update ({n_iter_alpha} iterations)...")
         C_shared_joint_p3 = C_shared_joint   # may be updated in loop
         for al_iter in range(n_iter_alpha):
+            if _MEMOPT:                  # ev11: neither the Phase-2 nor the previous iteration's C_shared is held during the solve
+                C_shared_joint = C_shared_joint_p3 = None
             r_new, mu_pop_new, C_shared_joint_p3, C_vT, a_arr, _, _ = _solve(
                 member_sidx, mu_pop_current, r_current,
             )
@@ -3372,9 +3667,10 @@ def run_pop_fit(
 
             delta_r     = float(np.max(np.abs(r_new - r_current)))
             delta_mu    = float(np.max(np.abs(mu_pop_new - mu_pop_current)))
-            _mu_pop_used = mu_pop_current.copy()   # mu_pop baked into a_arr
             r_current      = r_new
             mu_pop_current = mu_pop_new
+            C_vT, a_arr = _refresh_free_inputs(member_sidx, mu_pop_current, r_current, a_arr)     # 11-27 fix A
+            _mu_pop_used = mu_pop_current.copy()   # mu_pop baked into a_arr (the refreshed one)
             _a_free, _C_free = _compute_free_stellar_posterior(
                 a_arr, C_vT, member_sidx, sigma_pm, sigma_plx_tot, _mu_pop_used, _plx['eff'],
                 solver._C_VG_inv_per_star)
@@ -3397,6 +3693,7 @@ def run_pop_fit(
 
             delta_alpha_max = (max(abs(ai[5] - ai[3]) for ai in alpha_info)
                                if alpha_info else 0.0)
+            _iter_hist.append(('phase3', mu_pop_current.copy(), len(member_sidx), _plx['off'] if _plx['on'] else None))
             _smu = _sigma_mu_of(C_shared_joint_p3)
             print(f"    iter {al_iter + 1}/{n_iter_alpha}: "
                   f"μ_pop=({mu_pop_current[0]:+.4f}±{_smu[0]:.4f}, "
@@ -3408,6 +3705,7 @@ def run_pop_fit(
             if delta_r < 1e-6 and delta_mu < 1e-6 and delta_alpha_max < 1e-4:
                 print(f"    Converged.")
                 break
+        _check_no_cycle('phase 3', converged=(delta_r < 1e-6 and delta_mu < 1e-6 and delta_alpha_max < 1e-4))
 
         C_shared_joint = C_shared_joint_p3
 
@@ -3467,6 +3765,8 @@ def run_pop_fit(
         ok_star_prev = None
 
         for h_iter in range(n_iter_phase4):
+            if _MEMOPT:
+                C_shared_joint = C_shared_joint_p4 = None
             r_new, mu_pop_new, C_shared_joint_p4, C_vT_p4, a_arr_p4, _, _ = _solve(
                 member_sidx, mu_pop_current, r_current,
             )
@@ -3561,6 +3861,8 @@ def run_pop_fit(
         C_shared_joint_sw = C_shared_joint
 
         for sw_iter in range(n_iter_phase4):
+            if _MEMOPT:
+                C_shared_joint = C_shared_joint_sw = None
             r_new, mu_pop_new, C_shared_joint_sw, C_vT_sw, a_arr_sw, _, _ = _solve(
                 member_sidx, mu_pop_current, r_current, z_weights_arg=z_weights_final,
             )
@@ -3660,9 +3962,15 @@ def run_pop_fit(
 
     # ── Final posterior pass at convergence ───────────────────────────────────
     print("\n  Final posterior pass...")
-    _, _, C_shared_final, C_vT_final, v_mean, _, K_img_final = _solve(
-        member_sidx, mu_pop_current, r_current, z_weights_arg=z_weights_final, update_z_arg=False,
-    )
+    if _MEMOPT and C_shared_joint is not None:   # ev11: below only 'C_shared_joint is None' is asked
+        C_shared_joint = _RELEASED
+    _CHOL_FINAL_PASS[0] = _MEMOPT_CHOL_FINAL          # ev12 BP3M_MEMOPT_CHOL=final: Cholesky in this pass only
+    try:
+        _, _, C_shared_final, C_vT_final, v_mean, _, K_img_final = _solve(
+            member_sidx, mu_pop_current, r_current, z_weights_arg=z_weights_final, update_z_arg=False,
+        )
+    finally:
+        _CHOL_FINAL_PASS[0] = False
     _gaia_final = getattr(solver, '_gaia_last', None)
     _persp_J = getattr(solver, '_persp_dmu_dmur', None)      # d mu_hat / d mu_r of the final (joint) solve
     if _PERSP is not None and os.environ.get('BP3M_PERSPECTIVE_CHECK') and _persp_J is not None:
@@ -3692,19 +4000,47 @@ def run_pop_fit(
     # Step 2: build K_all (n_stars × 5 × n_r_tot) — same loop as compute_analytic_posteriors
     nr      = solver.N_R
     n_r_tot = nr * solver.n_images
-    K_all   = np.zeros((solver.n_stars, 5, n_r_tot))
-    for _j, _img in enumerate(solver.image_names):
-        if K_img_final.get(_img) is None:
-            continue
-        _d = solver._img_data[_img]
-        _use = _d['use_for_fit'] | _d.get('use_for_astrom', _d['use_for_fit'])
-        if not _use.any():
-            continue
-        _sidx = _d['sidx'][_use]
-        np.add.at(K_all[:, :, _j * nr:_j * nr + nr], _sidx, K_img_final[_img][_use])
+    # src_1116_gonly: rows >= solver._gonly_start are Gaia-only stars without detections (K = 0) -> arrays for the detected
+    # rows only (_nk = n_stars when the switch is off: unchanged code path)
+    _nk = getattr(solver, '_gonly_start', None) if not getattr(solver, 'n_gz', 0) else None
+    _nk = solver.n_stars if _nk is None else int(_nk)
+    def _cvt_k_rows(_rows):
+        """ev11 MEMOPT: C_vT K_all for the star rows _rows only (same np.add.at order per element as the full build)."""
+        _loc = np.full(_nk, -1, np.int64); _loc[_rows] = np.arange(len(_rows))
+        _Kc = np.zeros((len(_rows), 5, n_r_tot))
+        for _j, _img in enumerate(solver.image_names):
+            if K_img_final.get(_img) is None:
+                continue
+            _d = solver._img_data[_img]
+            _use = _d['use_for_fit'] | _d.get('use_for_astrom', _d['use_for_fit'])
+            if not _use.any():
+                continue
+            _sidx = _d['sidx'][_use]
+            _in = _loc[_sidx] >= 0
+            if _in.any():
+                np.add.at(_Kc[:, :, _j * nr:_j * nr + nr], _loc[_sidx[_in]], K_img_final[_img][_use][_in])
+        return np.einsum('nij,njk->nik', C_vT_final[_rows], _Kc)
 
-    # A_i = C_vT_i @ K_all_i  (sensitivity of v_i to r, n_stars × 5 × n_r_tot)
-    CvT_K = np.einsum('nij,njk->nik', C_vT_final, K_all)
+    _mem_k = member_sidx[member_sidx < _nk]          # members with detections (all members when the switch is off)
+    if _MEMOPT:   # ev11: no (n_det_stars x 5 x n_r) K_all / CvT_K; members' rows now, the C_extra_cross rows in chunks below
+        K_all = None
+        CvT_K = None
+        CvT_K_mem = _cvt_k_rows(np.asarray(_mem_k, np.int64))
+    else:
+        K_all   = np.zeros((_nk, 5, n_r_tot))
+        for _j, _img in enumerate(solver.image_names):
+            if K_img_final.get(_img) is None:
+                continue
+            _d = solver._img_data[_img]
+            _use = _d['use_for_fit'] | _d.get('use_for_astrom', _d['use_for_fit'])
+            if not _use.any():
+                continue
+            _sidx = _d['sidx'][_use]
+            np.add.at(K_all[:, :, _j * nr:_j * nr + nr], _sidx, K_img_final[_img][_use])
+
+        # A_i = C_vT_i @ K_all_i  (sensitivity of v_i to r, n_stars × 5 × n_r_tot)
+        CvT_K = np.einsum('nij,njk->nik', C_vT_final[:_nk], K_all)
+        CvT_K_mem = None
 
     # ── Frame-marginalised μ_pop covariance (cut posterior; frozen-r mode) ────
     # μ̂ is a function of the frozen frame r̂.  Conditional on r̂ its
@@ -3728,10 +4064,10 @@ def run_pop_fit(
         _persp_J = getattr(solver, '_persp_dmu_dmur', None)  # frozen-r mode: the r-conditional sensitivity
         if _PERSP is None:
             _B_mu = (sigma_pm ** -2) * (
-                _C_mu_cond @ CvT_K[member_sidx][:, 2:4, :].sum(axis=0))
+                _C_mu_cond @ (CvT_K_mem if _MEMOPT else CvT_K[_mem_k])[:, 2:4, :].sum(axis=0))
         else:
             _B_mu = (sigma_pm ** -2) * (
-                _C_mu_cond @ np.einsum('nki,nkr->ir', _pm_A(member_sidx), CvT_K[member_sidx][:, 2:4, :]))
+                _C_mu_cond @ np.einsum('nki,nkr->ir', _pm_A(_mem_k), (CvT_K_mem if _MEMOPT else CvT_K[_mem_k])[:, 2:4, :]))
         _C_r_align = None
         try:
             _C_r_file = np.load(bp3m_dir / 'C_r.npy')
@@ -3772,8 +4108,18 @@ def run_pop_fit(
 
     # Step 4: full extra covariance = A C_r A^T + A C_{r,μ} B^T + B C_{μ,r} A^T + B C_μ B^T
     C_extra_mu    = np.einsum('nik,kl,njl->nij', B_all, C_mu, B_all)
-    C_extra_cross = (np.einsum('nik,kl,njl->nij', CvT_K, C_r_mu,   B_all) +
-                     np.einsum('nik,kl,njl->nij', B_all,  C_r_mu.T, CvT_K))
+    C_extra_cross = np.zeros((solver.n_stars, 5, 5))
+    if _MEMOPT:   # ev11: the same per-star algebra over star chunks (BP3M_KALL_CHUNK_GB, default 2 GB for K + C_vT K + temporaries)
+        _chunk = max(1, int(float(os.environ.get('BP3M_KALL_CHUNK_GB', '2')) * 1e9 // (8 * 5 * max(n_r_tot, 1) * 3)))
+        for _lo in range(0, _nk, _chunk):
+            _hi = min(_nk, _lo + _chunk)
+            _Ck = _cvt_k_rows(np.arange(_lo, _hi))
+            C_extra_cross[_lo:_hi] = (np.einsum('nik,kl,njl->nij', _Ck, C_r_mu,   B_all[_lo:_hi]) +
+                                      np.einsum('nik,kl,njl->nij', B_all[_lo:_hi],  C_r_mu.T, _Ck))
+            del _Ck
+    else:
+        C_extra_cross[:_nk] = (np.einsum('nik,kl,njl->nij', CvT_K, C_r_mu,   B_all[:_nk]) +
+                               np.einsum('nik,kl,njl->nij', B_all[:_nk],  C_r_mu.T, CvT_K))
     v_cov      = v_cov_r + C_extra_cross + C_extra_mu
 
     # Gaia field modes (plan P4): each star's sensitivity to z, A_z = C_vT K_z, with the joint (r, mu, z) covariance of the
@@ -4097,6 +4443,11 @@ def run_pop_fit(
             'z_sd': [float(v) for v in np.sqrt(np.clip(np.diag(_Cz_f), 0, None))],
             'modes_file': solver.gaia_modes.path, 'modes_md5': solver.gaia_modes.md5, 'modes_meta': solver.gaia_modes.meta,
             'note': 'sigma_mu_pop and the per-star covariances are marginalised over z; prior N(0, I)'}
+    if _RCUT is not None:                              # src_1116_rcut (absent = switch off)
+        mu_result['member_radius_trim'] = dict(_RCUT['meta'], n_members_outside=int((~_RCUT['ok'][np.asarray(member_sidx, int)]).sum()))
+    if _go_info is not None:                           # src_1116_gonly (absent = switch off, legacy output unchanged)
+        mu_result['gaia_only_stars'] = dict(_go_info, n_members_gaia_only=int(_GONLY[np.asarray(member_sidx, int)].sum())
+                                            if len(member_sidx) else 0, from_alignment=_go_rec is not None)
     if _MPRIOR is not None:
         mu_result['member_prior'] = {k: _MPRIOR[k] for k in ('csv', 'col', 'n_prior', 'missing', 'clip', 'bg_floor', 'bg', 'n_decided', 'n_kept_prior') if k in _MPRIOR}
     if _JPRIOR is not None:
@@ -4451,6 +4802,12 @@ def main(argv=None):
                         help='Total parallax uncertainty (mas) for pop prior. Derived from '
                              '--lvd_key distance uncertainty if not given; otherwise '
                              'defaults to 0.0001425 (Leo I).')
+    parser.add_argument('--use_euclid', action='store_true',
+                        help='Join the Euclid VIS quadrant images of the v1 run (only needed when the v1 run_config predates the '
+                             'ground_surveys key; otherwise the recorded surveys are joined automatically; 2026-11-12).')
+    parser.add_argument('--euclid_dir', type=str, default='/home/jupyter-kmckinnon/data_bootes/bp3m/euclid')
+    parser.add_argument('--euclid_prior_inflate', type=float, default=10.0)
+    parser.add_argument('--euclid_tag', type=str, default=None, help='Euclid product tag of the v1 run (label euclid_<tag>)')
     parser.add_argument('--fit_plx_offset', action='store_true',
                         help='Fit ONE shared parallax zero-point offset for the field (member prior N(plx_pop + delta, sigma_plx_tot^2); '
                              'delta re-estimated from the members\' free posteriors after every solve; user 2026-10-20).')
@@ -4815,6 +5172,8 @@ def main(argv=None):
         sigma_pm=_sigma_pm,
         plx_pop=_plx_pop,
         fit_plx_offset=bool(getattr(args, 'fit_plx_offset', False)),
+        use_euclid=bool(getattr(args, 'use_euclid', False)), euclid_dir=getattr(args, 'euclid_dir', None),
+        euclid_prior_inflate=float(getattr(args, 'euclid_prior_inflate', 10.0)), euclid_tag=getattr(args, 'euclid_tag', None),
         plx_offset_prior_sigma=float(getattr(args, 'plx_offset_prior_sigma', 0.1)),
         sigma_plx_tot=_sigma_plx_tot,
         mu_pop_prior_sigma=_mu_pop_prior_sigma,
