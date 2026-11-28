@@ -978,6 +978,11 @@ def main():
             print(f'  hst_noise_model (config.toml default): {args.hst_noise_model}')
     from bp3m.hst_noise import set_model as _hn_set
     args.hst_noise_model = _hn_set(args.hst_noise_model)
+    # 11-28 (audit A18): append the gauge BEFORE the prior-model consistency check (it compared the gauge-less spec, so
+    # --pos_corr_gauge together with --hst_prior_model always raised)
+    if args.pos_corr_model and getattr(args, 'pos_corr_gauge', None) not in (None, 'none') and '#gauge=' not in str(args.pos_corr_model):
+        args.pos_corr_model = f'{args.pos_corr_model}#gauge={args.pos_corr_gauge}'
+        print(f'  pos_corr_model with gauge fix: {args.pos_corr_model}')
     if args.hst_prior_model is None:
         args.hst_prior_model = _config_value('hst_prior_model')
     from bp3m.hst_prior import set_model as _hp_set, check_consistent as _hp_check

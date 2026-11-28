@@ -4997,6 +4997,9 @@ def main(argv=None):
                         help='Gaussian prior width on μ_pop (mas/yr). If --lvd_key provides '
                              'a literature PM uncertainty, set to 3× that value; otherwise '
                              'defaults to 0.5.')
+    parser.add_argument('--ack_legacy_reference_domain', action='store_true',
+                        help='Acknowledge that the source run_config predates the Gaia reference-domain record while this '
+                             'pop fit applies the cut (11-28, audit A9: hard error otherwise)')
     parser.add_argument('--lvd_key', type=str, default=None,
                         help='Local Volume Database key (e.g. "leo_1", "ngc_0055") to '
                              'automatically derive plx_pop, sigma_plx_tot, mu_pop_init, and '

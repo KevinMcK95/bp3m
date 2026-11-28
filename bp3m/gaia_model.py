@@ -223,6 +223,25 @@ def check_zp_consistency():
     check_model_copies()
 
 
+ENV_ACK_DOMAIN = 'BP3M_ACK_LEGACY_REFERENCE_DOMAIN'
+
+
+def check_reference_domain_record(upstream_cfg, stage: str, upstream: str):
+    """11-28 (audit A9): this stage applies the reference-domain cut (a model copy is in use) but the upstream run_config
+    predates the 'gaia_reference_domain' record: that alignment may have run WITHOUT the cut (committed gaia-model code
+    skipped it -- the Leo I 41 uas/yr item), so the two stages would see different Gaia reference stars.  Hard error unless
+    acknowledged explicitly (--ack_legacy_reference_domain -> BP3M_ACK_LEGACY_REFERENCE_DOMAIN=1)."""
+    if upstream_cfg is None or model_copy() is None or 'gaia_reference_domain' in upstream_cfg:
+        return
+    if os.environ.get(ENV_ACK_DOMAIN) == '1':
+        print(f"  WARNING: {stage}: the {upstream} run_config.json predates the gaia_reference_domain record; this stage "
+              f"applies the reference-domain cut ({ENV_ACK_DOMAIN}=1 acknowledges the possible mismatch)")
+        return
+    raise SystemExit(f"{stage}: this stage applies the Gaia reference-domain cut ({model_copy()}) but the {upstream} "
+                     f"run_config.json predates its record (gaia_reference_domain): the alignment may have run without the "
+                     f"cut.  Re-align, or acknowledge with --ack_legacy_reference_domain ({ENV_ACK_DOMAIN}=1).")
+
+
 def resolve_inherited(cli_spec, upstream_cfg: "dict | None", stage: str, upstream: str) -> GaiaModel:
     """The model for a downstream stage (v2, pop-fits): the CLI value if given, else the one recorded in the upstream
     run_config.json.  A CLI value that differs from a recorded upstream model is a hard error (a Gaia-model change is an
@@ -246,6 +265,7 @@ def resolve_inherited(cli_spec, upstream_cfg: "dict | None", stage: str, upstrea
     set_current(m)
     resolve_inherited_package(upstream_cfg, stage, upstream)     # 11-20: the upstream alignment's model package (or none)
     check_zp_consistency()                  # call resolve_inherited_files BEFORE this (override files must be set)
+    check_reference_domain_record(upstream_cfg, stage, upstream)
     if not m.is_default:
         print(f"  {stage}: Gaia model {m.spec}")
     return m
