@@ -467,8 +467,10 @@ def _parse_args():
                          'galaxies are astrometry-only (user 2026-11-15)')
     eu.add_argument('--euclid_prior_inflate', type=float, default=10.0,
                     help='Euclid quadrant-prior widths = this x the store constants (EuclidStore.quad_sigma_*; default 10)')
-    eu.add_argument('--euclid_gaia_model', type=str, default='v3real4c',
-                    help='corrected Gaia tables used to align the Euclid exposures (default v3real4c)')
+    eu.add_argument('--euclid_gaia_model', type=str, default=None,
+                    help='corrected Gaia tables used to align the Euclid exposures.  Default (11-28): the run\'s own corrected '
+                         'Gaia model (the old default v3real4c is gone); a value that differs from the run\'s or from the '
+                         'store\'s prep.json gaia_model is a hard error')
     eu.add_argument('--euclid_anchor', action='store_true',
                     help='11-17 (src_1117_eanchor): Euclid-anchored HST images -- sets BP3M_EUCLID_ANCHOR=1: HST images whose Gaia '
                          'cross-match failed (euclid_recovered) or whose Gaia frame the calibrated Euclid store rejects (euclid_rescued) '
@@ -1652,7 +1654,16 @@ def main():
         from bp3m.pipeline.euclid_store import EuclidStore, prepare_field as _eu_prep
         from bp3m.pipeline.cross_match_ground import run_cross_match_ground
         print('\n' + '─' * 50 + '\nStep 4f: Euclid DR1 VIS prep\n' + '─' * 50)
-        _eroot = _eu_prep(output_dir, field, euclid_dir=args.euclid_dir, gaia_model=args.euclid_gaia_model)
+        # 11-28: the Euclid Gaia model = the run's (resolve_euclid_gaia_model: CLI / store prep.json must agree); a CALIBRATED
+        # store (t13j / t14x / t14x2: files symlinked into the camera store) is used as it is, never re-prepared
+        from bp3m.pipeline.euclid_store import is_calibrated_store as _eu_cal, resolve_euclid_gaia_model as _eu_gm
+        _eroot0 = Path(args.euclid_dir) / 'bp3m' / field
+        args.euclid_gaia_model = _eu_gm(args.euclid_gaia_model, _eroot0)
+        if _eroot0.exists() and _eu_cal(_eroot0):
+            print(f'  Euclid store {_eroot0} is calibrated: prep not rebuilt (Gaia model {args.euclid_gaia_model})')
+            _eroot = _eroot0
+        else:
+            _eroot = _eu_prep(output_dir, field, euclid_dir=args.euclid_dir, gaia_model=args.euclid_gaia_model)
         _eu_units = __import__('pandas').read_csv(Path(_eroot) / 'units.csv')
         run_cross_match_ground(
             EuclidStore(_eroot, tag=getattr(args, 'euclid_tag', None)), output_dir=output_dir, field_name=field, pointings=args.pointings,

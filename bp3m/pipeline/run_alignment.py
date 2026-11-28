@@ -317,7 +317,10 @@ def run_alignment(  # noqa: C901
             from bp3m.pipeline.euclid_store import EuclidStore
             _ground.append((EuclidStore(_eroot, tag=euclid_tag), euclid_prior_inflate))
         else:
-            print(f'  use_euclid: no Euclid prep at {_eroot} — run Step 4f first')
+            raise SystemExit(f'--use_euclid: no Euclid prep at {_eroot} (units.csv) -- run Step 4f first '
+                             f'(11-28: no silent fit without Euclid)')
+    elif use_euclid:
+        raise SystemExit('--use_euclid without --euclid_dir')
     if _ground and not _tel_hst(_tel):
         imgs, filtered_spi, gaia_catalog, _maps = _tel_join(data_root, field_name, gaia_catalog, _ground)
         star_id_to_idx, image_names, star_in_image = _maps

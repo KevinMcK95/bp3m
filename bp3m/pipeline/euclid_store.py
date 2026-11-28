@@ -162,9 +162,27 @@ def _affine_fit(xp, yp, xg, yg, w):
     return px, py, s, rx, ry
 
 
-def prepare_field(output_dir, field, euclid_dir=DEFAULT_ROOT, gaia_model='v3real4c', force=False, verbose=True):
-    """Build <euclid_dir>/bp3m/<field>/ from the downloaded catalogues of the field manifest.  Returns the field root."""
+def _no_link(p):
+    if Path(p).is_symlink():
+        raise RuntimeError(f'euclid prepare_field: {p} is a symlink: refusing to write through it')
+
+
+def prepare_field(output_dir, field, euclid_dir=DEFAULT_ROOT, gaia_model=None, force=False, verbose=True):
+    """Build <euclid_dir>/bp3m/<field>/ from the downloaded catalogues of the field manifest.  Returns the field root.
+    gaia_model is required (11-28: the v3real4c default is gone); exposures reused from an existing prep must have been
+    aligned with the same Gaia model (hard error otherwise -- rebuild with force=True)."""
+    if not gaia_model:
+        raise ValueError('euclid prepare_field: gaia_model is required (--euclid_gaia_model)')
     output_dir, euclid_dir = Path(output_dir), Path(euclid_dir)
+    # 11-28 (Euclid agent, item 2): a calibrated store's units.csv / prep.json / quads / matched_gaia are (symlinks into) the
+    # camera store; rewriting them would corrupt it and drop its 'calibrated' record.  Refuse, and never write through a link.
+    _root0 = euclid_dir / 'bp3m' / field
+    if _root0.exists() and is_calibrated_store(_root0):
+        raise RuntimeError(f'euclid prepare_field: {_root0} is a CALIBRATED store (t13 / t14x / t14x2): its prep is not rebuilt '
+                           f'here (use it as it is)')
+    for _n in ('', 'units.csv', 'prep.json', 'quads', 'matched_gaia'):
+        if (_root0 / _n).is_symlink():
+            raise RuntimeError(f'euclid prepare_field: {_root0 / _n} is a symlink: refusing to write through it')
     man = euclid_dir / 'fields' / field / 'euclid_frames.csv'
     if not man.exists():
         raise FileNotFoundError(f'{field}: no Euclid manifest {man} (run euclid_fetch.py {field} first)')
@@ -183,6 +201,10 @@ def prepare_field(output_dir, field, euclid_dir=DEFAULT_ROOT, gaia_model='v3real
         unit = unit_of(*mt.groups())
         if old is not None and unit in set(old.unit) and (root / 'quads' / f'{unit}.parquet').exists() \
                 and str(old.set_index('unit').loc[unit, 'cat_file']) == r.cat_file:
+            _gm_old = old.set_index('unit').loc[unit].get('gaia_model') if 'gaia_model' in old.columns else None
+            if _gm_old is not None and str(_gm_old) != str(gaia_model):
+                raise RuntimeError(f'{field}: Euclid exposure {unit} was prepared with Gaia model {_gm_old}, not '
+                                   f'{gaia_model} (--euclid_gaia_model); rebuild the prep (force) instead of mixing models')
             U.append(old.set_index('unit').loc[unit].to_dict() | {'unit': unit}); continue
         meta, Q = _read_exposure(cat)
         if unit_of(meta['obs'], meta['dith'], meta['expn']) != unit:
@@ -222,6 +244,7 @@ def prepare_field(output_dir, field, euclid_dir=DEFAULT_ROOT, gaia_model='v3real
         xa = prm_x[0] * px + prm_x[1] * py + prm_x[2]; ya = prm_y[0] * px + prm_y[1] * py + prm_y[2]
         Q['ra_al'], Q['dec_al'] = _ignom(xa, ya, meta['ra0'], meta['dec0'])
         Q['saturated_cut'] = Q.mag < mag_sat
+        _no_link(root / 'quads' / f'{unit}.parquet'); _no_link(root / 'matched_gaia' / f'{unit}.parquet')
         Q.drop(columns=['err_a', 'err_b', 'err_th']).to_parquet(root / 'quads' / f'{unit}.parquet')
         mg = pd.DataFrame({'det': Q.det.to_numpy()[C.i][keep], 'src_index': Q.src_index.to_numpy()[C.i][keep],
                            'gaia_source_id': G.source_id.to_numpy()[C.gi][keep].astype(str)})
@@ -236,11 +259,113 @@ def prepare_field(output_dir, field, euclid_dir=DEFAULT_ROOT, gaia_model='v3real
         if verbose:
             print(f'  euclid prep [{k}/{len(M)}] {unit} ({meta["exptime"]:.0f} s): {len(Q)} detections, {int(keep.sum())}/{len(C)} '
                   f'Gaia calibrators, rms {rms:.1f} mas/axis, MAG_PSF sat cut {mag_sat:.2f}', flush=True)
+    _no_link(root / 'units.csv'); _no_link(root / 'prep.json')
     pd.DataFrame(U).sort_values('unit').to_csv(root / 'units.csv', index=False)
     (root / 'prep.json').write_text(json.dumps(dict(field=field, gaia_model=gaia_model, n_units=len(U), manifest=str(man),
                                                     distortion='pipeline TPV (ALPHAPSF/DELTAPSF); bp3m fits linear terms',
                                                     usable_G=USABLE_G, point_spread=POINT_SPREAD), indent=1))
     return root
+
+
+CAL_T14X2 = 'calibration_t14x2.json'
+_FLOOR_RE = re.compile(r'BP3M_EUCLID_FLOOR_MAS\s*=\s*([0-9.eE+-]+)')
+
+
+def store_floor_mas(root):
+    """The detection floor [mas] a calibrated store was built for (11-28, E3): t13.json 'floor_env' and / or
+    calibration_t14x2.json 'floor_env_required' ('BP3M_EUCLID_FLOOR_MAS=<v> ...': the calibrated covariances already carry the
+    error model, so the 2 mas first-look default would double count).  None when the store declares none; an unparsed value
+    or two declarations that disagree are errors."""
+    vals = []
+    for name, key in (('t13.json', 'floor_env'), (CAL_T14X2, 'floor_env_required')):
+        f = Path(root) / name
+        if not f.exists():
+            continue
+        fe = json.loads(f.read_text()).get(key)
+        if fe in (None, ''):
+            continue
+        m = _FLOOR_RE.match(str(fe).strip())
+        if m is None:
+            raise ValueError(f'{f}: unparsed {key} {fe!r} (expected BP3M_EUCLID_FLOOR_MAS=<mas>)')
+        vals.append((name, float(m.group(1))))
+    if len({v for _, v in vals}) > 1:
+        raise ValueError(f'{root}: the store declares different floors {vals}')
+    return vals[0][1] if vals else None
+
+
+def is_calibrated_store(root) -> bool:
+    """A calibrated (camera-model) store: t13.json / calibration_t14x2.json present, a 'calibrated' key in prep.json, or
+    units.csv / prep.json / quads / matched_gaia symlinked into another (camera) store."""
+    r = Path(root)
+    if (r / 't13.json').exists() or (r / CAL_T14X2).exists():
+        return True
+    if any((r / n).is_symlink() for n in ('units.csv', 'prep.json', 'quads', 'matched_gaia')):
+        return True
+    try:
+        return 'calibrated' in json.loads((r / 'prep.json').read_text())
+    except (FileNotFoundError, ValueError):
+        return False
+
+
+def run_gaia_tag():
+    """The run's corrected-Gaia table tag (the <model> of Gaia/corrected*/..._gaiacorr_<model>.csv in the override list), or
+    None when the run uses no corrected tables.  Mixed tags are an error."""
+    from bp3m.gaia_model import override_files
+    tags = {m.group(1) for m in (re.search(r'_gaiacorr_(.+)\.csv$', str(p)) for p in (override_files() or [])) if m}
+    if len(tags) > 1:
+        raise ValueError(f'the run\'s Gaia tables mix models: {sorted(tags)}')
+    return next(iter(tags), None)
+
+
+def resolve_euclid_gaia_model(cli_value, root):
+    """11-28 (Euclid agent, item 3): --euclid_gaia_model defaults to the RUN's corrected-Gaia model; an explicit value must
+    equal it, and an existing store prep (prep.json gaia_model) must equal it too (hard errors)."""
+    run = run_gaia_tag()
+    if cli_value is not None and run is not None and str(cli_value) != run:
+        raise SystemExit(f'--euclid_gaia_model {cli_value} differs from the run\'s Gaia model {run}')
+    gm = cli_value if cli_value is not None else run
+    if gm is None:
+        raise SystemExit('--use_euclid: no corrected Gaia tables in this run and no --euclid_gaia_model (the Euclid exposures '
+                         'must be aligned to a named Gaia model)')
+    pj = Path(root) / 'prep.json'
+    if pj.exists():
+        rec = json.loads(pj.read_text()).get('gaia_model')
+        if rec is not None and str(rec) != str(gm):
+            raise SystemExit(f'Euclid store {root}: prep.json gaia_model {rec} differs from {gm}')
+    return gm
+
+
+def check_store_provenance(root, label='euclid'):
+    """11-28 (Euclid agent, item 5): a store with calibration_t14x2.json must be NEP-only (nep_only true) and aligned to the
+    run's Gaia model (hard errors).  Older calibrated stores (t13j / t14x, no calibration_t14x2.json) keep working with a
+    WARNING.  Returns the calibration record (digest) or None."""
+    f = Path(root) / CAL_T14X2
+    if not f.exists():
+        if is_calibrated_store(root):
+            print(f'  WARNING: Euclid store {root} has no {CAL_T14X2}: its calibration provenance (camera / error model / '
+                  f'NEP-only training / Gaia model) can NOT be verified')
+        return None
+    c = json.loads(f.read_text())
+    if c.get('nep_only') is not True:
+        raise ValueError(f'{f}: nep_only is {c.get("nep_only")!r}: the camera / error model must be trained on NEP only')
+    run = run_gaia_tag()
+    gm = c.get('gaia_model')
+    if gm is None or run is None or str(gm) != str(run):
+        raise ValueError(f'{f}: store Gaia model {gm} differs from the run\'s {run}')
+    return calibration_digest(root)
+
+
+def calibration_digest(root):
+    """run_config record of a store's calibration_t14x2.json: ids, the sha256 of every input (camera, pixel base, E1, F8 /
+    E2 table, ...) and of every output quad file (None when the file is absent)."""
+    f = Path(root) / CAL_T14X2
+    if not f.exists():
+        return None
+    c = json.loads(f.read_text())
+    return {'file': str(f.resolve()), 'name': c.get('name'), 'gaia_model': c.get('gaia_model'), 'camera_id': c.get('camera_id'),
+            'error_model_id': c.get('error_model_id'), 'nep_only': c.get('nep_only'),
+            'inputs': {str(i.get('role')): i.get('sha256') for i in (c.get('inputs') or [])},
+            'output_quads': c.get('output_quads')}
 
 
 class EuclidStore:
@@ -265,14 +390,29 @@ class EuclidStore:
         # measured detection floor (11-15 errcal: 0.75 mas, inflation 1, flat in magnitude): BP3M_EUCLID_FLOOR_MAS overrides the
         # 11-12 first-look 2.0 mas; recorded on the instance so run logs show it
         import os as _os
-        if _os.environ.get('BP3M_EUCLID_FLOOR_MAS'):
-            self.pos_floor_mas = float(_os.environ['BP3M_EUCLID_FLOOR_MAS'])
+        # 11-28 (audit E3): a calibrated store says which floor its error model was built for (t13.json 'floor_env', e.g.
+        # 'BP3M_EUCLID_FLOOR_MAS=0': the calibrated errors already include it).  That value is used; an environment value
+        # that differs is a hard error (before, a missing env silently added the 2 mas first-look floor on top).
+        self.store_floor_mas = store_floor_mas(self.root)
+        _env = _os.environ.get('BP3M_EUCLID_FLOOR_MAS')
+        if self.store_floor_mas is None and is_calibrated_store(self.root):
+            raise ValueError(f'EuclidStore {self.root}: a calibrated store that declares no floor (t13.json floor_env / '
+                             f'{CAL_T14X2} floor_env_required): the 2 mas default would double count its error model')
+        if self.store_floor_mas is not None:
+            if _env not in (None, '') and abs(float(_env) - self.store_floor_mas) > 1e-12:
+                raise ValueError(f'EuclidStore {self.root}: BP3M_EUCLID_FLOOR_MAS={_env} differs from the store calibration\'s '
+                                 f'declared floor ({self.store_floor_mas:g} mas)')
+            self.pos_floor_mas = self.store_floor_mas
+            print(f'  EuclidStore: position floor {self.pos_floor_mas:g} mas (store calibration\'s declared floor)')
+        elif _env:
+            self.pos_floor_mas = float(_env)
             print(f'  EuclidStore: position floor {self.pos_floor_mas:g} mas (BP3M_EUCLID_FLOOR_MAS)')
         if self.tag:
             import re as _re
             if not _re.fullmatch(r'[A-Za-z][A-Za-z0-9]*', self.tag) or _re.fullmatch(r'v\d+', self.tag):
                 raise ValueError(f'euclid tag must be alphanumeric, start with a letter and not look like a version (v<N>), got {tag!r}')
             self.label = f'euclid_{self.tag}'
+        self.calibration = check_store_provenance(self.root)      # 11-28: NEP-only + run's Gaia model, or a WARNING
         self.units = pd.read_csv(self.root / 'units.csv').set_index('unit')
         self._q, self._fp, self._tele = {}, {}, {}
 

@@ -209,12 +209,13 @@ def join_ground(data_root, field_name, imgs, filtered_spi, gaia_catalog, stores,
                          .rename(columns={'source_id': 'Gaia_id',
                                           'ref_epoch': 'Gaia_time'})
                          .reindex(columns=gaia_catalog.columns))
-                if _os.environ.get('BP3M_READMIT_DOMAIN', '') == '1':
-                    # 11-16 (src_1116_gonly) FIX, opt-in: the re-admitted rows never went through the reference-domain cut of
-                    # load_image_data_flc (11-11 rule: no Gaia astrometry of out-of-domain 5p/6p stars) -> Hor I cfx: 354 of the
-                    # 2,531 re-admitted rows kept out-of-domain astrometry.  Same cut here (bp3m.gaia_model.apply_reference_domain).
-                    from bp3m.gaia_model import apply_reference_domain as _ard
-                    _gadd = _ard(_gadd.reset_index(drop=True), f'{field_name} re-admitted ground-only Gaia rows')
+                # 11-16 (src_1116_gonly) FIX: the re-admitted rows never went through the reference-domain cut of
+                # load_image_data_flc (11-11 rule: no Gaia astrometry of out-of-domain 5p/6p stars) -> Hor I cfx: 354 of the
+                # 2,531 re-admitted rows kept out-of-domain astrometry.  Same cut here (bp3m.gaia_model.apply_reference_domain).
+                # 11-28 (audit E2): UNCONDITIONAL (it was opt-in with BP3M_READMIT_DOMAIN=1, which 177 / 219 runs_111x HST+Euclid
+                # jobs lacked while their run_config claimed the cut); no-op without a Gaia model copy
+                from bp3m.gaia_model import apply_reference_domain as _ard
+                _gadd = _ard(_gadd.reset_index(drop=True), f'{field_name} re-admitted ground-only Gaia rows')
                 gaia_catalog = _pd_c.concat([gaia_catalog, _gadd],
                                             ignore_index=True)
                 print(f'  use_ground: {len(_gadd)} ground-only Gaia stars '

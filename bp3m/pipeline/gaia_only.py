@@ -83,7 +83,8 @@ def config_from_env() -> "dict | None":
 
 
 def readmit_domain_on() -> bool:
-    return os.environ.get(ENV_READMIT_DOMAIN, '') == '1'
+    """11-28 (audit E2): the re-admitted-row domain cut is unconditional; BP3M_READMIT_DOMAIN no longer switches it."""
+    return True
 
 
 def _sep_deg(ra1, dec1, ra0, dec0):

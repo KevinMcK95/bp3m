@@ -2726,10 +2726,15 @@ def run_pop_fit(
             _gs = v1_cfg.get('ground_surveys') or []
             if not _gs and use_euclid:
                 _gs = [dict(label=('euclid_' + euclid_tag) if euclid_tag else 'euclid', root=str(Path(euclid_dir) / 'bp3m' / field_name), prior_inflate=euclid_prior_inflate)]
+            for _g in _gs:                       # 11-28: a store without its prep is a hard error (no silent HST-only pop fit)
+                if not (Path(_g['root']) / 'units.csv').exists():
+                    raise SystemExit(f"pop fit: ground store {_g['label']} has no prep at {_g['root']} (units.csv)")
             if _gs:
                 from bp3m.pipeline.ground_join import join_ground, stores_from_config
+                _stores_pf = stores_from_config(_gs)
+                check_euclid_stores(v1_cfg, [st for st, _i in _stores_pf], bp3m_dir.name)   # 11-28: same store calibration
                 imgs, filtered_spi, gaia_catalog, _maps = join_ground(
-                    data_root, field_name, imgs, filtered_spi, gaia_catalog, stores_from_config(_gs), _floor,
+                    data_root, field_name, imgs, filtered_spi, gaia_catalog, _stores_pf, _floor,
                     pos_corr_table=_pct, pos_corr_model=pos_corr_model)
                 if _maps is not None:
                     star_id_to_idx, image_names, star_in_image = _maps
