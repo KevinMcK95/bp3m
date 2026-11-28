@@ -209,6 +209,80 @@ def inherit_hst_settings(bp3m_dir) -> dict:
     return res
 
 
+def inherit_alignment_settings(bp3m_dir, stage='bp3m-cte', pos_err_floor=None, legacy_floor=0.05) -> dict:
+    """11-28 (audit A7 / A8 / F7): EVERY setting a standalone CTE / rotation stage must share with the alignment it starts
+    from, as run_pop_fit inherits them: the result-affecting BP3M_* environment and model files (hard error on a
+    difference), the Gaia model + files (resolve_inherited_files + resolve_inherited, which runs check_zp_consistency),
+    the HST noise / prior / sibling settings (inherit_hst_settings), the learned GDC correction + gauge and the pseudo-GDC
+    table, pos_err_floor, the CLI-level prior widths and the 8p chip-offset layout.
+
+    pos_err_floor: a CLI value (None = inherit).  It must equal the recorded one (hard error otherwise).
+    No run_config at all / keys missing (old alignments): the stage's pre-11-28 behaviour (no correction, no table, the
+    stage's own floor legacy_floor, solver default widths, 6p) with a WARNING.
+    Returns dict(cfg, pos_corr_model, pos_corr_table, pos_err_floor, fit_chip_offset, prior_kw, hst)."""
+    import json as _json
+    from bp3m import run_provenance as _prov
+    from bp3m.gaia_model import resolve_inherited, resolve_inherited_files
+    from bp3m.hst_prior import check_models_consistent
+    p = Path(bp3m_dir) / 'run_config.json'
+    up = Path(bp3m_dir).name
+    _prov.announce_gaia_env(stage)
+    if p.exists():
+        try:
+            cfg = _json.load(open(p))
+        except Exception as e:
+            raise SystemExit(f'{stage}: unreadable {p}: {e}')
+    else:
+        cfg = None
+        print(f'  WARNING: {stage}: no run_config.json in {bp3m_dir}: nothing inherited (pre-11-28 behaviour)')
+    if cfg is not None:
+        _prov.check_upstream(cfg, stage, up)
+        resolve_inherited_files(None, cfg, stage, up)
+        resolve_inherited(None, cfg, stage, up)
+    hst = inherit_hst_settings(bp3m_dir)
+    c = cfg or {}
+    pcm = c.get('pos_corr_model') or None
+    pct = c.get('pos_corr_table') or None
+    if 'pos_err_floor' in c:
+        rec = float(c['pos_err_floor'])
+        if pos_err_floor is not None and abs(float(pos_err_floor) - rec) > 1e-12:
+            raise SystemExit(f'{stage}: --pos_err_floor {pos_err_floor} differs from the {up} alignment\'s {rec}')
+        floor = rec
+    else:
+        floor = float(pos_err_floor) if pos_err_floor is not None else float(legacy_floor)
+        if cfg is not None:
+            print(f'  WARNING: {stage}: {up} run_config records no pos_err_floor: {floor} (not verifiable)')
+    try:
+        check_models_consistent(pcm)
+    except ValueError as e:
+        raise SystemExit(f'{stage}: {e}')
+    hp = c['prior_hyperparams_cli'] if 'prior_hyperparams_cli' in c else (c.get('prior_hyperparams') or {})
+    if cfg is not None and 'prior_hyperparams_cli' not in c:
+        print(f'  WARNING: {stage}: {up} run_config has no prior_hyperparams_cli (pre-11-27): its resolved global widths are used')
+    prior_kw = {k_out: hp[k_in] for k_in, k_out in (
+        ('sigma_rot_deg', 'prior_sigma_rot_deg'), ('sigma_scale', 'prior_sigma_scale'),
+        ('sigma_skew', 'prior_sigma_skew'), ('sigma_pointing_mas', 'prior_sigma_pointing'),
+        ('sigma_pair_rot_deg', 'prior_sigma_pair_rot_deg'), ('sigma_pair_scale', 'prior_sigma_pair_scale'),
+        ('sigma_pair_skew', 'prior_sigma_pair_skew'), ('sigma_pair_pointing_mas', 'prior_sigma_pair_pointing'),
+        ('use_pair_prior', 'use_pair_prior'), ('sigma_chip_px', 'prior_sigma_chip_px')) if hp.get(k_in) is not None}
+    out = dict(cfg=cfg, pos_corr_model=pcm, pos_corr_table=pct, pos_err_floor=floor,
+               fit_chip_offset=bool(c.get('fit_chip_offset', False)), prior_kw=prior_kw, hst=hst)
+    print(f"  {stage}: settings from {up}: pos_corr_model={pcm or 'none'}, pos_corr_table={'yes' if pct else 'none'}, "
+          f"pos_err_floor={floor}, fit_chip_offset={out['fit_chip_offset']}, prior widths {prior_kw or 'default'}")
+    return out
+
+
+def inherited_record(inh: dict) -> dict:
+    """run_config entries of what inherit_alignment_settings resolved (11-28: recorded by the CTE / rotation stages)."""
+    from bp3m import run_provenance as _prov
+    return {'pos_corr_model': inh['pos_corr_model'], 'pos_corr_table': inh['pos_corr_table'],
+            'pos_err_floor': inh['pos_err_floor'], 'fit_chip_offset': inh['fit_chip_offset'],
+            'prior_hyperparams_cli_inherited': inh['prior_kw'],
+            **__import__('bp3m.gaia_model', fromlist=['provenance']).provenance(),
+            **__import__('bp3m.hst_prior', fromlist=['current_settings']).current_settings(),
+            'bp3m_env': _prov.env_record()}
+
+
 def _chip_from_image(img: str) -> str | None:
     """Return 'hi', 'lo', or None for merged (unsplit) images."""
     if img.endswith('_hi'):
@@ -4527,7 +4601,7 @@ def run_alignment_cte(
     influence_floor_sr: float | None = None,
     influence_floor_sd: float = 3.0,
     hst_pm_sigma_diffuse: float = 100.0,
-    pos_err_floor: float = 0.05,
+    pos_err_floor: "float | None" = None,          # 11-28: None = the alignment's (inherited)
     det_chi2_threshold: float | None = None,
     use_soft_weights: bool = False,
     student_t_nu: float = 50.0,
@@ -4585,8 +4659,11 @@ def run_alignment_cte(
     print(f"  n_iter_bp3m={n_iter_bp3m}  n_iter_cte={n_iter_cte}  "
           f"poly_order={poly_order}  clip_sigma={clip_sigma}")
 
-    # 11-28: the HST noise / prior model / sibling prior of the alignment this run warm-starts from (BP3M_results)
-    inherit_hst_settings(data_root / field_name / "BP3M_results")
+    # 11-28 (A7): every setting of the alignment this run warm-starts from (BP3M_results): GDC correction + table, floor,
+    # prior widths, 8p layout, Gaia model / files, HST noise / prior / sibling, environment + model files
+    _inh = inherit_alignment_settings(data_root / field_name / "BP3M_results", 'bp3m-cte', pos_err_floor=pos_err_floor,
+                                      legacy_floor=0.05)
+    pos_err_floor = _inh['pos_err_floor']
 
     # ── Load data (same as v2) ─────────────────────────────────────────────────
     print(f"\n  Loading v2 master catalog for '{field_name}'...")
@@ -4596,6 +4673,8 @@ def run_alignment_cte(
         hst_max_per_image=hst_max_per_image,
         pos_err_floor=pos_err_floor,
         det_chi2_threshold=det_chi2_threshold,
+        pos_corr_table=_inh['pos_corr_table'],
+        pos_corr_model=_inh['pos_corr_model'],
     )
 
     if not images:
@@ -4656,6 +4735,8 @@ def run_alignment_cte(
         imgs, filtered_spi, gaia_catalog,
         star_id_to_idx, image_names, star_in_image,
         poly_order=poly_order,
+        fit_chip_offset=_inh['fit_chip_offset'],       # 11-28 (A7): the alignment's layout and prior widths
+        **_inh['prior_kw'],
     )
 
     # ── Inject mag_inst into solver._img_data ─────────────────────────────────
@@ -4875,6 +4956,7 @@ def run_alignment_cte(
             "poly_order":    poly_order,
             "t_epoch0_yr":   t_epoch0_yr,
             "t_launch_yr":   t_launch_yr,
+            **inherited_record(_inh),                   # 11-28 (A7): what was inherited from BP3M_results
         },
     )
 
@@ -5012,7 +5094,7 @@ def run_alignment_joint_cte(
     hst_max_pm_unc: float = 5.0,
     hst_max_per_image: int = 100_000,
     hst_pm_sigma_diffuse: float = 100.0,
-    pos_err_floor: float = 0.05,
+    pos_err_floor: "float | None" = None,          # 11-28: None = the alignment's (inherited)
     det_chi2_threshold: float | None = None,
     bp3m_dir: Path | None = None,
     warmstart_only: bool = False,
@@ -5080,7 +5162,9 @@ def run_alignment_joint_cte(
     # choice as the warm start below)
     _ws_dir = next((d for d in (data_root / field_name / "BP3M_v2_results", data_root / field_name / "BP3M_results")
                     if (d / "image_transformations.csv").exists()), data_root / field_name / "BP3M_results")
-    inherit_hst_settings(_ws_dir)
+    # 11-28 (A7): every alignment setting of the warm-start run (see inherit_alignment_settings)
+    _inh = inherit_alignment_settings(_ws_dir, 'bp3m-joint-cte', pos_err_floor=pos_err_floor, legacy_floor=5e-3)
+    pos_err_floor = _inh['pos_err_floor']
 
     # ── Load data (identical to run_alignment_cte) ────────────────────────────
     print(f"\n  Loading v2 master catalog for '{field_name}'...")
@@ -5090,6 +5174,8 @@ def run_alignment_joint_cte(
         hst_max_per_image=hst_max_per_image,
         pos_err_floor=pos_err_floor,
         det_chi2_threshold=det_chi2_threshold,
+        pos_corr_table=_inh['pos_corr_table'],
+        pos_corr_model=_inh['pos_corr_model'],
     )
     if not images:
         raise RuntimeError(f"No usable images for '{field_name}'.")
@@ -5161,6 +5247,8 @@ def run_alignment_joint_cte(
         imgs, filtered_spi, gaia_catalog,
         star_id_to_idx, image_names, star_in_image,
         poly_order=poly_order,
+        fit_chip_offset=_inh['fit_chip_offset'],       # 11-28 (A7)
+        **_inh['prior_kw'],
     )
 
     _inject_mag_inst(solver, image_names, filtered_spi, gaia_catalog)
@@ -5618,6 +5706,8 @@ def run_alignment_joint_cte(
             "poly_order":      poly_order,
             "t_epoch0_yr":     t_epoch0_yr,
             "t_launch_yr":     t_launch_yr,
+            "warm_start_dir":  str(_ws_dir),
+            **inherited_record(_inh),                   # 11-28 (A7)
         },
     )
 

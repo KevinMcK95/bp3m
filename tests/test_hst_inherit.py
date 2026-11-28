@@ -128,7 +128,10 @@ def test_pop_fit_inherits_and_refuses_mismatch():
 
 
 def test_rotation_inherits_and_old_config_untouched():
-    _check_common(lambda c: RPR.inherit_hst_settings(c, c.get('pos_corr_model')), legacy_clears=False)
+    # 11-28 (audit F7, fix 7): the rotation path's legacy setting now MATCHES the pop fit's (a pre-11-28 run_config ->
+    # noise model, prior model and sibling prior all off + WARNING), so legacy_clears=True like test_pop_fit_*.  It was
+    # False (process state kept) when the rotation path had its own legacy rule.
+    _check_common(lambda c: RPR.inherit_hst_settings(c, c.get('pos_corr_model')), legacy_clears=True)
 
 
 def test_cte_standalone_inherits_from_warm_start_run_config():

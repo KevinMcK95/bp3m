@@ -439,12 +439,13 @@ def compute_rotation_offsets_jacobian(
 # The 4D extension for free f/θ is deferred.
 
 def inherit_hst_settings(v1_cfg, pos_corr_model, upstream='BP3M_results'):
-    """11-28: as run_pop_fit.inherit_hst_settings, but a pre-11-28 run_config leaves the process state untouched (this
-    path never set these before) + a WARNING."""
-    from bp3m.hst_prior import inherit_settings, check_consistent
-    res = inherit_settings(v1_cfg, 'bp3m-pop-fit-rotation', upstream)
-    if res['hst_prior_model'] and 'hst_prior_model' in (v1_cfg or {}):   # inherited widths: only with their correction model
-        check_consistent(pos_corr_model)
+    """11-28: exactly as run_pop_fit.inherit_hst_settings (audit F7: the rotation path's legacy setting now matches the pop
+    fit's): a pre-11-28 run_config gets the pop fit's pre-11-28 behaviour (noise model, prior model and sibling prior all
+    off) + a WARNING; the prior widths and the noise model must match the correction model."""
+    from bp3m.hst_prior import inherit_settings, check_models_consistent
+    res = inherit_settings(v1_cfg, 'bp3m-pop-fit-rotation', upstream,
+                           legacy={'hst_noise_model': None, 'hst_prior_model': None, 'hst_sibling_prior': False})
+    check_models_consistent(pos_corr_model)
     return res
 
 
@@ -1218,6 +1219,14 @@ def run_pop_fit_rotation(
         )
     with open(_cfg_path) as _f:
         v1_cfg = json.load(_f)
+    # 11-28 (audit A8 / F7): as run_pop_fit -- the alignment's result-affecting environment and model files, and its Gaia
+    # model + files (resolve_inherited_files, then resolve_inherited, which runs check_zp_consistency)
+    from bp3m import run_provenance as _prov
+    from bp3m.gaia_model import resolve_inherited as _gm_resolve, resolve_inherited_files as _gm_resolve_files
+    _prov.announce_gaia_env('bp3m-pop-fit-rotation')
+    _prov.check_upstream(v1_cfg, 'bp3m-pop-fit-rotation', bp3m_dir.name)
+    _gm_resolve_files(None, v1_cfg, 'bp3m-pop-fit-rotation', bp3m_dir.name)
+    _gm_resolve(None, v1_cfg, 'bp3m-pop-fit-rotation', bp3m_dir.name)
 
     # Mirror the source run's position corrections unless overridden, so the rotation fit loads
     # catalogues exactly the way the alignment did. 'none' disables. Ported from run_pop_fit
@@ -1226,10 +1235,9 @@ def run_pop_fit_rotation(
         pos_corr_table = v1_cfg.get('pos_corr_table')
     elif str(pos_corr_table).lower() == 'none':
         pos_corr_table = None
-    if pos_corr_model is None:
-        pos_corr_model = v1_cfg.get('pos_corr_model')
-    elif str(pos_corr_model).lower() == 'none':
-        pos_corr_model = None
+    # 11-28 (fix 6 / F7): the learned GDC correction must be the alignment's (as run_pop_fit; a differing CLI value errors)
+    from bp3m.pipeline.run_pop_fit import resolve_pos_corr_model_popfit as _rpcm
+    pos_corr_model = _rpcm(v1_cfg, pos_corr_model, bp3m_dir.name)
     if pos_corr_table:
         print(f"  pos_corr_table: {', '.join(Path(t).name for t in str(pos_corr_table).split(',') if t.strip())}")
     if pos_corr_model:
@@ -2179,6 +2187,14 @@ def run_pop_fit_rotation(
             'split_ccd': v1_split_ccd,
             'fit_chip_offset': v1_fit_chip_offset,
             **__import__('bp3m.hst_prior', fromlist=['current_settings']).current_settings(),   # 11-28 (inherited)
+            # 11-28 (A8): the inherited correction / floor / Gaia inputs and this stage's provenance
+            'source_alignment_dir': str(bp3m_dir),
+            'pos_corr_model': (str(pos_corr_model) if pos_corr_model else None),
+            'pos_corr_table': (str(pos_corr_table) if pos_corr_table else None),
+            'pos_err_floor': _floor,
+            'pos_err_floor_override': pos_err_floor,
+            **__import__('bp3m.gaia_model', fromlist=['provenance']).provenance(),
+            'bp3m_env': _prov.env_record(),
             'f_star_mult': float(f_current),
             'sigma_f_star_mult': None if np.isnan(sigma_f_final) else float(sigma_f_final),
             'theta_offset_deg': float(np.degrees(theta_current)),

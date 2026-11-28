@@ -72,7 +72,8 @@ def main():
     parser.add_argument('--hst_max_pm_unc', type=float, default=5.0)
     parser.add_argument('--hst_max_per_image', type=int, default=100_000)
     parser.add_argument('--hst_pm_sigma_diffuse', type=float, default=100.0)
-    parser.add_argument('--pos_err_floor', type=float, default=5e-3)
+    parser.add_argument('--pos_err_floor', type=float, default=None,
+                        help='default: the warm-start alignment\'s recorded floor (11-28; a differing value is a hard error)')
     parser.add_argument('--no_plots', action='store_true')
     parser.add_argument('--no_residual_plots', action='store_true',
                         help='Suppress per-image residual figures (produced by default)')

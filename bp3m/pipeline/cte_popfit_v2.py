@@ -888,6 +888,14 @@ def run_cte_v2(solver, image_names, stars_per_image, star_id_to_idx, solve_fn, m
         if getattr(solver, 'n_gz', 0):
             raise NotImplementedError('--cte_v2_method fixed_point does not handle the Gaia field-mode block (its '
                                       'conditioning solves move z); use the default newton method')
+        # 11-28 (audit F17): the legacy loop's model ignores every per-image alignment prior and the coupling priors
+        _pri = [img for img in image_names if solver._img_data.get(img) is not None
+                and np.any(np.asarray(solver._img_data[img]['C_r_prior_inv']) != 0)]
+        _cpl = bool(getattr(solver, '_sib_groups', None)) or bool(getattr(solver, '_euclid_groups', None))
+        if _pri or _cpl:
+            raise NotImplementedError(f"--cte_v2_method fixed_point ignores the image priors ({len(_pri)} image(s) with one)"
+                                      f"{' and the sibling / pair / Euclid-group coupling' if _cpl else ''}; use the default "
+                                      f"newton method")
         return _run_fixed_point(solver, image_names, stars_per_image, star_id_to_idx, solve_fn, member_sidx, mu_pop, r,
                                 a_arr, C_vT=C_vT, anchor_sidx=anchor_sidx, sigma_pm=sigma_pm, sigma_plx_tot=sigma_plx_tot,
                                 sigma_gamma=sigma_gamma, C_pop_prior_inv=C_pop_prior_inv, fix_r=fix_r, z_weights=z_weights,
