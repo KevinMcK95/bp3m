@@ -106,10 +106,16 @@ def test_field_rows_must_be_in_the_sample(tmp_path):
 
 
 def _n10_counts(F, seed=5):
-    """Synthetic all-source counts for every 5p/6p row with a PM (2p neighbours make them larger than local 5p/6p counts)."""
+    """Synthetic all-source counts for every 5p/6p row with a PM (2p neighbours make them larger than local 5p/6p counts),
+    then for every 2p row: since 11-08 (c0c1eb7, block_2p floor classes) gaia_corrected.build requires the all-source count
+    of the 2p rows too ('2p rows have no all-source n10 count'), as the server-side n10 cache provides it for every source.
+    The 5p/6p rows come first, so n.iloc[5:] still drops star rows (test_real3_needs_counts_and_its_own_kpos)."""
     r = np.random.default_rng(seed)
     f = F[F.astrometric_params_solved.isin([31, 95]) & F.pmra.notna()]
-    return pd.Series(r.integers(0, 40, len(f)), index=f.source_id.to_numpy(np.int64))
+    f2 = F[F.astrometric_params_solved == 3]
+    s5 = pd.Series(r.integers(0, 40, len(f)), index=f.source_id.to_numpy(np.int64))
+    s2 = pd.Series(r.integers(0, 40, len(f2)), index=f2.source_id.to_numpy(np.int64))
+    return pd.concat([s5, s2])
 
 
 def test_real3_uses_all_source_counts(tmp_path):
