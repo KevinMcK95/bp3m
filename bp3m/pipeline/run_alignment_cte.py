@@ -283,6 +283,7 @@ def inherited_record(inh: dict) -> dict:
             'prior_hyperparams_cli_inherited': inh['prior_kw'],
             **__import__('bp3m.gaia_model', fromlist=['provenance']).provenance(),
             **__import__('bp3m.hst_prior', fromlist=['current_settings']).current_settings(),
+            'hst_noise_readout': __import__('bp3m.hst_noise', fromlist=['readout_record']).readout_record(),     # 11-29
             'bp3m_env': _prov.env_record()}
 
 

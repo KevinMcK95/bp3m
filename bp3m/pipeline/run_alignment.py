@@ -1577,7 +1577,8 @@ def _save_results(output_dir, solver, images, gaia_catalog, image_names,
     # run_config never recorded them and v2 / pop fit could not inherit them.  Explicit run_config keys still win.
     from bp3m import hst_noise as _hn, hst_prior as _hp
     config.update({'hst_noise_model': _hn.model_path(), 'hst_prior_model': _hp.model_path(),
-                   'hst_sibling_prior': _hp.sibling_on()})
+                   'hst_sibling_prior': _hp.sibling_on(),
+                   'hst_noise_readout': _hn.readout_record()})        # 11-29 (starHF3): readout-distance term in use?
     if run_config:
         config.update(run_config)
     from bp3m.command_record import write_command_record

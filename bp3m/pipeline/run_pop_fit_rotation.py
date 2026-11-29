@@ -2190,6 +2190,7 @@ def run_pop_fit_rotation(
             'split_ccd': v1_split_ccd,
             'fit_chip_offset': v1_fit_chip_offset,
             **__import__('bp3m.hst_prior', fromlist=['current_settings']).current_settings(),   # 11-28 (inherited)
+            'hst_noise_readout': __import__('bp3m.hst_noise', fromlist=['readout_record']).readout_record(),     # 11-29 (starHF3)
             # 11-28 (A8): the inherited correction / floor / Gaia inputs and this stage's provenance
             'source_alignment_dir': str(bp3m_dir),
             'pos_corr_model': (str(pos_corr_model) if pos_corr_model else None),

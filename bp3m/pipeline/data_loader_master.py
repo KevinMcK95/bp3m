@@ -308,6 +308,8 @@ def _load_fits_catalog(cat_path: Path) -> dict | None:
             # learned GDC correction inputs (pos_corr_basis.bias reads x, y, chip_ext, mag, sky)
             "chip_ext": (tbl["chip_ext"].astype(int) if "chip_ext" in tbl.names
                          else np.where(tbl["y"] >= 2048, 4, 1)),
+            # 11-29 (starHF3): the noise model's readout distance never uses an INFERRED chip_ext (hst_noise raises instead)
+            "_chip_ext_in_catalog": "chip_ext" in tbl.names,
             "sky":    (tbl["sky"].astype(float) if "sky" in tbl.names else None),
             "_jac":   (tuple(tbl[c].astype(float) for c in ("jac_xx_gdc", "jac_xy_gdc", "jac_yx_gdc", "jac_yy_gdc"))
                        if "jac_xx_gdc" in tbl.names else None),
@@ -941,7 +943,10 @@ def load_master_v2(
             if _ok.any():
                 _ci = cidx[_ok]
                 _cxx, _cyy, _cxy = _hn_cov(_meta_hn, fits_data["mag"][_ci], fits_data["cov_xx"][_ci],
-                                           fits_data["cov_yy"][_ci], fits_data["cov_xy"][_ci], pos_err_floor)
+                                           fits_data["cov_yy"][_ci], fits_data["cov_xy"][_ci], pos_err_floor,
+                                           # 11-29 (starHF3): RAW catalogue x, y, chip_ext (override rows are excluded above)
+                                           x=fits_data["x"][_ci], y=fits_data["y"][_ci],
+                                           chip=(fits_data["chip_ext"][_ci] if fits_data.get("_chip_ext_in_catalog") else None))
                 x_err[_ok] = np.sqrt(_cxx); y_err[_ok] = np.sqrt(_cyy)
                 _den = x_err[_ok] * y_err[_ok]
                 xy_cor[_ok] = np.clip(np.where(_den > 0, _cxy / np.where(_den > 0, _den, 1.0), 0.0), -0.9999, 0.9999)

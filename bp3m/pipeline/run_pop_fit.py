@@ -4640,6 +4640,7 @@ def run_pop_fit(
             'pos_corr_model': (str(pos_corr_model) if pos_corr_model else None),
             'pos_corr_table': (str(pos_corr_table) if pos_corr_table else None),
             **__import__('bp3m.hst_prior', fromlist=['current_settings']).current_settings(),   # 11-28 (inherited)
+            'hst_noise_readout': __import__('bp3m.hst_noise', fromlist=['readout_record']).readout_record(),     # 11-29 (starHF3)
             'member_sigma_clip': member_sigma_clip,
             **({} if _PERSP is None else {'perspective': _PERSP['meta']}),
             # 11-28 (audit F12 / F13): provenance of the pop fit's own inputs and switches

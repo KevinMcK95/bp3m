@@ -1057,6 +1057,11 @@ def main():
         # 11-28 (audit H8, user decision 4): keys the model does not cover keep the legacy floor (explicit floor, else 0.05 px)
         _unc = _hn_unc(args.bp3m_pos_err_floor if _floor_explicit else _hn_legacy)
         print(f'  hst_noise_model: keys it does not cover keep the scalar floor {_unc} px (legacy)')
+        _hn_ro = __import__('bp3m.hst_noise', fromlist=['readout_record']).readout_record()     # 11-29 (starHF3)
+        if _hn_ro and _hn_ro['uses_readout_distance']:
+            print(f"  hst_noise_model: readout-distance term ({_hn_ro['readout_model']}) for "
+                  f"{len(_hn_ro['keys_beta_par']) + len(_hn_ro['keys_beta_par_amp'])} key(s) "
+                  f"({len(_hn_ro['keys_beta_par_amp'])} per amplifier); raw catalogue x, y, chip_ext")
         # 11-28 (audit H7): the noise model's recorded GDC / gauge must be this run's (when the model records them)
         try:
             _hn_check(args.pos_corr_model)
