@@ -448,6 +448,98 @@ def _validate_catalog_if_needed(field_name: str, output_dir,
             print(f"  WARNING: cross-image validation failed — {_e}")
 
 
+def xmatch_params(hst_pix_floor=0.5, min_matches=3, zero_pm=False, max_mag_diff=3.0, scale_sweep=False,
+                  discovery_max_offset=50, use_resid_floor=True, prior_sigma_rot_deg=None, prior_sigma_scale=None,
+                  prior_sigma_skew=None, init_resid_max=5.0, pos_corr_model=None, verbose=True):
+    """The cross-match cache key (params_meta, without the per-image gdc_id) of a run_cross_match call with these
+    arguments, and the resolved plate-prior widths.  Factored out of run_cross_match (11-28) so a --skip_crossmatch run
+    can compare the matches it reuses with the ones it WOULD have made (skip_crossmatch_audit)."""
+    params_meta = {
+        # Matching-algorithm version: bump on any change to the matching
+        # LOGIC (not just parameters) so every cached result in the archive
+        # self-invalidates on the next touch.  Policy (2026-09-02): ANY
+        # algorithm change bumps this, no equivalence arguments.
+        #   v1/absent = legacy 0-PM propagation, 100 mas/yr 2p fill
+        #   v2 = mode-centred 2p propagation + dispersion window
+        #   v3 = + zero-PM coverage term in the 2p window; API pix-floor
+        #        default aligned to the CLI (0.5 px)
+        #   v4 = (2026-10-01) multi-candidate discovery evaluation, chance-
+        #        coincidence test, sigma-aware low-N plausibility gate, CR-like
+        #        seeding, GDC-frame orientation, wide/marginal retry,
+        #        trailed-exposure skip, Step 4c visit-group completion
+        'xmatch_algo_version':  XMATCH_ALGO_VERSION,
+        'hst_pix_floor':        hst_pix_floor,
+        'min_matches':          min_matches,
+        'zero_pm':              zero_pm,
+        'max_mag_diff':         max_mag_diff,
+        'scale_sweep':          scale_sweep,
+        'discovery_max_offset': discovery_max_offset,
+        'use_resid_floor':      use_resid_floor,
+        'sigma_rot_deg':        prior_sigma_rot_deg if prior_sigma_rot_deg is not None else _DEFAULT_SIGMA_ROT_DEG,
+        'sigma_scale':          prior_sigma_scale   if prior_sigma_scale   is not None else _DEFAULT_SIGMA_SCALE,
+        'sigma_skew':           prior_sigma_skew    if prior_sigma_skew    is not None else _DEFAULT_SIGMA_SKEW,
+        'init_resid_max':       init_resid_max,
+        'pos_corr_model':       (str(pos_corr_model) if pos_corr_model else None),
+    }
+    # With a learned GDC correction the catalog frame is the corrected one, so the plate
+    # priors are the (tight, data-driven) solver priors; without it the raw header frame
+    # keeps the loose XMATCH_* widths (uncorrected ACS TDD skew etc.).  CLI values win.
+    if pos_corr_model:
+        from bp3m.instrument_config import SIGMA_ROT_DEG, SIGMA_SCALE, SIGMA_SKEW_CORRECTED
+        if prior_sigma_rot_deg is None: prior_sigma_rot_deg = SIGMA_ROT_DEG
+        if prior_sigma_scale   is None: prior_sigma_scale   = SIGMA_SCALE
+        if prior_sigma_skew    is None: prior_sigma_skew    = SIGMA_SKEW_CORRECTED
+        params_meta.update(sigma_rot_deg=prior_sigma_rot_deg, sigma_scale=prior_sigma_scale, sigma_skew=prior_sigma_skew)
+        if verbose: print(f"  cross-match with learned GDC correction {pos_corr_model}: priors rot {prior_sigma_rot_deg} deg, scale {prior_sigma_scale}, skew {prior_sigma_skew}")
+
+    return params_meta, prior_sigma_rot_deg, prior_sigma_scale, prior_sigma_skew
+
+
+def skip_crossmatch_audit(output_dir, field_name, params_meta, restrict_to_obsids=None, telescope='HST', im_type='_flc'):
+    """11-28 (A1 A/B finding): a --skip_crossmatch run silently reuses matched_gaia.csv made with OTHER cross-match settings
+    (columba_1: matches made with the v4 C_r2 GDC and sigma_scale 2e-5, the r4c runs aligned with v7dX+MLP).  Compare each
+    image's xmatch_status.json params with the key this run WOULD use (params_meta + the catalogue's gdc_id; the same rule
+    as the cache check, _params_match).  Not an error (reusing matches is a legitimate test recipe): returns the record
+    {n_checked, n_mismatch, n_no_status, keys: {key: n}, images: {image: {key: [saved, would_be]}}} and prints a loud
+    WARNING when anything differs."""
+    folders = _find_image_folders(output_dir, field_name, telescope=telescope, im_type=im_type)
+    if restrict_to_obsids is not None:
+        keep = set(restrict_to_obsids)
+        folders = [f for f in folders if Path(f['root']).name in keep]
+    out = {'n_checked': 0, 'n_mismatch': 0, 'n_no_status': 0, 'keys': {}, 'images': {},
+           'would_be': {k: v for k, v in params_meta.items()}}
+    for f in folders:
+        root = Path(f['root'])
+        if not (root / 'matched_gaia.csv').exists():
+            continue
+        out['n_checked'] += 1
+        try:
+            saved = json.loads((root / 'xmatch_status.json').read_text()).get('params')
+        except (FileNotFoundError, ValueError):
+            saved = None
+        if saved is None:
+            out['n_no_status'] += 1
+            continue
+        cur = dict(params_meta, gdc_id=catalog_gdc_id(f['catalog']), gdc_changed=catalog_gdc_changed(f['catalog']))
+        if _params_match(saved, cur):
+            continue
+        cur.pop('gdc_changed', None)
+        diff = {k: [saved.get(k), cur.get(k)] for k in sorted(set(saved) | set(cur)) if saved.get(k) != cur.get(k)}
+        out['n_mismatch'] += 1
+        out['images'][root.name] = diff
+        for k in diff:
+            out['keys'][k] = out['keys'].get(k, 0) + 1
+    if out['n_mismatch'] or out['n_no_status']:
+        bar = '!' * 100
+        print(f"\n{bar}\n  WARNING --skip_crossmatch: {out['n_mismatch']} of {out['n_checked']} images reuse Gaia matches made with "
+              f"OTHER cross-match settings than this run would use ({out['n_no_status']} without xmatch_status.json); "
+              f"differing keys (images): {out['keys']}")
+        for im, d in list(out['images'].items())[:5]:
+            print(f"    {im}: " + '; '.join(f'{k}: matches {a!r} vs run {b!r}' for k, (a, b) in d.items()))
+        print(f"  (recorded in run_config.json 'skip_crossmatch_audit'; rerun without --skip_crossmatch to rematch)\n{bar}\n")
+    return out
+
+
 def run_cross_match(
     output_dir: Path,
     field_name: str,
@@ -545,43 +637,11 @@ def run_cross_match(
     if _n_det:
         print(f"  Detached {_n_det} hard-linked cross-match output file(s) (shared with a field copy) before rewriting")
 
-    params_meta = {
-        # Matching-algorithm version: bump on any change to the matching
-        # LOGIC (not just parameters) so every cached result in the archive
-        # self-invalidates on the next touch.  Policy (2026-09-02): ANY
-        # algorithm change bumps this, no equivalence arguments.
-        #   v1/absent = legacy 0-PM propagation, 100 mas/yr 2p fill
-        #   v2 = mode-centred 2p propagation + dispersion window
-        #   v3 = + zero-PM coverage term in the 2p window; API pix-floor
-        #        default aligned to the CLI (0.5 px)
-        #   v4 = (2026-10-01) multi-candidate discovery evaluation, chance-
-        #        coincidence test, sigma-aware low-N plausibility gate, CR-like
-        #        seeding, GDC-frame orientation, wide/marginal retry,
-        #        trailed-exposure skip, Step 4c visit-group completion
-        'xmatch_algo_version':  XMATCH_ALGO_VERSION,
-        'hst_pix_floor':        hst_pix_floor,
-        'min_matches':          min_matches,
-        'zero_pm':              zero_pm,
-        'max_mag_diff':         max_mag_diff,
-        'scale_sweep':          scale_sweep,
-        'discovery_max_offset': discovery_max_offset,
-        'use_resid_floor':      use_resid_floor,
-        'sigma_rot_deg':        prior_sigma_rot_deg if prior_sigma_rot_deg is not None else _DEFAULT_SIGMA_ROT_DEG,
-        'sigma_scale':          prior_sigma_scale   if prior_sigma_scale   is not None else _DEFAULT_SIGMA_SCALE,
-        'sigma_skew':           prior_sigma_skew    if prior_sigma_skew    is not None else _DEFAULT_SIGMA_SKEW,
-        'init_resid_max':       init_resid_max,
-        'pos_corr_model':       (str(pos_corr_model) if pos_corr_model else None),
-    }
-    # With a learned GDC correction the catalog frame is the corrected one, so the plate
-    # priors are the (tight, data-driven) solver priors; without it the raw header frame
-    # keeps the loose XMATCH_* widths (uncorrected ACS TDD skew etc.).  CLI values win.
-    if pos_corr_model:
-        from bp3m.instrument_config import SIGMA_ROT_DEG, SIGMA_SCALE, SIGMA_SKEW_CORRECTED
-        if prior_sigma_rot_deg is None: prior_sigma_rot_deg = SIGMA_ROT_DEG
-        if prior_sigma_scale   is None: prior_sigma_scale   = SIGMA_SCALE
-        if prior_sigma_skew    is None: prior_sigma_skew    = SIGMA_SKEW_CORRECTED
-        params_meta.update(sigma_rot_deg=prior_sigma_rot_deg, sigma_scale=prior_sigma_scale, sigma_skew=prior_sigma_skew)
-        print(f"  cross-match with learned GDC correction {pos_corr_model}: priors rot {prior_sigma_rot_deg} deg, scale {prior_sigma_scale}, skew {prior_sigma_skew}")
+    params_meta, prior_sigma_rot_deg, prior_sigma_scale, prior_sigma_skew = xmatch_params(
+        hst_pix_floor=hst_pix_floor, min_matches=min_matches, zero_pm=zero_pm, max_mag_diff=max_mag_diff,
+        scale_sweep=scale_sweep, discovery_max_offset=discovery_max_offset, use_resid_floor=use_resid_floor,
+        prior_sigma_rot_deg=prior_sigma_rot_deg, prior_sigma_scale=prior_sigma_scale, prior_sigma_skew=prior_sigma_skew,
+        init_resid_max=init_resid_max, pos_corr_model=pos_corr_model)
 
     def _group_pass():
         if not group_pass:

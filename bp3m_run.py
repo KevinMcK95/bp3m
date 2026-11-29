@@ -1633,6 +1633,21 @@ def main():
             init_resid_max=args.xmatch_init_resid_max,
         )
 
+    # ── 11-28 (A1 A/B finding): --skip_crossmatch reuses the existing matches -- compare their cross-match settings with
+    # the ones this run would use (per image; recorded in run_config, loud WARNING; NOT an error: reusing matches is a
+    # legitimate test recipe) ────────────────────────────────────────────────────────────────────────────────────────
+    _xm_audit = None
+    if args.skip_crossmatch and _USE_HST and not args.skip_alignment:
+        from bp3m.pipeline.cross_match import xmatch_params as _xm_params, skip_crossmatch_audit as _xm_audit_fn
+        _xm_pm = _xm_params(
+            hst_pix_floor=args.cross_match_pix_floor, min_matches=args.min_matches, max_mag_diff=args.max_mag_diff,
+            scale_sweep=args.scale_sweep, discovery_max_offset=args.discovery_max_offset,
+            use_resid_floor=args.auto_resid_floor, prior_sigma_rot_deg=args.prior_sigma_rot_deg,
+            prior_sigma_scale=args.prior_sigma_scale, prior_sigma_skew=args.prior_sigma_skew,
+            init_resid_max=args.xmatch_init_resid_max, pos_corr_model=args.pos_corr_model, verbose=False)[0]
+        _xm_audit = _xm_audit_fn(output_dir, field, _xm_pm, restrict_to_obsids=_restrict,
+                                 telescope=args.telescope, im_type=args.hst_im_type)
+
     # ── Step 4d: CFHT/UNIONS cross-matching (optional) ───────────────────────
     if args.use_cfht and not args.skip_crossmatch:
         from bp3m.pipeline.cross_match_cfht import run_cross_match_cfht
@@ -1929,6 +1944,8 @@ def main():
                       / _img_name / 'matched_gaia.csv')
                 _cfg = {'indv_fit_version': INDV_FIT_VERSION, 'gaia_csv_md5': _gaia_md5,
                         'indv_run_kw': _indv_kw, 'indv_run_kw_sha': _indv_kw_sha}     # 11-28 (A2): full cache key
+                if _xm_audit is not None:      # 11-28: this image's reused matches vs the run's cross-match settings
+                    _cfg['xmatch_params_mismatch'] = _xm_audit['images'].get(_img_name)
                 if _gaia_pkey is not None:     # 11-20 (C4): model package + position table in the cache key
                     _cfg['gaia_package_key'] = _gaia_pkey
                 if _m.exists():
@@ -2363,6 +2380,7 @@ def main():
                 pos_err_floor=args.bp3m_pos_err_floor,
                 use_indv_outputs=args.use_indv_outputs,
                 indv_results_name=args.indv_results_name,      # 11-28 (A1): the named indv folder (was always the default)
+                extra_run_config=({'skip_crossmatch_audit': _xm_audit} if _xm_audit is not None else None),
                 bp3m_dir=_joint_bp3m_dir,
                 pos_corr_table=args.pos_corr_table,
                 pos_corr_model=args.pos_corr_model,
