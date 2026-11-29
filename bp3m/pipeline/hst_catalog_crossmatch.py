@@ -161,6 +161,8 @@ def _project_to_radec(
     poly_order: int = 1,
     Xo: float = 2048.0,
     Yo: float = 2048.0,
+    n_chip: int = 0,
+    chip_hi: "np.ndarray | None" = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """
     Convert GDC-corrected HST pixel positions to (RA, Dec) with full
@@ -205,6 +207,16 @@ def _project_to_radec(
         for _j in range(_deg + 1):
             X_mats[:, 1, _col] = X_c ** (_deg - _j) * Y_c ** _j / _sc
             _col += 1
+    # 11-28 (user decision 8, audit A13): the 8p chip-offset columns exactly as the solver builds them
+    # (BP3MSolver._append_chip_cols: the upper chip's detections move by (r[-2], r[-1]) pseudo px); their
+    # covariance enters through X C_r X^T below.  n_chip = 0 or chip_hi None (lower chip / split half /
+    # single-chip detector): zero columns, i.e. no offset.
+    if n_chip:
+        if n_r != _col + n_chip:
+            raise ValueError(f"_project_to_radec: N_R {n_r} != poly columns {_col} + {n_chip} chip columns")
+        if chip_hi is not None:
+            _h = np.asarray(chip_hi, float)
+            X_mats[:, 0, n_r - 2] = _h; X_mats[:, 1, n_r - 1] = _h
 
     # Predicted pseudo-image position (n, 2) in pixels
     x_gaia = np.einsum('nkl,l->nk', X_mats, r_j)
@@ -392,9 +404,9 @@ def _load_all_detections(field_dir: Path,
     C_r          = np.load(c_r_path)
     n_sub        = len(transform_df)
     n_r          = C_r.shape[0] // n_sub
-    C_r, transform_df, n_r = _strip_chip_offset_cols(bp3m_dir, C_r, transform_df, n_r)
-    poly_order   = _infer_poly_order(n_r)
-    transform_df, C_r, _prealigned = _append_prealign(field_dir, transform_df, C_r, n_r, bp3m_dir)
+    _n_chip = chip_offset_cols(bp3m_dir, n_r)       # 11-28 (decision 8): the 8p chip columns are KEPT and applied
+    poly_order   = _infer_poly_order(n_r - _n_chip)
+    transform_df, C_r, _prealigned = _append_prealign(field_dir, transform_df, C_r, n_r, bp3m_dir, n_chip=_n_chip)
 
     # Epoch-distortion correction from the v1 fit (None if not fitted):
     # detections are corrected at load time (x' = x + R^{-1} B d) so every
@@ -414,13 +426,16 @@ def _load_all_detections(field_dir: Path,
         # Override poly_order from config if present
         if 'poly_order' in run_cfg:
             poly_order = int(run_cfg['poly_order'])
+            if n_r_from_poly_order(poly_order) + _n_chip != n_r:
+                raise ValueError(f"{bp3m_dir.name}: poly_order {poly_order} + {_n_chip} chip columns != N_R {n_r}")
         # Reorder transform_df to match C_r block order if image_names is stored
         if 'image_names' in run_cfg:
             saved_names = run_cfg['image_names']
             if set(saved_names) == set(transform_df['image_name'].tolist()):
                 transform_df = transform_df.set_index('image_name').loc[saved_names].reset_index()
 
-    print(f"  {n_sub} sub-images, N_R={n_r} (poly_order={poly_order})")
+    print(f"  {n_sub} sub-images, N_R={n_r} (poly_order={poly_order}"
+          + (f", + 2 chip-offset columns applied to upper-chip detections)" if _n_chip else ")"))
 
     # Pre-normalise mag_zp using cross_image_zp from magnitude_zp_offsets.csv.
     # These ZPs are computed from Gaia-matched bright sources (reliable) and put
@@ -747,13 +762,18 @@ def _load_all_detections(field_dir: Path,
         alpha2 = alpha ** 2
 
         # Project to RA,Dec
+        # 8p (decision 8): the upper-chip mask exactly as the solver's (data_loader_flc.chip_hi_mask on the raw y)
+        _chip_hi = None
+        if _n_chip:
+            from bp3m.data_loader_flc import chip_hi_mask as _chm
+            _chip_hi = _chm({'instrument': instrument, 'detector': detector}, cat_y_raw[idx], sub_name)
         try:
             ra, dec, sigma_ra, sigma_dec, cov_rd = _project_to_radec(
                 cat_xgdc[idx], cat_ygdc[idx],
                 cat_cov_xx[idx] * alpha2, cat_cov_yy[idx] * alpha2,
                 cat_cov_xy[idx] * alpha2,
                 r_j, C_r_j, ra0, dec0, pscale, poly_order=poly_order,
-                Xo=Xo_sub, Yo=Yo_sub,
+                Xo=Xo_sub, Yo=Yo_sub, n_chip=_n_chip, chip_hi=_chip_hi,
             )
         except Exception as exc:
             print(f"  Warning: projection failed for {sub_name}: {exc}")
@@ -803,6 +823,7 @@ def _load_all_detections(field_dir: Path,
             'cov_xx_raw':        cat_cov_xx[idx],   # pre-alpha, py1pass chi2-scaled
             'cov_yy_raw':        cat_cov_yy[idx],
             'cov_xy_raw':        cat_cov_xy[idx],
+            'chip_hi':           (np.asarray(_chip_hi, float) if _chip_hi is not None else np.zeros(len(idx))),
             'has_gaia_match':    gaia_ids != 0,
             'gaia_source_id':    gaia_ids,
             'v1_good':           v1_good_cat[idx],
@@ -829,7 +850,7 @@ def _load_all_detections(field_dir: Path,
     return result
 
 
-def _append_prealign(field_dir: Path, transform_df: pd.DataFrame, C_r: np.ndarray, n_r: int, bp3m_dir=None):
+def _append_prealign(field_dir: Path, transform_df: pd.DataFrame, C_r: np.ndarray, n_r: int, bp3m_dir=None, n_chip: int = 0):
     """Add visit-prealigned images (bp3m.pipeline.visit_prealign, Gaia-failed exposures aligned to their
     visit siblings on HST stars) that the source run has no solution for.  Returns (df, C_r, names).
     The source rows are first put in the run's C_r block order (run_config image_names), so that rows and
@@ -847,7 +868,7 @@ def _append_prealign(field_dir: Path, transform_df: pd.DataFrame, C_r: np.ndarra
         pre, Cp = load_prealign(field_dir)
     except Exception:
         pre, Cp = None, None
-    if pre is None or n_r != 6 or not len(pre):
+    if pre is None or n_r != 6 + n_chip or not len(pre):
         return transform_df, C_r, set()
     from bp3m.pipeline.visit_prealign import epoch_override_names
     override = epoch_override_names(pre)
@@ -869,10 +890,12 @@ def _append_prealign(field_dir: Path, transform_df: pd.DataFrame, C_r: np.ndarra
     for col in transform_df.columns:
         if col not in add.columns:
             add[col] = np.nan if col not in ('alpha',) else 1.0
+    for q in range(6, n_r):                 # 11-28 (decision 8): 8p alignment -> prealigned images carry no chip offset
+        add[f'r_{q}'] = 0.0
     df = pd.concat([transform_df, add[transform_df.columns]], ignore_index=True)
-    n0 = C_r.shape[0]; k = len(keep); C = np.zeros((n0 + 6 * k, n0 + 6 * k)); C[:n0, :n0] = C_r
+    n0 = C_r.shape[0]; k = len(keep); C = np.zeros((n0 + n_r * k, n0 + n_r * k)); C[:n0, :n0] = C_r
     for q, j in enumerate(keep):
-        C[n0 + 6 * q:n0 + 6 * q + 6, n0 + 6 * q:n0 + 6 * q + 6] = Cp[6 * j:6 * j + 6, 6 * j:6 * j + 6]
+        C[n0 + n_r * q:n0 + n_r * q + 6, n0 + n_r * q:n0 + n_r * q + 6] = Cp[6 * j:6 * j + 6, 6 * j:6 * j + 6]
     names = set(add['image_name'].astype(str))
     print(f"  {len(names)} visit-prealigned image(s) added (Gaia-failed, aligned to siblings on HST stars)")
     return df, C, names
@@ -967,22 +990,20 @@ def _indv_solution(field_dir: Path, hst_root: Path, sub_name: str, n_r: int, ctx
     return r, C, ((ra0f, dec0f) if use_final else None)
 
 
-def _strip_chip_offset_cols(bp3m_dir: Path, C_r: np.ndarray, transform_df: pd.DataFrame, n_r: int):
-    """An 8p v1 fit (run_config fit_chip_offset) appends two per-image chip-offset
-    columns after the polynomial terms.  The anchor path here rebuilds X_mat from
-    poly_order alone, so drop those rows/cols: the <=0.1 px upper-chip offset is
-    ignored in the warm start and refitted by the solver."""
-    import json as _json
-    cfg = read_run_config(bp3m_dir)                 # 11-28 (A13): unreadable -> hard error (was {} = "not 8p")
+def chip_offset_cols(bp3m_dir: Path, n_r: int) -> int:
+    """Number of 8p chip-offset columns (0 or 2) at the end of each image's N_R block of the alignment in bp3m_dir.
+
+    11-28 (user decision 8, audit A13): an 8p v1 fit (run_config fit_chip_offset) appends two per-image chip-offset
+    columns after the polynomial terms.  They used to be DROPPED here (_strip_chip_offset_cols), so every projected
+    upper-chip detection of an 8p alignment missed the fitted offset (<= ~0.1 px; v13c affine8k: the calibrated
+    deviation, ~0.02 px).  Now the columns stay in r / C_r and the projection applies them exactly as the solver
+    (BP3MSolver._append_chip_cols).  An unreadable run_config is a hard error (A13)."""
+    cfg = read_run_config(bp3m_dir)
     if not cfg.get('fit_chip_offset'):
-        return C_r, transform_df, n_r
-    n_sub, nrp = len(transform_df), n_r - 2
-    keep = np.concatenate([np.arange(j * n_r, j * n_r + nrp) for j in range(n_sub)])
-    C_r = C_r[np.ix_(keep, keep)]
-    transform_df = transform_df.drop(columns=[c for c in (f'r_{nrp}', f'r_{nrp + 1}') if c in transform_df.columns])
-    print(f"  Note: v1 fit_chip_offset — dropped the 2 chip-offset columns per image "
-          f"(N_R {n_r} -> {nrp}); chip offsets are ignored in the anchor warm start")
-    return C_r, transform_df, nrp
+        return 0
+    if n_r < 8:
+        raise ValueError(f"{Path(bp3m_dir).name}: fit_chip_offset recorded but N_R = {n_r}")
+    return 2
 
 
 def _infer_poly_order(n_r: int) -> int:
@@ -3133,7 +3154,7 @@ class _DetLookup:
     """(sub_name, catalog_index) -> detection fields, from column arrays (10-21).  Replaces the dict of one full row dict per
     detection (NGC 300: 13.4M rows x ~27 fields = ~25 GB) with per-image index arrays (~100 MB).  lookup[(s, c)] returns a
     small dict of the fields the per-source fit reads; (s, c) in lookup; lookup.row(s, c) -> positional row in det_df or -1."""
-    FIELDS = ('x_gdc', 'y_gdc', 'epoch_mjd', 'cov_xx_raw', 'cov_yy_raw', 'cov_xy_raw', 'alpha')
+    FIELDS = ('x_gdc', 'y_gdc', 'epoch_mjd', 'cov_xx_raw', 'cov_yy_raw', 'cov_xy_raw', 'alpha', 'chip_hi')
 
     def __init__(self, det_df: pd.DataFrame):
         self.cols = {k: det_df[k].to_numpy(dtype=np.float64) for k in self.FIELDS if k in det_df.columns}
@@ -3326,6 +3347,7 @@ def _measure_astrometry_proper(
     min_hst_epochs: int = 2,
     _det_lookup: Optional[dict] = None,
     _tele_xyz_cache: Optional[dict] = None,
+    n_chip: int = 0,
     _src_detections: Optional[dict] = None,
 ) -> pd.DataFrame:
     """
@@ -3355,6 +3377,8 @@ def _measure_astrometry_proper(
     (astrom_df, K_pm) : astrom_df is indexed like combined_df; K_pm is a list aligned with astrom_df rows of sparse
     PM-sensitivity pieces (col_start (n_det,) int32, blocks (n_det, 2, n_r) float32) or None (see load_K_pm_xmatch).
     """
+    if n_chip and 'chip_hi' not in det_df.columns:     # 11-28 (decision 8): never silently drop the 8p chip offset
+        raise ValueError('_measure_astrometry_proper: 8p alignment (n_chip) but det_df has no chip_hi column')
     _t0_phase = time.perf_counter()
     print(f"  [phase4] setup: {len(combined_df)} sources, "
           f"{len(det_df)} detections, {len(image_names)} sub-images")
@@ -3550,6 +3574,8 @@ def _measure_astrometry_proper(
                     ra0_k, dec0_k, ps_k)
             _dxdra0, _dxddec0, _dydra0, _dyddec0 = plane_project_tangent_derivs(
                 _tpd_ra, _tpd_dec, ra0_k, dec0_k, ps_k)
+            # 11-28 (decision 8): 8p chip-offset columns as in the solver (upper chip moved by r[-2:], pseudo px)
+            _chip = float(d.get('chip_hi', 0.0) or 0.0) if n_chip else 0.0
             if _poly1:
                 y_obs = np.array([
                     r_blk[0]*x_c + r_blk[1]*y_c
@@ -3557,12 +3583,17 @@ def _measure_astrometry_proper(
                     r_blk[2]*x_c + r_blk[3]*y_c
                     + float(_dydra0)*r_blk[4] + float(_dyddec0)*r_blk[5],
                 ])
+                if n_chip:
+                    y_obs = y_obs + _chip * r_blk[n_r - 2:n_r]
                 X_mat = None   # reconstructed in _build_system
             else:
                 X_mat = build_X_matrix(x_c, y_c,
                                        float(_dxdra0), float(_dxddec0),
                                        float(_dydra0), float(_dyddec0),
                                        poly_order=poly_order)
+                if n_chip:
+                    X_mat = np.concatenate([X_mat, np.zeros((2, n_chip))], axis=1)
+                    X_mat[0, n_r - 2] = _chip; X_mat[1, n_r - 1] = _chip
                 y_obs = X_mat @ r_blk
             det_data.append({
                 'sname':      sname,
@@ -3583,6 +3614,7 @@ def _measure_astrometry_proper(
                 'cov_xy_raw': float(d['cov_xy_raw']),
                 'alpha':      float(d['alpha']),
                 'v1_good':    bool(d.get('v1_good', False)),
+                'chip_hi':    _chip,
             })
 
         if not det_data:
@@ -3737,6 +3769,9 @@ def _measure_astrometry_proper(
                     X_arr[:, 0, 5] = np.array([da['dxddec0'] for da in ddata])
                     X_arr[:, 1, 4] = np.array([da['dydra0']  for da in ddata])
                     X_arr[:, 1, 5] = np.array([da['dyddec0'] for da in ddata])
+                if n_chip:
+                    _ch = np.array([da['chip_hi'] for da in ddata])
+                    X_arr[:, 0, n_r - 2] = _ch; X_arr[:, 1, n_r - 1] = _ch
             else:
                 X_arr = np.array([da['X_mat'] for da in ddata])  # (N, 2, n_r)
 
@@ -4781,9 +4816,10 @@ def run_hst_crossmatch(
             C_r_full      = np.load(c_r_path)
             n_sub4        = len(transform_df4)
             n_r4          = C_r_full.shape[0] // n_sub4
-            C_r_full, transform_df4, n_r4 = _strip_chip_offset_cols(bp3m_dir, C_r_full, transform_df4, n_r4)
-            poly_order4   = _infer_poly_order(n_r4)
-            transform_df4, C_r_full, _prealigned4 = _append_prealign(field_dir, transform_df4, C_r_full, n_r4, bp3m_dir)
+            n_chip4       = chip_offset_cols(bp3m_dir, n_r4)     # 11-28 (decision 8): 8p chip columns kept + applied
+            poly_order4   = _infer_poly_order(n_r4 - n_chip4)
+            transform_df4, C_r_full, _prealigned4 = _append_prealign(field_dir, transform_df4, C_r_full, n_r4, bp3m_dir,
+                                                                     n_chip=n_chip4)
             # Demoted (astrometry-only) images: their own indv solution + covariance, as in the loader
             # (otherwise every PM through a deep, Gaia-saturated image is nulled by its 5" prior).
             _hst_root4 = field_dir / 'HST' / 'mastDownload' / 'HST'
@@ -4957,6 +4993,7 @@ def run_hst_crossmatch(
                 _det_lookup      = _shared_det_lookup,
                 _tele_xyz_cache  = _shared_tele_xyz,
                 _src_detections  = _shared_src_detections,
+                n_chip           = n_chip4,
             )
 
             n_good = int(np.isfinite(astrom_df['ra_xmatch']).sum())
@@ -4976,6 +5013,7 @@ def run_hst_crossmatch(
                 C_r             = C_r_full,
                 image_names     = image_names4,
                 n_r             = n_r4,
+                n_chip          = n_chip4,
                 poly_order      = poly_order4,
                 sub_img_meta    = sub_img_meta4,
                 sub_img_xoyo    = sub_img_xoyo4,
@@ -5055,7 +5093,7 @@ def run_hst_crossmatch(
                         _astrom_4b, K_pm_4b = _measure_astrometry_proper(
                             combined_df=_cdf_4b, det_df=det_df,
                             r_hat_arr=_p4['r_hat'], C_r=_p4['C_r'],
-                            image_names=_p4['image_names'], n_r=_p4['n_r'],
+                            image_names=_p4['image_names'], n_r=_p4['n_r'], n_chip=_p4.get('n_chip', 0),
                             poly_order=_p4['poly_order'], ra0_field=_p4['ra0_field'],
                             dec0_field=_p4['dec0_field'], pscale=_p4['pscale'],
                             sub_img_meta=_p4['sub_img_meta'],
@@ -5177,6 +5215,7 @@ def run_hst_crossmatch(
                         C_r             = _p4['C_r'],
                         image_names     = _p4['image_names'],
                         n_r             = _p4['n_r'],
+                        n_chip          = _p4.get('n_chip', 0),
                         poly_order      = _p4['poly_order'],
                         ra0_field       = _p4['ra0_field'],
                         dec0_field      = _p4['dec0_field'],

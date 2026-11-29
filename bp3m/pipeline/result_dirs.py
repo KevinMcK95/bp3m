@@ -20,9 +20,17 @@ def suffix_of(v1_name) -> str:
     return str(v1_name)[len(V1_DEFAULT):]
 
 
-def set_from_v1(v1_name) -> dict:
+def set_from_v1(v1_name, out_suffix=None) -> dict:
+    """out_suffix (bp3m-v2 --v2_suffix, 11-28 fixes2): write BP3M_v2_results_<out_suffix> / hst_xmatch_<out_suffix> whatever
+    the v1 directory is (e.g. a check run of the default BP3M_results into new v2 directories)."""
     sfx = suffix_of(v1_name)
-    _STATE.update(v1=V1_DEFAULT + sfx, v2=V2_DEFAULT + sfx, xmatch=XMATCH_DEFAULT + sfx)
+    osfx = sfx
+    if out_suffix:
+        import re
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_]*', str(out_suffix)):
+            raise SystemExit(f'--v2_suffix {out_suffix!r}: letters, digits and _ only')
+        osfx = '_' + str(out_suffix)
+    _STATE.update(v1=V1_DEFAULT + sfx, v2=V2_DEFAULT + osfx, xmatch=XMATCH_DEFAULT + osfx)
     return dict(_STATE)
 
 

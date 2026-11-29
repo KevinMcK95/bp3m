@@ -202,6 +202,10 @@ def main():
     parser.add_argument('--bp3m_results_name', type=str, default=None,
                         help='v1 alignment directory to start from (BP3M_results_<sfx>); the v2 products go to '
                              'BP3M_v2_results_<sfx> and hst_xmatch_<sfx> (the field\'s default v2 products are not touched)')
+    parser.add_argument('--v2_suffix', type=str, default=None,
+                        help='Write BP3M_v2_results_<suffix> and hst_xmatch_<suffix> (default: the suffix of '
+                             '--bp3m_results_name, i.e. none for BP3M_results).  For check runs that must not touch the '
+                             'field\'s v2 products.')
     parser.add_argument('--ack_legacy_reference_domain', action='store_true',
                         help='Acknowledge that the v1 run_config predates the Gaia reference-domain record while this run '
                              'applies the cut (11-28, audit A9: hard error otherwise)')
@@ -260,12 +264,12 @@ def main():
 
     # 11-28 (audit A12): a suffixed v1 (--bp3m_results_name) -> suffixed v2 / cross-match directories
     from bp3m.pipeline import result_dirs as _rd
-    _rd.set_from_v1(args.bp3m_results_name)
+    _rd.set_from_v1(args.bp3m_results_name, args.v2_suffix)
     bp3m_v1_dir = field_dir / _rd.v1()
     bp3m_v2_dir = field_dir / _rd.v2()
     xmatch_dir  = field_dir / _rd.xmatch()
-    if args.bp3m_results_name:
-        print(f"  --bp3m_results_name: v1 {bp3m_v1_dir.name} -> v2 {bp3m_v2_dir.name}, cross-match {xmatch_dir.name}")
+    if args.bp3m_results_name or args.v2_suffix:
+        print(f"  --bp3m_results_name / --v2_suffix: v1 {bp3m_v1_dir.name} -> v2 {bp3m_v2_dir.name}, cross-match {xmatch_dir.name}")
         if not bp3m_v1_dir.is_dir():
             raise SystemExit(f"bp3m-v2: {bp3m_v1_dir} does not exist")
     if args.ack_legacy_reference_domain:
@@ -400,7 +404,7 @@ def main():
 
     # ── Step 0: visit pre-alignment of Gaia-failed images (opt-in) ─────────────
     from bp3m.pipeline.visit_prealign import run_visit_prealign, set_prealign_enabled, run_epoch_anchor
-    if (args.visit_prealign or args.epoch_anchor) and args.bp3m_results_name:
+    if (args.visit_prealign or args.epoch_anchor) and (args.bp3m_results_name or args.v2_suffix):
         print("  NOTE: visit prealign / epoch anchoring use the suffixed directories "
               f"({xmatch_dir.name}/prealign, {bp3m_v2_dir.name})")
     if args.visit_prealign:
