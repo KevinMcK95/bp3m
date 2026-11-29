@@ -2095,7 +2095,10 @@ def run_egsf(
 
     # ── 2. Gaia-matched source indices ────────────────────────────────────────
     print("\nStep 2 — loading Gaia cross-match catalogue")
-    cc_path = output_dir / 'cross_match_catalog.csv'
+    if (output_dir / bp3m_results_subdir / 'run_config.json').exists():      # 11-29: the alignment's recorded files
+        __import__('bp3m.match_files', fromlist=['use_recorded']).use_recorded(
+            output_dir / bp3m_results_subdir / 'run_config.json', 'egsf')
+    cc_path = __import__('bp3m.match_files', fromlist=['path']).field_path(output_dir, 'cross_match_catalog')   # 11-29: keyed / recorded
     gaia_set = _build_gaia_matched_set(cc_path)
     n_gaia_total = sum(len(v) for v in gaia_set.values())
     print(f"  {len(gaia_set)} images with Gaia-matched sources  ({n_gaia_total} source-detections)")
@@ -2116,6 +2119,9 @@ def run_egsf(
         _rc = _json.loads(_rc_path.read_text())
     except Exception as _e:
         raise SystemExit(f"egsf: cannot read {_rc_path}: {_e}")
+    from bp3m import match_files as _mfe          # 11-29 (decision 9): the alignment's recorded cross-match files
+    if _mfe.use_recorded(_rc_path, 'egsf'):
+        _mfe.check_recorded_sha('egsf')
     if _rc.get('fit_chip_offset'):
         raise SystemExit(f"egsf: {bp3m_results_subdir} is an 8p alignment (fit_chip_offset): the eGSF sky projection uses "
                          f"a, b, c, d only and would ignore the upper-chip offset (unsplit 8p is not supported)")

@@ -267,8 +267,8 @@ def v2_match(field_dir, v1_dir, store, tag_out, pos_corr_model=None, pos_err_flo
             if _anc_g.exists():
                 g = pd.read_csv(_anc_g, dtype={'gaia_source_id': str})
                 v1_gaia_h.update({(nm, int(i)): s for i, s in zip(g.hst_index, g.gaia_source_id)})
-        elif (d / 'matched_gaia.csv').exists():
-            g = pd.read_csv(d / 'matched_gaia.csv', dtype={'gaia_source_id': str})
+        elif (__import__('bp3m.match_files', fromlist=['path']).path(d, 'matched')).exists():
+            g = pd.read_csv(__import__('bp3m.match_files', fromlist=['path']).path(d, 'matched'), dtype={'gaia_source_id': str})
             if os.environ.get('BP3M_GAIA_MAGGATE', '') == '1' or os.environ.get('BP3M_GAIA_POSGATE', '') == '1':   # 11-18 opt-in GaiaHub-pair gates
                 from bp3m.pipeline import gaia_pair_gate as _gpg
                 g, _ok = _gpg.gated_match(d, g)
@@ -288,7 +288,7 @@ def v2_match(field_dir, v1_dir, store, tag_out, pos_corr_model=None, pos_err_flo
     img_rows = []
     for nm, fr in frames.items():
         base = nm[:-3] if nm.endswith(('_hi', '_lo')) else nm
-        _tfp = hst_root / base / 'transformation.csv'
+        _tfp = __import__('bp3m.match_files', fromlist=['path']).path(hst_root / base, 'transformation')
         if RECOVERED_META and not _tfp.exists() and base in S1.get('recovered_meta_images', []):
             _tfp = hst_root / base / ea.names(L1)['trans']     # (ev6 RECOVERED_META) the match-time frame of a recovered image = its v1 anchor frame
         tf = {k: (float(v) if _is_num(v) else v) for k, v in read_transformation(_tfp).items()}

@@ -380,7 +380,7 @@ def build_fallback_hst_images(field_dir, matches: pd.DataFrame, label: str = 'cf
     images, stars_per_image = {}, {}
     for img_name, grp in matches.groupby('hst_image'):
         d = hst_root / img_name
-        if (d / 'transformation.csv').exists():
+        if (__import__('bp3m.match_files', fromlist=['path']).path(d, 'transformation')).exists():
             continue        # normal Gaia-initialized image
         # best exposure = most matches with an existing transformation file
         best = None

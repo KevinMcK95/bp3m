@@ -361,6 +361,7 @@ def _reclassify_one_image_worker(args):
             _p = img_path.parent / _f
             if _p.exists():
                 _p.unlink()
+        __import__('bp3m.match_files', fromlist=['drop_keyed_products']).drop_keyed_products(img_path.parent)   # 11-29: the keyed cross-match files too
 
         try:
             plot_catalog_stats(records, floor_params=floor,
@@ -1358,6 +1359,7 @@ def _fit_one_image(args):
             _p = Path(out_catalog).parent / _f
             if _p.exists():
                 _p.unlink()
+        __import__('bp3m.match_files', fromlist=['drop_keyed_products']).drop_keyed_products(Path(out_catalog).parent)   # 11-29: the keyed cross-match files too
 
         # ── Diagnostic figures ────────────────────────────────────────────────
         # catalog_stats: all records, no image data needed

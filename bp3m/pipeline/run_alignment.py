@@ -620,6 +620,10 @@ def run_alignment(  # noqa: C901
             'hst_noise_uncovered_floor_px': _hn_unc_floor,
             'pos_corr_status': _pc_status,
             'bp3m_env': _prov.env_record(),
+            # 11-29 (decision 9): the cross-match files this fit read (path, key, kind, sha256); every downstream stage
+            # (v2 cross-match, pop fit, CTE, rotation, egsf, ...) uses exactly these
+            'match_files': __import__('bp3m.match_files', fromlist=['record']).record(
+                image_names, Path(output_dir) / field_name / 'HST' / 'mastDownload' / 'HST'),
             # 11-28 (Euclid agent, item 4): the Euclid store(s) and their calibration_t14x2.json digests
             'euclid_stores': {str(_st.root): {'label': _st.label, 'tag': getattr(_st, 'tag', None),
                                               'pos_floor_mas': getattr(_st, 'pos_floor_mas', None),
@@ -1017,8 +1021,9 @@ def _apply_indv_init(solver, image_names, data_root, field_name, indv_results_na
                                     'run_config.json')]
         if not all(f.exists() for f in req):
             _fb('no indv outputs', len(subs)); continue
-        matched = hst_root / base / 'matched_gaia.csv'
-        sidecar = hst_root / base / 'xmatch_status.json'
+        from bp3m import match_files as _mfw            # 11-29 (decision 9): the run's keyed / recorded files
+        matched = _mfw.path(hst_root / base, 'matched')
+        sidecar = _mfw.path(hst_root / base, 'status')
         if not matched.exists():
             _fb('no matched_gaia.csv', len(subs)); continue
         try:

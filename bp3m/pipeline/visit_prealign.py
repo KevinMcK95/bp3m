@@ -64,7 +64,7 @@ def _sky_of_anchor(anchor, idx):
     """Sky positions of anchor catalog rows through its fitted cross-match solution."""
     from gaia_cross_match import sibling_seed as ss
     from bp3m.pipeline.xmatch_groups import affine_from_trans
-    tr = ss.read_transformation(anchor.root / 'transformation.csv')
+    tr = ss.read_transformation(__import__('bp3m.match_files', fromlist=['path']).path(anchor.root, 'transformation'))
     fr = {k: tr[k] for k in ('ra_cen', 'dec_cen', 'x_cen', 'y_cen', 'pixel_scale', 'orientat')}
     M, t = affine_from_trans(tr, [tr['x_cen'], tr['y_cen']])
     h = np.column_stack([anchor.cat['x_gdc'][idx], anchor.cat['y_gdc'][idx]]).astype(float)
@@ -184,7 +184,7 @@ def run_visit_prealign(field_dir, v1_dir=None, force=False) -> int:
                     ia, it_ = _good_stars(A.cat), _good_stars(T.cat)
                     if len(ia) < MIN_MATCH or len(it_) < MIN_MATCH: continue
                     ra_a, dec_a = _sky_of_anchor(A, ia)
-                    sib = ss.load_sibling(A.flc, A.catalog, A.root / 'transformation.csv',
+                    sib = ss.load_sibling(A.flc, A.catalog, __import__('bp3m.match_files', fromlist=['path']).path(A.root, 'transformation'),
                                           __import__('gaia_cross_match.cross_match', fromlist=['get_hst_params']).get_hst_params)
                     fr = {k: T.params[k] for k in ('ra_cen', 'dec_cen', 'x_cen', 'y_cen', 'pixel_scale', 'orientat')}
                     hT = np.column_stack([T.cat['x_gdc'][it_], T.cat['y_gdc'][it_]]).astype(float)

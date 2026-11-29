@@ -439,7 +439,7 @@ def join_ground(data_root, field_name, imgs, filtered_spi, gaia_catalog, stores,
                         _dom_fc = _fc.value_counts().idxmax()
                         _zps = {}
                         for _n in [k for k, v in _fcmap.items() if v == _dom_fc]:
-                            _sqp = (_hst_root / _n / 'source_quality.csv')
+                            _sqp = __import__('bp3m.match_files', fromlist=['path']).path(_hst_root / _n, 'source_quality')   # 11-29
                             if _sqp.exists():
                                 try:
                                     _zps[_n] = float(_pd_c.read_csv(
@@ -455,8 +455,8 @@ def join_ground(data_root, field_name, imgs, filtered_spi, gaia_catalog, stores,
                             _hm = _sub.groupby('star_id').mag_norm.median()
                             gaia_catalog[f'hst_{_L}_mag'] = \
                                 gaia_catalog.Gaia_id.map(_hm)
-                            _ccat = data_root / field_name / \
-                                'cross_match_catalog.csv'
+                            _ccat = __import__('bp3m.match_files', fromlist=['path']).field_path(
+                                data_root / field_name, 'cross_match_catalog')       # 11-29: keyed / recorded
                             if _ccat.exists():
                                 _cc = _pd_c.read_csv(
                                     _ccat, usecols=['gaia_source_id',

@@ -569,7 +569,7 @@ def write_transformation(path: Path, t: dict, info: dict):
 def _gaia_frame_check(img_dir, t_gaia, pos=False):
     """The direct match's own frame check (cross_match_direct.match_image_direct), recomputed: median |Gaia projected - HST| [mas]."""
     from bp3m.pipeline.cross_match_direct import sky_to_gdc_px
-    mg = pd.read_csv(img_dir / 'matched_gaia.csv', dtype={'gaia_source_id': str})
+    mg = pd.read_csv(__import__('bp3m.match_files', fromlist=['path']).path(img_dir, 'matched'), dtype={'gaia_source_id': str})
     if os.environ.get('BP3M_GAIA_MAGGATE', '') == '1' or (pos and os.environ.get('BP3M_GAIA_POSGATE', '') == '1'):
         # 11-18 opt-in GaiaHub-pair gates (gaia_pair_gate); off: unchanged.  pos=False inside the anchor stage (the anchor JSON it reads is
         # written there); pos=True for the class-aware match of the Gaia-frame images, which runs after the anchor stage
@@ -653,7 +653,7 @@ def anchor_field(store, field_dir: Path, img_dirs, units, gl_paths, fill, det_ca
     t_start = time.time()
     for k, d in enumerate(img_dirs, 1):
         d = Path(d)
-        has_gaia = (d / 'matched_gaia.csv').exists() and (d / 'transformation.csv').exists()
+        has_gaia = (__import__('bp3m.match_files', fromlist=['path']).path(d, 'matched')).exists() and (__import__('bp3m.match_files', fromlist=['path']).path(d, 'transformation')).exists()
         try:
             t, info, MG, cl = compute_anchor(store, d, units, G, fill, det_cache)
         except Exception as e:                                   # an anchor failure never stops the field; recorded
@@ -661,9 +661,9 @@ def anchor_field(store, field_dir: Path, img_dirs, units, gl_paths, fill, det_ca
         info['has_gaia_frame'] = bool(has_gaia)
         cls = 'gaia' if has_gaia else 'failed'
         if has_gaia:
-            tg = {kk: (float(v) if _is_num(v) else v) for kk, v in read_transformation(d / 'transformation.csv').items()}
+            tg = {kk: (float(v) if _is_num(v) else v) for kk, v in read_transformation(__import__('bp3m.match_files', fromlist=['path']).path(d, 'transformation')).items()}
             fc, mg = _gaia_frame_check(d, tg)
-            mg_all = pd.read_csv(d / 'matched_gaia.csv', dtype={'gaia_source_id': str})     # every row: only the pixel-system map uses it
+            mg_all = pd.read_csv(__import__('bp3m.match_files', fromlist=['path']).path(d, 'matched'), dtype={'gaia_source_id': str})     # every row: only the pixel-system map uses it
             info['gaia_frame_check_mas'] = fc
             info['n_gaia_xmatch'] = int(len(mg))
             if t is not None:
@@ -791,7 +791,7 @@ def match_image_gaiaframe(store, img_dir, units, gaia_lookup, fill, det_cache, G
     from bp3m.pipeline.cross_match_ground import read_transformation
     from bp3m.pipeline.ground_stores import _is_num
     img_dir = Path(img_dir)
-    t = {k: (float(v) if _is_num(v) else v) for k, v in read_transformation(img_dir / 'transformation.csv').items()}
+    t = {k: (float(v) if _is_num(v) else v) for k, v in read_transformation(__import__('bp3m.match_files', fromlist=['path']).path(img_dir, 'transformation')).items()}
     chk, mg = _gaia_frame_check(img_dir, t, pos=True)
     if not np.isfinite(chk) or chk > 60.0:
         return None, f'HST frame check failed ({chk:.0f} mas)', {}

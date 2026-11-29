@@ -59,9 +59,14 @@ def _find_image_folders(output_dir: Path, field_name: str,
 
 def _write_xmatch_status(root: Path, status: str, params_meta: dict,
                           reason: str = '', n_matched: int = 0) -> None:
-    """Write xmatch_status.json recording the outcome of a cross-match attempt."""
+    """Write xmatch_status_<key>.json recording the outcome of a cross-match attempt (11-29, decision 9: keyed by the full
+    params incl. gdc_id; the legacy xmatch_status.json is never written)."""
     import datetime
-    (root / 'xmatch_status.json').write_text(json.dumps({
+    from bp3m import match_files as _mf
+    sp = _mf.keyed_target(root, params_meta)['status']
+    _mf.guard_write(sp, 'cross-match status')
+    _mf.mark_created(sp); _mf.invalidate()
+    sp.write_text(json.dumps({
         'status':    status,
         'reason':    reason,
         'n_matched': n_matched,
@@ -70,16 +75,20 @@ def _write_xmatch_status(root: Path, status: str, params_meta: dict,
     }, indent=2))
 
 
-def _annotate_image_quality(folders, flagged: dict) -> None:
-    """Record the image-quality flag (possible trailing) in each flagged image's xmatch_status.json,
+def _annotate_image_quality(folders, flagged: dict, params_meta: "dict | None" = None) -> None:
+    """Record the image-quality flag (possible trailing) in each flagged image's (keyed) status file,
     after matching and the group pass, so downstream steps can see it."""
     if not flagged:
         return
+    from bp3m import match_files as _mf
     for f in folders:
         name = Path(f['root']).name
         if name not in flagged:
             continue
-        p = Path(f['root']) / 'xmatch_status.json'
+        p = (_mf.keyed_target(Path(f['root']), dict(params_meta, gdc_id=catalog_gdc_id(f['catalog'])))['status']
+             if params_meta is not None else Path(f['root']) / 'xmatch_status.json')
+        if p.name == 'xmatch_status.json' or not p.exists():
+            continue                     # legacy status files are read-only (11-29)
         try:
             st = json.loads(p.read_text())
             st['image_quality'] = flagged[name]
@@ -174,19 +183,32 @@ def _xmatch_cache_status(hst_root: Path, params_meta: dict
     Falls back to the old matched_gaia.csv + xmatch_params.json pair for
     directories that pre-date xmatch_status.json.
     """
-    status_path = hst_root / 'xmatch_status.json'
+    # 11-29 (decision 9): the KEYED status of this params set first; else the legacy xmatch_status.json when its recorded
+    # params are this key (adopted read-only); a legacy status of OTHER params is not this run's: 'run' (new keyed files)
+    from bp3m import match_files as _mf
+    _kt = _mf.keyed_target(hst_root, params_meta)
+    status_path, _mpath = _kt['status'], _kt['matched']
+    if not status_path.exists():
+        status_path, _mpath = hst_root / 'xmatch_status.json', hst_root / 'matched_gaia.csv'
+        if status_path.exists():
+            try:
+                _sv = json.loads(status_path.read_text())
+            except Exception:
+                _sv = {}
+            if not _params_match(_sv.get('params'), params_meta):
+                return 'run', 'no files for this key (the legacy files have other params)'
     if status_path.exists():
         try:
             saved = json.loads(status_path.read_text())
         except Exception:
-            return 'run', 'could not read xmatch_status.json'
+            return 'run', f'could not read {status_path.name}'
         if not _params_match(saved.get('params'), params_meta):
             return 'run', 'params changed'
         st = saved.get('status', 'unknown')
         if st == 'success':
-            if (hst_root / 'matched_gaia.csv').exists():
-                return 'skip', f"previously matched ({saved.get('n_matched', '?')} stars)"
-            return 'run', 'status=success but matched_gaia.csv missing'
+            if _mpath.exists():
+                return 'skip', f"previously matched ({saved.get('n_matched', '?')} stars; {status_path.name})"
+            return 'run', f'status=success but {_mpath.name} missing'
         if st == 'skipped' and 'trailed exposure' in str(saved.get('reason', '')):
             # trailed images are matched since 2026-10-02 (flag only); re-judge old skips
             return 'run', 'previously skipped as trailed (now flag-only)'
@@ -200,6 +222,10 @@ def _xmatch_cache_status(hst_root: Path, params_meta: dict
     # ── Legacy fallback: directories without xmatch_status.json ─────────────
     out         = hst_root / 'matched_gaia.csv'
     params_path = hst_root / 'xmatch_params.json'
+    if out.exists():
+        # 11-29 (decision 9): a pre-xmatch_status result cannot be adopted as a keyed file (no recorded status): the image
+        # is matched into new keyed files (the old file stays untouched)
+        return 'run', 'legacy result without xmatch_status.json (not adoptable as a keyed file)'
     if not out.exists():
         return 'run', 'no previous result'
     if not params_path.exists():
@@ -317,16 +343,21 @@ def _match_one(args):
     root        = Path(hst_dict['root'])
     name        = root.name
     params_meta = kwargs.get('params_meta', {})
-    params_path = root / 'xmatch_params.json'
+    # 11-29 (decision 9): GaiaHub writes its products into a per-key scratch dir; on success they are installed under the
+    # KEYED names (matched_gaia_<key>.csv, transformation_<key>.csv, plots / log with the key) -- never over another key's
+    # files, never over the legacy unkeyed files (the old xmatch_params.json sidecar is no longer touched)
+    from bp3m import match_files as _mf
+    _kt = _mf.keyed_target(root, params_meta)
+    work = root / f".xmatch_work_{_kt['key']}"
+    import shutil as _shw
+    _shw.rmtree(work, ignore_errors=True); work.mkdir(parents=True, exist_ok=True)
+    hst_dict = dict(hst_dict, root=str(work))
+    root_final = root
+    root = work
 
     try:
-        # Remove legacy sidecar before running.
-        if params_path.exists():
-            params_path.unlink()
-
         out = root / 'matched_gaia.csv'
         pre_mtime = out.stat().st_mtime if out.exists() else None
-
         _psi_kw = dict(
             hst_pix_floor=kwargs.get('hst_pix_floor', 0.5),
             min_matches=kwargs.get('min_matches', 3),
@@ -400,21 +431,53 @@ def _match_one(args):
                                   f">= {VERY_WIDE_FA_PROB:g}\n")
         n = len(pd.read_csv(str(out))) if file_updated else 0
         if file_updated and n > 0:
-            if params_meta:
-                params_path.write_text(json.dumps(params_meta, indent=2))
-            _write_xmatch_status(root, 'success', params_meta, n_matched=n)
+            _install_keyed(work, root_final, _kt)
+            _write_xmatch_status(root_final, 'success', params_meta, n_matched=n)
         else:
-            # No new output (process_single_image returned early or found no
-            # matches).  Delete any stale matched_gaia.csv so the old result
-            # isn't mistaken for a fresh success on the next run.
-            if out.exists():
-                out.unlink()
-            _write_xmatch_status(root, 'failed', params_meta,
+            # No new output (process_single_image returned early or found no matches): a stale KEYED result of this key
+            # (retry of a failed image) is removed so it is not mistaken for a success; nothing else is touched.
+            for _w in ('matched', 'transformation'):
+                if _kt[_w].exists():
+                    _mf.guard_write(_kt[_w]); _kt[_w].unlink()
+            _write_xmatch_status(root_final, 'failed', params_meta,
                                   reason='no matches found (gaia_cross_match produced no output)')
+            _keep_log(work, root_final, _kt)
         return name, n, None
     except Exception as exc:
-        _write_xmatch_status(root, 'failed', params_meta, reason=str(exc))
+        _write_xmatch_status(root_final, 'failed', params_meta, reason=str(exc))
         return name, 0, str(exc)
+    finally:
+        _shw.rmtree(work, ignore_errors=True)
+
+
+def _install_keyed(work: Path, root: Path, kt: dict) -> None:
+    """Move a scratch cross-match result to the image dir under its key's names (11-29)."""
+    import os as _o
+    from bp3m import match_files as _mf
+    k = kt['key']
+    for src, dst in (('matched_gaia.csv', kt['matched']), ('transformation.csv', kt['transformation']),
+                     ('diagnostic_plots.png', root / f'diagnostic_plots_{k}.png'),
+                     ('offset_histogram.png', root / f'offset_histogram_{k}.png')):
+        if (work / src).exists():
+            _mf.guard_write(dst)
+            _o.replace(work / src, dst); _mf.mark_created(dst)
+    _keep_log(work, root, kt)
+    _mf.invalidate()
+
+
+def _keep_log(work: Path, root: Path, kt: dict) -> None:
+    if (work / 'processing_log.txt').exists():
+        with open(root / f"processing_log_xmatch_{kt['key']}.txt", 'a') as f:
+            f.write((work / 'processing_log.txt').read_text())
+
+
+def _matched_for(folder: dict, params_meta: dict) -> Path:
+    """The matched file of this image for the run's params (keyed, or the adopted legacy file)."""
+    from bp3m import match_files as _mf
+    r = _mf.resolve(Path(folder['root']), params_meta)
+    return r['matched']
+
+
 
 
 def _validate_catalog_if_needed(field_name: str, output_dir,
@@ -424,7 +487,8 @@ def _validate_catalog_if_needed(field_name: str, output_dir,
     force=True is passed whenever any images were newly (re-)matched, so the
     catalog always reflects the current state of the matched_gaia.csv files.
     """
-    cat_path = Path(output_dir) / field_name / "cross_match_catalog.csv"
+    from bp3m import match_files as _mf
+    cat_path = _mf.field_path(Path(output_dir) / field_name, 'cross_match_catalog')     # 11-29: keyed by the run key
     _new_phot_cols = ('gaia_gmag_error', 'gaia_bpmag', 'gaia_bpmag_error',
                       'gaia_rpmag', 'gaia_rpmag_error')
 
@@ -642,6 +706,12 @@ def run_cross_match(
         scale_sweep=scale_sweep, discovery_max_offset=discovery_max_offset, use_resid_floor=use_resid_floor,
         prior_sigma_rot_deg=prior_sigma_rot_deg, prior_sigma_scale=prior_sigma_scale, prior_sigma_skew=prior_sigma_skew,
         init_resid_max=init_resid_max, pos_corr_model=pos_corr_model)
+    # 11-29 (decision 9): this process reads / writes the files of THIS params set (keyed); the group pass and the
+    # cross-image validation below follow the same selection
+    from bp3m import match_files as _mfs
+    if _mfs.mode() != 'params' or _mfs.params_common() != json.loads(json.dumps(params_meta, sort_keys=True, default=str)):
+        _mfs.set_params(params_meta)
+    _mfs.set_field_mode(_mfs.run_key(params_meta))
 
     def _group_pass():
         if not group_pass:
@@ -684,10 +754,14 @@ def run_cross_match(
             if action == 'skip':
                 skipped.append(name)
                 continue
-            # BP3M_REQUIRE_CACHED=1 (2026-10-28): never silently rewrite an existing match during a re-alignment
-            if os.environ.get('BP3M_REQUIRE_CACHED') == '1' and (root / 'matched_gaia.csv').exists():
+            # BP3M_REQUIRE_CACHED=1 (2026-10-28): never silently rewrite an existing match during a re-alignment.
+            # 11-29 (decision 9): matching into NEW keyed files is allowed; only an existing file OF THIS KEY would be
+            # rewritten in place (failed-retry / unreadable status)
+            from bp3m import match_files as _mf
+            _kt = _mf.keyed_target(root, params_meta_img)
+            if os.environ.get('BP3M_REQUIRE_CACHED') == '1' and (_kt['matched'].exists() or _kt['status'].exists()):
                 raise RuntimeError(f"BP3M_REQUIRE_CACHED: {name} would be re-matched ({reason}) -- refusing to rewrite "
-                                   f"matched_gaia.csv")
+                                   f"{_kt['matched'].name}")
 
         # Skip images without photometric calibration — their mag column is all
         # NaN so they cannot contribute to magnitude-based cross-matching.
@@ -734,7 +808,7 @@ def run_cross_match(
         _n_grp = _group_pass()
         _validate_catalog_if_needed(field_name, output_dir,
                                     force=force_rematch or force_validate or _n_grp > 0)
-        existing = [Path(f['root']) / "matched_gaia.csv" for f in folders]
+        existing = [_matched_for(f, params_meta) for f in folders]
         # Still run QSO vetting if the anchors file is missing
         if run_qso_vetting:
             _anchor = Path(output_dir) / field_name / "Gaia" / f"{field_name}_qso_anchors{__import__('bp3m.pipeline.qso_vetting', fromlist=['anchors_tag']).anchors_tag()}.csv"
@@ -799,10 +873,8 @@ def run_cross_match(
                             print(f"  ERROR {name}: {err}")
                         else:
                             print(f"  {name}: {n} matches")
-                            results.append(Path(next(
-                                f['root'] for f in folders
-                                if Path(f['root']).name == name
-                            )) / "matched_gaia.csv")
+                            results.append(_matched_for(next(f for f in folders if Path(f['root']).name == name),
+                                                        params_meta))
         finally:
             try:
                 _gaia_cache.unlink()
@@ -816,13 +888,10 @@ def run_cross_match(
                 print(f"  ERROR {name}: {err}")
             else:
                 print(f"  {name}: {n} matches")
-                results.append(Path(next(
-                    f['root'] for f in folders
-                    if Path(f['root']).name == name
-                )) / "matched_gaia.csv")
+                results.append(_matched_for(next(f for f in folders if Path(f['root']).name == name), params_meta))
 
     _group_pass()
-    _annotate_image_quality(folders, flagged_trailed)
+    _annotate_image_quality(folders, flagged_trailed, params_meta)
 
     # Run cross-image validation — always forced after any fresh matching.
     print("\n  Running cross-image validation...")
@@ -830,13 +899,14 @@ def run_cross_match(
 
     # Include previously-cached successful results in the return list.
     # Exclude images flagged as skipped (no photometric calibration) or failed.
+    from bp3m import match_files as _mf
     for hst in folders:
         root = Path(hst['root'])
-        p = root / 'matched_gaia.csv'
+        p = _matched_for(hst, params_meta)
         if p not in results and p.exists():
             # Don't include results from no-photflam skips even if a stale
             # matched_gaia.csv somehow exists from an older run.
-            status_path = root / 'xmatch_status.json'
+            status_path = _mf.resolve(root, params_meta)['status']
             if status_path.exists():
                 try:
                     st = json.loads(status_path.read_text()).get('status', 'success')

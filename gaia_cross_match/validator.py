@@ -47,9 +47,50 @@ def _science_filter(h0):
     return f2 if 'CLEAR' in f1 else f1
 
 
+def _mf():
+    """bp3m.match_files when available (11-29, decision 9: keyed cross-match files; None outside bp3m)."""
+    try:
+        from bp3m import match_files
+        return match_files
+    except Exception:
+        return None
+
+
+def _img_file(image_dir, what, write=False):
+    """Per-image cross-match file under the bp3m selection (keyed); writes always go to the KEYED name of the image's key
+    (a legacy file is never rewritten).  Without bp3m / without a selection: the unkeyed names."""
+    m = _mf()
+    if m is None or m.mode() is None:
+        return os.path.join(image_dir, {'matched': 'matched_gaia.csv', 'transformation': 'transformation.csv',
+                                        'source_quality': 'source_quality.csv'}[what])
+    if write and m.mode() == 'params':
+        return str(os.path.join(image_dir, m.names(m.resolve(image_dir)['key'])[what]))
+    if what == 'source_quality' and m.mode() == 'params':
+        # read back what THIS validation wrote (keyed name), falling back to the image's resolved file
+        p = os.path.join(image_dir, m.names(m.resolve(image_dir)['key'])[what])
+        return p if os.path.exists(p) else str(m.path(image_dir, what))
+    return str(m.path(image_dir, what))
+
+
+def _field_file(data_dir, target, base):
+    m = _mf()
+    if m is None or m.mode() is None:
+        return os.path.join(data_dir, target, m.FIELD_LEGACY[base] if m else f'{base}.csv')
+    return str(m.field_path(os.path.join(data_dir, target), base))
+
+
+def _suffix(name):
+    """plots_validate_*.png with the run key when a keyed selection is active."""
+    m = _mf()
+    if m is None or m.mode() != 'params':
+        return name
+    stem, _, ext = name.rpartition('.')
+    return f"{stem}_{m.run_key(m.params_common())}.{ext}"
+
+
 def load_image_data(image_dir, image_name):
-    matched_path   = os.path.join(image_dir, 'matched_gaia.csv')
-    transform_path = os.path.join(image_dir, 'transformation.csv')
+    matched_path   = _img_file(image_dir, 'matched')
+    transform_path = _img_file(image_dir, 'transformation')
     flc_paths      = glob.glob(os.path.join(image_dir, '*_flc.fits'))
     if not (os.path.exists(matched_path) and
             os.path.exists(transform_path) and flc_paths):
@@ -96,7 +137,7 @@ def find_processed_images(target, data_dir):
     images = {}
     for root, dirs, files in os.walk(hst_root):
         name = os.path.basename(root)
-        if f'{name}_flc_catalog.fits' in files and 'matched_gaia.csv' in files:
+        if f'{name}_flc_catalog.fits' in files and os.path.exists(_img_file(root, 'matched')):
             data = load_image_data(root, name)
             if data is not None:
                 images[name] = data
@@ -367,7 +408,7 @@ def write_source_quality(data, source_stats, image_stats, mag_scatter_thr):
     # cross-match untrustworthy — dithered images can be 50+ px apart.
     df['is_trustworthy'] = df['is_mag_consistent'] & df['offset_mag_ok']
 
-    out = os.path.join(data['image_dir'], 'source_quality.csv')
+    out = _img_file(data['image_dir'], 'source_quality', write=True)
     df.to_csv(out, index=False)
     return out
 
@@ -395,7 +436,7 @@ def write_solo_quality(data):
     df['offset_mag_ok']     = True
     df['is_trustworthy']    = True
 
-    out = os.path.join(data['image_dir'], 'source_quality.csv')
+    out = _img_file(data['image_dir'], 'source_quality', write=True)
     df.to_csv(out, index=False)
     return out
 
@@ -511,7 +552,7 @@ def _collect_delve_info(images, label='delve'):
         delve['image_name']    = name
         delve['filter_camera'] = d['filter_camera']
 
-        sq_path = os.path.join(d['image_dir'], 'source_quality.csv')
+        sq_path = _img_file(d['image_dir'], 'source_quality')
         if os.path.exists(sq_path):
             sq = pd.read_csv(sq_path, usecols=['hst_index', 'gaia_source_id'])
             sq['gaia_source_id'] = sq['gaia_source_id'].astype(np.int64)
@@ -556,7 +597,7 @@ def build_global_catalog(images, target, data_dir):
     """
     rows = []
     for name, d in images.items():
-        sq_path = os.path.join(d['image_dir'], 'source_quality.csv')
+        sq_path = _img_file(d['image_dir'], 'source_quality')
         if not os.path.exists(sq_path):
             continue
         sq = pd.read_csv(sq_path)
@@ -704,7 +745,7 @@ def build_global_catalog(images, target, data_dir):
         catalog = pd.concat([catalog, delve_only_cat], ignore_index=True)
         print(f'  DELVE: added {len(delve_only_cat)} DELVE-only source rows')
 
-    out = os.path.join(data_dir, target, 'cross_match_catalog.csv')
+    out = _field_file(data_dir, target, 'cross_match_catalog')
     # The concat above can land on object dtype; Int64 writes full integers and empty
     # fields, never scientific notation.
     catalog['gaia_source_id'] = catalog['gaia_source_id'].astype('Int64')
@@ -793,7 +834,7 @@ def _plot_delve_photometry(cat, wide, data_dir, target, n_filters,
         return
 
     n_all = len(hst_fcols) + len(added_bands)
-    out_cmds = os.path.join(data_dir, target, f'plots_validate_{label}_cmds.png')
+    out_cmds = os.path.join(data_dir, target, _suffix(f'plots_validate_{label}_cmds.png'))
     try:
         _plot_cmds(wide_d, None, out_cmds,
                    title=f'{target}  —  {L}+HST CMDs ({n_all} bands)')
@@ -801,7 +842,7 @@ def _plot_delve_photometry(cat, wide, data_dir, target, n_filters,
     except Exception as e:
         print(f'  Warning: plots_validate_{label}_cmds.png failed: {e}')
 
-    out_cc = os.path.join(data_dir, target, f'plots_validate_{label}_cc.png')
+    out_cc = os.path.join(data_dir, target, _suffix(f'plots_validate_{label}_cc.png'))
     try:
         _plot_color_color(wide_d, None, out_cc,
                           title=f'{target}  —  {L}+HST colour-colour ({n_all} bands)')
@@ -823,7 +864,7 @@ def plot_photometry_catalog(data_dir, target):
         print('  plot_photometry_catalog: matplotlib not available, skipping')
         return
 
-    cat_path = os.path.join(data_dir, target, 'cross_match_catalog.csv')
+    cat_path = _field_file(data_dir, target, 'cross_match_catalog')
     if not os.path.exists(cat_path):
         print(f'  plot_photometry_catalog: {cat_path} not found, skipping')
         return
@@ -881,7 +922,7 @@ def plot_photometry_catalog(data_dir, target):
         return
 
     n_filters = len([c for c in wide.columns if c.startswith('mag_wmean_')])
-    out_cmds = os.path.join(data_dir, target, 'plots_validate_cmds.png')
+    out_cmds = os.path.join(data_dir, target, _suffix('plots_validate_cmds.png'))
     try:
         _plot_cmds(wide, gaia_df, out_cmds,
                    title=f'{target}  —  validate photometry ({n_filters} HST filters)')
@@ -889,7 +930,7 @@ def plot_photometry_catalog(data_dir, target):
     except Exception as e:
         print(f'  Warning: plots_validate_cmds.png failed: {e}')
 
-    out_cc = os.path.join(data_dir, target, 'plots_validate_cc.png')
+    out_cc = os.path.join(data_dir, target, _suffix('plots_validate_cc.png'))
     try:
         _plot_color_color(wide, gaia_cc_df, out_cc,
                           title=f'{target}  —  colour-colour ({n_filters} HST filters)')
@@ -1017,7 +1058,7 @@ def validate_target(target, data_dir, mag_scatter_thr=0.1,
                 'n_total':             s.get('n_total', 0),
             })
         zp_df = pd.DataFrame(zp_rows).sort_values(['filter', 'ref_image', 'image'])
-        zp_path = os.path.join(data_dir, target, 'magnitude_zp_offsets.csv')
+        zp_path = _field_file(data_dir, target, 'magnitude_zp_offsets')
         zp_df.to_csv(zp_path, index=False)
         print(f'\n  ZP offsets: {len(zp_df)} images → {zp_path}')
 

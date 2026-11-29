@@ -63,7 +63,7 @@ _MAX_SAT_FRAC: float = 0.25
 _LDR_STATE: dict = {}
 
 
-def _loader_pool_init(g2i, pos_err_floor, pos_corr_table, pin_blas=True, pos_corr_model=None):
+def _loader_pool_init(g2i, pos_err_floor, pos_corr_table, pin_blas=True, pos_corr_model=None, match_env=None):
     """Worker initializer for the parallel image loader (BLAS pinned to 1,
     per-worker PseudoGDCSet rebuilt from the table path). pin_blas=False when
     called in-process for the serial path — never pin the parent's BLAS."""
@@ -71,6 +71,13 @@ def _loader_pool_init(g2i, pos_err_floor, pos_corr_table, pin_blas=True, pos_cor
         for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS",
                    "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
             os.environ[_v] = "1"
+    if match_env is not None:      # 11-29: the parent's cross-match file selection (a forkserver may predate it)
+        for _k, _v in match_env.items():
+            if _v is None:
+                os.environ.pop(_k, None)
+            else:
+                os.environ[_k] = _v
+        __import__('bp3m.match_files', fromlist=['invalidate']).invalidate()
     _LDR_STATE["g2i"] = g2i
     _LDR_STATE["floor"] = pos_err_floor
     if pos_corr_table is not None:
@@ -188,7 +195,7 @@ def _read_image_meta(img_dir: Path, img_name: str,
     alignment (transformation_cfht_<exp>.csv, same schema/frame).
     """
     flc_path  = img_dir / f"{img_name}_flc.fits"
-    tran_path = img_dir / (transformation_file or "transformation.csv")
+    tran_path = (img_dir / transformation_file) if transformation_file else __import__('bp3m.match_files', fromlist=['path']).path(img_dir, "transformation")   # 11-29: keyed
 
     if not flc_path.exists() or not tran_path.exists():
         return None
@@ -359,7 +366,7 @@ def _build_stars_df(img_dir: Path, img_name: str,
         only when the CSV was written with integer formatting).
     """
     cat_path   = img_dir / f"{img_name}_flc_catalog.fits"
-    match_path = img_dir / "matched_gaia.csv"
+    match_path = __import__('bp3m.match_files', fromlist=['path']).path(img_dir, "matched")      # 11-29 (decision 9): the run's keyed / recorded file
 
     # require_match_file=False (Euclid-anchored images, bp3m.pipeline.euclid_anchor, BP3M_EUCLID_ANCHOR=1 only): the pairs come
     # entirely from match_override and the image has no matched_gaia.csv (Gaia cross-match failed)
@@ -898,7 +905,9 @@ def load_image_data_flc(data_root, field_name: str,
         _pool = ProcessPoolExecutor(
             max_workers=min(n_processes, len(_work)),
             mp_context=_ctx, initializer=_loader_pool_init,
-            initargs=(gaia_float_to_int64, pos_err_floor, pos_corr_table, True, pos_corr_model))
+            initargs=(gaia_float_to_int64, pos_err_floor, pos_corr_table, True, pos_corr_model,
+                      {k: os.environ.get(k) for k in ('BP3M_XMATCH_PARAMS', 'BP3M_XMATCH_PARAMS_FIELD', 'BP3M_MATCH_RECORD',
+                                                      'BP3M_LEGACY_MATCH_FILES')}))
         _results = _pool.map(_load_one_image, _work, chunksize=8)
     else:
         _pool = None
@@ -997,7 +1006,7 @@ def load_image_data_flc(data_root, field_name: str,
     # residual tests — exclusion here only affects the initial alignment sample.
     # The is_star tier (all > any > neither) naturally emerges from how populated
     # non_star_images is: is_star_all_images=True stars have no non_star_images.
-    xm_path = field_path / "cross_match_catalog.csv"
+    xm_path = __import__('bp3m.match_files', fromlist=['path']).field_path(field_path, "cross_match_catalog")   # 11-29: keyed by the run key
     xm = None
     if xm_path.exists():
         xm = pd.read_csv(xm_path, dtype={"gaia_source_id": str})
@@ -1174,7 +1183,7 @@ def load_image_data_flc(data_root, field_name: str,
             continue
 
         delve_path = img_dir / "matched_delve.csv"
-        gaia_path  = img_dir / "matched_gaia.csv"
+        gaia_path  = __import__('bp3m.match_files', fromlist=['path']).path(img_dir, "matched")
         if not delve_path.exists():
             continue
 
@@ -1251,7 +1260,7 @@ def load_image_data_flc(data_root, field_name: str,
             if img_name not in images:
                 continue
 
-            gaia_path = img_dir / "matched_gaia.csv"
+            gaia_path = __import__('bp3m.match_files', fromlist=['path']).path(img_dir, "matched")
             gaia_hst_idx = set()
             if gaia_path.exists():
                 gaia_match = pd.read_csv(gaia_path, usecols=['hst_index'])

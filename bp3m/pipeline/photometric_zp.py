@@ -184,7 +184,7 @@ def run(output_dir, field, min_link=5, apply_gaia_bridge=False):
     field_dir = Path(output_dir).expanduser().resolve() / field
     d = load_detections(field_dir)
     old = {}
-    zp_old = field_dir / 'magnitude_zp_offsets.csv'
+    zp_old = __import__('bp3m.match_files', fromlist=['field_path']).field_path(field_dir, 'magnitude_zp_offsets')   # 11-29
     if zp_old.exists():
         o = pd.read_csv(zp_old); old = dict(zip(o.image, o.cross_image_zp))
     zts, mags, bridges = [], [], []

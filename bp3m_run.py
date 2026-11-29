@@ -721,7 +721,13 @@ def _parse_args():
     ctl.add_argument('--skip_psf', action='store_true',
                      help='Skip PSF fitting (use existing catalogs)')
     ctl.add_argument('--skip_crossmatch', action='store_true',
-                     help='Skip cross-matching (use existing matched_gaia.csv)')
+                     help='Skip cross-matching: use the existing cross-match files OF THIS RUN\'S KEY (keyed '
+                          'matched_gaia_<key>.csv, or an unkeyed matched_gaia.csv whose xmatch_status.json records these '
+                          'params); an image without them is a hard error (11-29, decision 9)')
+    ctl.add_argument('--legacy_match_files', action='store_true',
+                     help='With --skip_crossmatch: read the unkeyed matched_gaia.csv / transformation.csv WHATEVER '
+                          'params they were made with (pre-11-29 behaviour, to reproduce old runs); the per-image '
+                          'mismatch audit is recorded in run_config (skip_crossmatch_audit)')
     ctl.add_argument('--skip_alignment', action='store_true',
                      help='Skip BP3M alignment (stop after cross-match)')
     ctl.add_argument('--no_plots', action='store_true',
@@ -873,7 +879,7 @@ def _resolve_pointings(args):
 
 
 
-def _indv_pool_init():
+def _indv_pool_init(match_env=None):
     """Initializer for the --fit_indv_images_only worker pool: cap BLAS
     threading (each worker solves a small single-image system; n_processes
     workers x multi-threaded BLAS would oversubscribe the box) and force a
@@ -882,6 +888,11 @@ def _indv_pool_init():
                "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
         os.environ.setdefault(_v, "1")
     os.environ.setdefault("MPLBACKEND", "Agg")
+    for _k, _v in (match_env or {}).items():      # 11-29: the parent's cross-match file selection
+        if _v is None:
+            os.environ.pop(_k, None)
+        else:
+            os.environ[_k] = _v
 
 
 def _run_indv_one(img_name, run_kw, indv_root, extra_cfg):
@@ -937,6 +948,44 @@ def _run_indv_one(img_name, run_kw, indv_root, extra_cfg):
         except Exception:
             pass
     return img_name, err, n_fit, n_astrom, n_det, time.time() - t0
+
+
+def _mf_resolve_run(output_dir, field, restrict, args):
+    """11-29 (decision 9): after Step 4 (or with --skip_crossmatch), every image of the run must have cross-match files of
+    the run's key: keyed matched_gaia_<key>.csv, or an unkeyed matched_gaia.csv adopted because its xmatch_status.json records
+    exactly these params.  --skip_crossmatch + an image without them = hard error (re-run without --skip_crossmatch: it
+    matches into new keyed files, allowed under BP3M_REQUIRE_CACHED; or --legacy_match_files to reproduce an old run).
+    Field-level products: the keyed ones of the run key when they exist; the legacy ones when EVERY image resolved to its
+    legacy files; else the validation builds the keyed ones (new files)."""
+    from bp3m import match_files as mf
+    from bp3m.pipeline.cross_match import _find_image_folders, _validate_catalog_if_needed
+    folders = _find_image_folders(output_dir, field, telescope=args.telescope, im_type=args.hst_im_type)
+    if restrict is not None:
+        keep = set(restrict)
+        folders = [f for f in folders if Path(f['root']).name in keep]
+    kinds, none = {}, []
+    for f in folders:
+        r = mf.resolve(Path(f['root']))
+        kinds[r['kind']] = kinds.get(r['kind'], 0) + 1
+        if r['kind'] == 'none':
+            none.append(Path(f['root']).name)
+    print(f"  cross-match files for this run's key: {kinds}")
+    if none and args.skip_crossmatch:
+        raise SystemExit(f"--skip_crossmatch: {len(none)} image(s) have no cross-match files for this run's key "
+                         f"(pos_corr_model {args.pos_corr_model}; e.g. {none[:5]}).  Run without --skip_crossmatch (it matches "
+                         f"them into NEW keyed files, allowed under BP3M_REQUIRE_CACHED), or reproduce an old run with "
+                         f"--legacy_match_files.")
+    fd = Path(output_dir) / field
+    rk = mf.run_key(mf.params_common())
+    if (fd / mf.field_name('cross_match_catalog', rk)).exists():
+        mf.set_field_mode(rk)
+    elif folders and kinds.get('legacy', 0) == len(folders):
+        mf.set_field_mode('legacy')
+        print('  every image uses its adopted legacy cross-match files: the legacy cross_match_catalog.csv / '
+              'magnitude_zp_offsets.csv are used')
+    else:
+        mf.set_field_mode(rk)
+        _validate_catalog_if_needed(field, output_dir)          # writes the KEYED field products (new files)
 
 
 def main():
@@ -1011,6 +1060,27 @@ def main():
             raise SystemExit(str(_e_hn))
     else:
         _hn_unc(None)
+    # 11-29 (decision 9): keyed cross-match files.  The run's cross-match key (bp3m.pipeline.cross_match.xmatch_params) selects
+    # its files in every stage of this process and its workers (bp3m.match_files); --legacy_match_files reads the unkeyed
+    # files whatever their params (reproduction of pre-11-29 runs, --skip_crossmatch only)
+    from bp3m import match_files as _mf_sel
+    if getattr(args, 'legacy_match_files', False):
+        if not args.skip_crossmatch:
+            raise SystemExit('--legacy_match_files needs --skip_crossmatch (a cross-match always writes keyed files)')
+        _mf_sel.set_legacy(True)
+        print('  WARNING --legacy_match_files: the unkeyed matched_gaia.csv / transformation.csv are read whatever params '
+              'they were made with (audit recorded in run_config)')
+    else:
+        from bp3m.pipeline.cross_match import xmatch_params as _xm_params0
+        _mf_sel.set_params(_xm_params0(
+            hst_pix_floor=args.cross_match_pix_floor, min_matches=args.min_matches, max_mag_diff=args.max_mag_diff,
+            scale_sweep=args.scale_sweep, discovery_max_offset=args.discovery_max_offset,
+            use_resid_floor=args.auto_resid_floor, prior_sigma_rot_deg=args.prior_sigma_rot_deg,
+            prior_sigma_scale=args.prior_sigma_scale, prior_sigma_skew=args.prior_sigma_skew,
+            init_resid_max=args.xmatch_init_resid_max, pos_corr_model=args.pos_corr_model, verbose=False)[0])
+        _mf_sel.set_field_mode(_mf_sel.run_key(_mf_sel.params_common()))
+        print(f'  cross-match key (run): {_mf_sel.run_key(_mf_sel.params_common())} '
+              f'(files matched_gaia_<image key>.csv; pos_corr_model {args.pos_corr_model})')
     if getattr(args, 'gaia_uwu_mag', False):
         from bp3m.astro_utils import set_gaia_uwu_mag
         set_gaia_uwu_mag(True)
@@ -1637,7 +1707,7 @@ def main():
     # the ones this run would use (per image; recorded in run_config, loud WARNING; NOT an error: reusing matches is a
     # legitimate test recipe) ────────────────────────────────────────────────────────────────────────────────────────
     _xm_audit = None
-    if args.skip_crossmatch and _USE_HST and not args.skip_alignment:
+    if args.skip_crossmatch and _USE_HST and not args.skip_alignment and args.legacy_match_files:
         from bp3m.pipeline.cross_match import xmatch_params as _xm_params, skip_crossmatch_audit as _xm_audit_fn
         _xm_pm = _xm_params(
             hst_pix_floor=args.cross_match_pix_floor, min_matches=args.min_matches, max_mag_diff=args.max_mag_diff,
@@ -1647,6 +1717,11 @@ def main():
             init_resid_max=args.xmatch_init_resid_max, pos_corr_model=args.pos_corr_model, verbose=False)[0]
         _xm_audit = _xm_audit_fn(output_dir, field, _xm_pm, restrict_to_obsids=_restrict,
                                  telescope=args.telescope, im_type=args.hst_im_type)
+
+    # ── 11-29 (decision 9): every image this run uses must have cross-match files of the run's key; decide which
+    # field-level validation products (cross_match_catalog / magnitude_zp_offsets) belong to them ──────────────────
+    if _USE_HST and not args.legacy_match_files:
+        _mf_resolve_run(output_dir, field, _restrict, args)
 
     # ── Step 4d: CFHT/UNIONS cross-matching (optional) ───────────────────────
     if args.use_cfht and not args.skip_crossmatch:
@@ -1741,7 +1816,7 @@ def main():
         # --force_validate.
         import pandas as _pd_tmp
         from bp3m.pipeline.cross_match import _validate_catalog_if_needed
-        _cat_path = Path(output_dir) / field / "cross_match_catalog.csv"
+        _cat_path = __import__('bp3m.match_files', fromlist=['path']).field_path(Path(output_dir) / field, 'cross_match_catalog')   # 11-29: keyed
         _needs_delve_validate = not _cat_path.exists()
         if not _needs_delve_validate:
             _hdr = _pd_tmp.read_csv(_cat_path, nrows=0)
@@ -1883,7 +1958,7 @@ def main():
                 _hst_root_ix = output_dir / field / 'HST' / 'mastDownload' / 'HST'
                 # no matched_gaia.csv -> no Gaia stars -> the full loader would have skipped it too
                 _indv_names = [n for n in sorted(set(_bp3m_images))
-                               if (_hst_root_ix / n / 'matched_gaia.csv').exists()]
+                               if __import__('bp3m.match_files', fromlist=['path']).path(_hst_root_ix / n, 'matched').exists()]
                 _imgs_all, _spi_all = {}, {}
                 if args.restrict_filters or args.restrict_instdet:
                     from astropy.io import fits as _fits_ix
@@ -1940,10 +2015,11 @@ def main():
                 --use_indv_outputs can verify the joint fit sees the same
                 cross-match outputs (md5, not mtime heuristics)."""
                 import hashlib as _hl
-                _m = (output_dir / field / 'HST' / 'mastDownload' / 'HST'
-                      / _img_name / 'matched_gaia.csv')
+                _m = __import__('bp3m.match_files', fromlist=['path']).path(output_dir / field / 'HST' / 'mastDownload' / 'HST' / _img_name, 'matched')
+                _cfg_mf = {'matched_gaia_file': str(_m)}
                 _cfg = {'indv_fit_version': INDV_FIT_VERSION, 'gaia_csv_md5': _gaia_md5,
-                        'indv_run_kw': _indv_kw, 'indv_run_kw_sha': _indv_kw_sha}     # 11-28 (A2): full cache key
+                        'indv_run_kw': _indv_kw, 'indv_run_kw_sha': _indv_kw_sha,     # 11-28 (A2): full cache key
+                        **_cfg_mf}
                 if _xm_audit is not None:      # 11-28: this image's reused matches vs the run's cross-match settings
                     _cfg['xmatch_params_mismatch'] = _xm_audit['images'].get(_img_name)
                 if _gaia_pkey is not None:     # 11-20 (C4): model package + position table in the cache key
@@ -2167,7 +2243,9 @@ def main():
                     with ProcessPoolExecutor(
                             max_workers=min(_n_proc, len(_batch)),
                             mp_context=_mp.get_context("forkserver"),
-                            initializer=_indv_pool_init) as _ex:
+                            initializer=_indv_pool_init,
+                            initargs=({k: os.environ.get(k) for k in ('BP3M_XMATCH_PARAMS', 'BP3M_XMATCH_PARAMS_FIELD',
+                                                                      'BP3M_MATCH_RECORD', 'BP3M_LEGACY_MATCH_FILES')},)) as _ex:
                         _futs = {_ex.submit(_run_indv_one, _img, _run_kw,
                                             _indv_root,
                                             _cfg_map[_img]): _img
@@ -2207,6 +2285,9 @@ def main():
             write_command_record(_indv_root, 'bp3m indv fits', note=f'{_n_ok} succeeded, {_n_fail} failed')
 
         elif args.test_synthetic:
+            # 11-29: the synthetic tree carries unkeyed files (written by generate_synthetic_data): read them as such
+            from bp3m import match_files as _mf_syn
+            _mf_syn.clear(); _mf_syn.set_legacy(True)
             # Run BP3M on the synthetic directory tree.
             # The synthetic data lives at {output_dir}/{field}/{syn_name}/,
             # so we pass output_dir={output_dir}/{field} and field_name=syn_name.

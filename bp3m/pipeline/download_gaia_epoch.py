@@ -776,7 +776,9 @@ def collect_matched_source_ids(
     hst_dir = output_dir / "HST" / "mastDownload" / "HST"
     source_ids: set[int] = set()
 
-    for matched_csv in hst_dir.glob("*/matched_gaia.csv"):
+    for matched_csv in (__import__('bp3m.match_files', fromlist=['path']).path(d, "matched") for d in sorted(hst_dir.glob("*")) if d.is_dir()):   # 11-29
+        if not matched_csv.exists():
+            continue
         try:
             df = pd.read_csv(matched_csv, usecols=["gaia_source_id"])
             ids = df["gaia_source_id"].dropna().astype(np.int64).values

@@ -59,7 +59,7 @@ def _ensure_bp3m():
 
 def _read_transform(img_dir: Path) -> dict | None:
     """Read transformation.csv into a flat dict. Returns None if file missing."""
-    p = img_dir / "transformation.csv"
+    p = __import__('bp3m.match_files', fromlist=['path']).path(img_dir, 'transformation')
     if not p.exists():
         return None
     tdf = pd.read_csv(p).set_index("parameter")["value"]
@@ -385,7 +385,7 @@ def generate_synthetic_data(
         img_name   = img_dir.name
         flc_path   = img_dir / f"{img_name}{im_type}.fits"
         cat_path   = img_dir / f"{img_name}{im_type}_catalog.fits"
-        match_path = img_dir / "matched_gaia.csv"
+        match_path = __import__('bp3m.match_files', fromlist=['path']).path(img_dir, 'matched')
 
         missing = [f.name for f in (flc_path, cat_path, match_path)
                    if not f.exists()]
@@ -978,7 +978,7 @@ def generate_synthetic_data(
         # Write warm-start transformation.csv with true alignment parameters
         # (instead of symlinking to the original fit) so that the
         # solver starts near the truth and Phase 0 sees only noise-level residuals.
-        _orig_tran = pd.read_csv(info["img_dir"] / "transformation.csv",
+        _orig_tran = pd.read_csv(__import__('bp3m.match_files', fromlist=['path']).path(info["img_dir"], "transformation"),
                                  index_col="parameter")["value"]
         _ws_updates = {
             "A": ws_A, "B": ws_B, "C": ws_C, "D": ws_D,

@@ -54,7 +54,7 @@ def hst_image_centres(field_dir: Path) -> pd.DataFrame:
     hst_root = Path(field_dir) / 'HST' / 'mastDownload' / 'HST'
     rows = []
     for d in sorted(p for p in hst_root.iterdir() if p.is_dir()):
-        tf = d / 'transformation.csv'
+        tf = __import__('bp3m.match_files', fromlist=['path']).path(d, 'transformation')
         ra = dec = None
         if tf.exists():
             try:

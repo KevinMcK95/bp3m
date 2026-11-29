@@ -373,6 +373,10 @@ def _load_all_detections(field_dir: Path,
     # (BP3M_results or BP3M_v2_results) solved on -- otherwise every projected position is off
     # that frame by the whole correction (0.1-0.3 px median) and the errors are ~10x too small.
     _run_cfg = read_run_config(bp3m_dir)           # 11-28 (A13): an unreadable run_config is a hard error
+    # 11-29 (decision 9): the cross-match files THAT alignment read (run_config match_files), sha256-checked
+    if _run_cfg.get('match_files'):
+        from bp3m import match_files as _mf
+        _mf.use_recorded(bp3m_dir / 'run_config.json', 'hst_catalog_crossmatch'); _mf.check_recorded_sha('hst_catalog_crossmatch')
     # 11-28 (fix 3): the alignment's result-affecting environment and model files
     if _run_cfg:
         from bp3m import run_provenance as _prov
@@ -550,8 +554,8 @@ def _load_all_detections(field_dir: Path,
         img_dir  = hst_root / base
         cat_path = img_dir / f'{base}_flc_catalog.fits'
         # prealigned solutions are per exposure (one affine for both chips): match the sub-image's base name
-        tran_csv = img_dir / ('transformation_prealign.csv' if (sub_name in _prealigned or base in _prealigned)
-                              else 'transformation.csv')
+        tran_csv = (img_dir / 'transformation_prealign.csv' if (sub_name in _prealigned or base in _prealigned)
+                    else __import__('bp3m.match_files', fromlist=['path']).path(img_dir, 'transformation'))          # 11-29: the alignment's keyed file
 
         if not cat_path.exists() or not tran_csv.exists():
             return None
@@ -952,7 +956,7 @@ def _indv_solution(field_dir: Path, hst_root: Path, sub_name: str, n_r: int, ctx
     try:
         cfg = _js.load(open(d / 'run_config.json'))
         md5 = cfg.get('matched_gaia_md5')
-        mg = hst_root / base / 'matched_gaia.csv'
+        mg = __import__('bp3m.match_files', fromlist=['path']).path(hst_root / base, 'matched')
         if md5 and (not mg.exists() or _hl.md5(mg.read_bytes()).hexdigest() != md5):
             return None
         it = pd.read_csv(d / 'image_transformations.csv')
@@ -1016,7 +1020,7 @@ def _infer_poly_order(n_r: int) -> int:
 
 def _load_zp_offsets(field_dir: Path) -> Optional[pd.DataFrame]:
     """Load magnitude_zp_offsets.csv if present."""
-    path = field_dir / 'magnitude_zp_offsets.csv'
+    path = __import__('bp3m.match_files', fromlist=['path']).field_path(field_dir, 'magnitude_zp_offsets')      # 11-29: keyed by the run key
     if path.exists():
         return pd.read_csv(path)
     return None
@@ -1043,7 +1047,7 @@ def _compute_gaia_zp_per_image(hst_root: Path, image_names: list[str]) -> dict[s
     for base in tqdm(sorted(bases_seen), desc="  Computing Gaia ZP", unit="img",
                      dynamic_ncols=True):
         img_dir    = hst_root / base
-        match_path = img_dir / 'matched_gaia.csv'
+        match_path = __import__('bp3m.match_files', fromlist=['path']).path(img_dir, 'matched')
         if not match_path.exists():
             continue
         try:
@@ -1094,7 +1098,7 @@ def _compute_gaia_zp_per_image(hst_root: Path, image_names: list[str]) -> dict[s
 
 def _load_gaia_match_lookup(img_dir: Path) -> dict[int, int]:
     """Return dict {catalog_index: gaia_source_id} from matched_gaia.csv."""
-    match_path = img_dir / 'matched_gaia.csv'
+    match_path = __import__('bp3m.match_files', fromlist=['path']).path(img_dir, 'matched')
     if not match_path.exists():
         return {}
     try:
@@ -4892,7 +4896,8 @@ def run_hst_crossmatch(
             sub_img_xoyo4: dict[str, tuple[float, float]] = {}
             pscale4 = 50.0  # ACS/WFC default; overwritten per image below
             for img_dir4 in sorted(hst_root4.iterdir()):
-                t4 = img_dir4 / ('transformation_prealign.csv' if img_dir4.name in _prealigned4 else 'transformation.csv')
+                t4 = (img_dir4 / 'transformation_prealign.csv' if img_dir4.name in _prealigned4
+                      else __import__('bp3m.match_files', fromlist=['path']).path(img_dir4, 'transformation'))
                 if not t4.exists():
                     continue
                 try:

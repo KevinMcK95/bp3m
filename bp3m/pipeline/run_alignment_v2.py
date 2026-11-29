@@ -1583,6 +1583,8 @@ def run_alignment_v2(
             "xmatch_dir_name":   _rd.xmatch(),
             "inherited_from_v1": inherited,
             "bp3m_env":          __import__("bp3m.run_provenance", fromlist=["env_record"]).env_record(),
+            "match_files":       __import__("bp3m.match_files", fromlist=["record"]).record(
+                image_names, data_root / field_name / "HST" / "mastDownload" / "HST"),   # 11-29: v1's recorded files
             "model_file_sha256": __import__("bp3m.run_provenance", fromlist=["model_files"]).model_files(
                 pos_corr_model=pos_corr_model, qso_anchor_files=qso_anchors_files or ()),
         },

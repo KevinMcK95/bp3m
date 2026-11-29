@@ -68,11 +68,11 @@ def match_image_direct(store, img_dir, units, gaia_lookup, fill, det_cache, radi
     from bp3m.pipeline.cross_match_ground import read_transformation
     from bp3m.pipeline.ground_stores import _is_num
     L = store.label; img_dir = Path(img_dir); name = img_dir.name
-    t = {k: (float(v) if _is_num(v) else v) for k, v in read_transformation(img_dir / 'transformation.csv').items()}
+    t = {k: (float(v) if _is_num(v) else v) for k, v in read_transformation(__import__('bp3m.match_files', fromlist=['path']).path(img_dir, 'transformation')).items()}
     with fits.open(img_dir / f'{name}_flc_catalog.fits') as h:
         d = h[1].data
         hx = np.asarray(d['x_gdc'], float); hy = np.asarray(d['y_gdc'], float)
-    mg = pd.read_csv(img_dir / 'matched_gaia.csv', dtype={'gaia_source_id': str})
+    mg = pd.read_csv(__import__('bp3m.match_files', fromlist=['path']).path(img_dir, 'matched'), dtype={'gaia_source_id': str})
     if os.environ.get('BP3M_GAIA_MAGGATE', '') == '1' or os.environ.get('BP3M_GAIA_POSGATE', '') == '1':   # 11-18 opt-in GaiaHub-pair gates (gaia_pair_gate)
         from bp3m.pipeline import gaia_pair_gate as _gpg
         mg, _img_ok = _gpg.gated_match(img_dir, mg)
@@ -161,7 +161,7 @@ def run_direct_match(store, output_dir, field_name, gaia_csv=None, radius_as=MAT
     gl['gaia_source_id'] = gl.source_id.astype(str); gl = gl.drop(columns=['source_id'])
     fill = field_typical_astrometry(gl.pmra.dropna(), gl.pmdec.dropna(), plx=gl.parallax.dropna())
     units = store.inventory(*_field_centre(field_dir), 5.0)
-    img_dirs = [d for d in sorted(hst_root.iterdir()) if (d / 'matched_gaia.csv').exists() and (d / 'transformation.csv').exists()
+    img_dirs = [d for d in sorted(hst_root.iterdir()) if (__import__('bp3m.match_files', fromlist=['path']).path(d, 'matched')).exists() and (__import__('bp3m.match_files', fromlist=['path']).path(d, 'transformation')).exists()
                 and (images is None or d.name in images)]
     det_cache = {}; res = []
     # 11-17 (src_1117_eanchor, user: "I want the HST images to be recovered through comparisons with Euclid"), opt-in

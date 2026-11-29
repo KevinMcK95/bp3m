@@ -56,8 +56,8 @@ def load_hst_image(img_dir: Path):
     from astropy.io import fits
     img_dir = Path(img_dir)
     name = img_dir.name
-    t = read_transformation(img_dir / 'transformation.csv')
-    mg = pd.read_csv(img_dir / 'matched_gaia.csv',
+    t = read_transformation(__import__('bp3m.match_files', fromlist=['path']).path(img_dir, 'transformation'))
+    mg = pd.read_csv(__import__('bp3m.match_files', fromlist=['path']).path(img_dir, 'matched'),
                      dtype={'gaia_source_id': str})
     with fits.open(img_dir / f'{name}_flc_catalog.fits') as h:
         # native-endian copies (numpy 2.x removed ndarray.newbyteorder)
@@ -382,7 +382,7 @@ def _cache_keys(img_dir, label='cfht'):
         gdc_file = _fits.getheader(str(cat), 1).get('GDC_FILE')
     except Exception:
         pass
-    mg = img_dir / 'matched_gaia.csv'
+    mg = __import__('bp3m.match_files', fromlist=['path']).path(img_dir, 'matched')
     md5 = hashlib.md5(mg.read_bytes()).hexdigest() if mg.exists() else None
     # label_version 2 (2026-10-08): Gaia labels keyed by (det, src_index); the key name keeps the gaia-model
     # CFHT spelling ('cfht_label_version') so CFHT matches already redone on gaia-model stay cached
@@ -432,7 +432,7 @@ def _image_units(store, img_dir, units):
     this HST image's centre (transformation.csv ra_cen / dec_cen) within store.half_deg.  Returns (subset, md5 of the
     sorted unit ids) -- the md5 is a cache key, so an image is rematched when its candidate list changes."""
     import hashlib
-    t = read_transformation(img_dir / 'transformation.csv')
+    t = read_transformation(__import__('bp3m.match_files', fromlist=['path']).path(img_dir, 'transformation'))
     ra_c, dec_c = float(t['ra_cen']), float(t['dec_cen'])
     sep = np.hypot((units.ra0 - ra_c) * np.cos(np.radians(dec_c)), units.dec0 - dec_c)
     sub = units[sep < store.half_deg + 0.1].reset_index(drop=True)
@@ -485,8 +485,8 @@ def run_cross_match_ground(store, output_dir, field_name,
           f"{fill['pmdec']:+.2f}) mas/yr  plx={fill['plx']:+.3f} mas")
 
     img_dirs = [d for d in sorted(hst_root.iterdir())
-                if (d / 'matched_gaia.csv').exists()
-                and (d / 'transformation.csv').exists()]
+                if (__import__('bp3m.match_files', fromlist=['path']).path(d, 'matched')).exists()
+                and (__import__('bp3m.match_files', fromlist=['path']).path(d, 'transformation')).exists()]
     todo, why = [], {}
     for d in img_dirs:
         keys, gfile = _cache_keys(d, L)

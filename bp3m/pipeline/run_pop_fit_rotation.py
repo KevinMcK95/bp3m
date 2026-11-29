@@ -1225,6 +1225,9 @@ def run_pop_fit_rotation(
     from bp3m.gaia_model import resolve_inherited as _gm_resolve, resolve_inherited_files as _gm_resolve_files
     _prov.announce_gaia_env('bp3m-pop-fit-rotation')
     _prov.check_upstream(v1_cfg, 'bp3m-pop-fit-rotation', bp3m_dir.name)
+    from bp3m import match_files as _mfr          # 11-29 (decision 9): the alignment's recorded cross-match files
+    if _mfr.use_recorded(_cfg_path, 'bp3m-pop-fit-rotation'):
+        _mfr.check_recorded_sha('bp3m-pop-fit-rotation')
     _gm_resolve_files(None, v1_cfg, 'bp3m-pop-fit-rotation', bp3m_dir.name)
     _gm_resolve(None, v1_cfg, 'bp3m-pop-fit-rotation', bp3m_dir.name)
 

@@ -287,6 +287,11 @@ def main():
     from bp3m import run_provenance as _prov
     _prov.announce_gaia_env('bp3m-v2')
     _prov.check_upstream(_v1_cfg if _v1_cfg_path.exists() else None, 'bp3m-v2', f'v1 ({bp3m_v1_dir.name})')
+    # 11-29 (decision 9): the cross-match files the v1 alignment read (run_config match_files), sha256-checked
+    if _v1_cfg_path.exists():
+        from bp3m import match_files as _mfv
+        if _mfv.use_recorded(_v1_cfg_path, 'bp3m-v2'):
+            _mfv.check_recorded_sha('bp3m-v2')
     from bp3m.gaia_model import resolve_inherited, resolve_inherited_files
     resolve_inherited_files(args.gaia_csv_override, _v1_cfg if _v1_cfg_path.exists() else None, 'bp3m-v2', 'v1 (BP3M_results)')
     resolve_inherited(args.gaia_model, _v1_cfg if _v1_cfg_path.exists() else None, 'bp3m-v2', 'v1 (BP3M_results)')

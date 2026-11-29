@@ -1551,6 +1551,7 @@ def _invalidate_psf_cache(flc_path: Path) -> None:
               flc_path.parent / "xmatch_params.json"):
         if p.exists():
             p.unlink()
+    __import__('bp3m.match_files', fromlist=['drop_keyed_products']).drop_keyed_products(flc_path.parent)   # 11-29: the keyed cross-match files too
 
 
 # Failed-observation rule set recorded in each verify-cache entry; bump on any rule change so

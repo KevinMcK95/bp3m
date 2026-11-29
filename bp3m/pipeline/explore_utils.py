@@ -85,7 +85,7 @@ def load_cross_match_results(output_dir: str | Path, field_name: str,
     for obs_dir in sorted(root.iterdir()) if root.exists() else []:
         if not obs_dir.is_dir():
             continue
-        match_csv = obs_dir / "matched_gaia.csv"
+        match_csv = __import__('bp3m.match_files', fromlist=['path']).path(obs_dir, "matched")     # 11-29: keyed / recorded selection
         if match_csv.exists():
             df = pd.read_csv(match_csv)
             df.insert(0, 'image_name', obs_dir.name)
@@ -108,7 +108,7 @@ def load_transformations(output_dir: str | Path, field_name: str,
     for obs_dir in sorted(root.iterdir()) if root.exists() else []:
         if not obs_dir.is_dir():
             continue
-        tran_csv = obs_dir / "transformation.csv"
+        tran_csv = __import__('bp3m.match_files', fromlist=['path']).path(obs_dir, "transformation")
         if tran_csv.exists():
             df = pd.read_csv(tran_csv).set_index('parameter')['value']
             row = df.to_dict()

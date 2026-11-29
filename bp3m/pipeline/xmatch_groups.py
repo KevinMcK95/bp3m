@@ -58,7 +58,7 @@ def field_zp_reference(folders: list) -> dict:
         r = Path(f['root']); st = _status(r)
         if st.get('status') != 'success' or int(st.get('n_matched', 0) or 0) < ZP_REF_MIN_MATCHES:
             continue
-        z = matched_zp(r / 'matched_gaia.csv')
+        z = matched_zp(_mf().path(r, 'matched'))
         if np.isfinite(z) and z > ZP_FLOOR_MAG:      # a deep field's majority can itself be spurious
             acc.setdefault(filter_key(f['flc']), []).append(z)
     return {k: float(np.median(v)) for k, v in acc.items()}
@@ -76,11 +76,25 @@ def zp_sane(zp: float, ref, n: int = 0) -> bool:
     return abs(zp - ref) < ZP_TOL_MAG if ref is not None and np.isfinite(ref) else zp > ZP_FLOOR_MAG
 
 
+def _mf():
+    """bp3m.match_files (11-29, decision 9): the group pass reads the files of the run's key (keyed, or the adopted
+    legacy ones) and writes keyed files only (legacy files are materialized to keyed copies first, never rewritten)."""
+    from bp3m import match_files
+    return match_files
+
+
 def _status(root: Path) -> dict:
     try:
-        return json.loads((root / 'xmatch_status.json').read_text())
+        return json.loads(_mf().path(root, 'status').read_text())
     except Exception:
         return {}
+
+
+def _keyed_for_write(root: Path) -> dict:
+    """Keyed paths of this image for the run's key, after copying adopted legacy files to them (never written)."""
+    m = _mf()
+    r = m.materialize(root)
+    return {w: Path(root) / m.names(r['key'])[w] for w in m.WHAT} | {'key': r['key']}
 
 
 def file_md5(p: Path) -> str:
@@ -98,8 +112,8 @@ class Member:
         self.root = Path(folder['root']); self.name = self.root.name
         self.flc, self.catalog = folder['flc'], folder['catalog']
         self.status = _status(self.root)
-        self.ok = (self.status.get('status') == 'success' and (self.root / 'matched_gaia.csv').exists()
-                   and (self.root / 'transformation.csv').exists())
+        self.ok = (self.status.get('status') == 'success' and _mf().path(self.root, 'matched').exists()
+                   and _mf().path(self.root, 'transformation').exists())
         self.n = int(self.status.get('n_matched', 0) or 0) if self.ok else 0
         self.params = get_hst_params(self.flc, catalog_file=self.catalog)
         self.c = np.array([self.params['x_cen'], self.params['y_cen']])
@@ -115,10 +129,10 @@ class Member:
         self.ids, self.trans, self.affine, self.E = set(), None, None, None
         self.filt = filter_key(self.flc); self.zp = float('nan')
         if self.ok:
-            self.zp = matched_zp(self.root / 'matched_gaia.csv')
-            m = pd.read_csv(self.root / 'matched_gaia.csv', dtype={'gaia_source_id': np.int64})
+            self.zp = matched_zp(_mf().path(self.root, 'matched'))
+            m = pd.read_csv(_mf().path(self.root, 'matched'), dtype={'gaia_source_id': np.int64})
             self.ids = set(m['gaia_source_id'].astype(np.int64))
-            self.trans = ss.read_transformation(self.root / 'transformation.csv')
+            self.trans = ss.read_transformation(_mf().path(self.root, 'transformation'))
             self.affine = affine_from_trans(self.trans, self.c)
             if self.n >= MIN_SIB_MATCHES:
                 self.E = ss.measure_header_error(self.params, self.trans, self.xr, self.yr)
@@ -280,7 +294,7 @@ def expected_missing(member: Member, aff, master: set, gaia_df: pd.DataFrame) ->
 
 
 def group_signature(group: list, params_key: dict) -> str:
-    items = sorted((m.name, m.status.get('status', ''), m.n, file_md5(m.root / 'matched_gaia.csv')) for m in group)
+    items = sorted((m.name, m.status.get('status', ''), m.n, file_md5(_mf().path(m.root, 'matched'))) for m in group)
     blob = json.dumps({'v': GROUP_PASS_VERSION, 'members': items, 'params': params_key}, sort_keys=True, default=str)
     return hashlib.md5(blob.encode()).hexdigest()[:16]
 
@@ -353,7 +367,7 @@ def light_signature(fs: list, params_key: dict) -> str:
     items = []
     for f in fs:
         r = Path(f['root']); st = _status(r)
-        items.append((r.name, st.get('status', ''), int(st.get('n_matched', 0) or 0), file_md5(r / 'matched_gaia.csv')))
+        items.append((r.name, st.get('status', ''), int(st.get('n_matched', 0) or 0), file_md5(_mf().path(r, 'matched'))))
     blob = json.dumps({'v': GROUP_PASS_VERSION, 'members': sorted(items), 'params': params_key}, sort_keys=True, default=str)
     return hashlib.md5(blob.encode()).hexdigest()[:16]
 
@@ -422,10 +436,12 @@ def _clean(o):
     return o
 
 
-def _write_status(root: Path, base: dict) -> None:
+def _write_status(root: Path, base: dict, path: "Path | None" = None) -> None:
     import datetime
     base = dict(base); base['timestamp'] = datetime.datetime.now().isoformat(timespec='seconds')
-    (root / 'xmatch_status.json').write_text(json.dumps(_clean(base), indent=2, default=str))
+    p = path if path is not None else root / 'xmatch_status.json'
+    _mf().guard_write(p, 'cross-match status'); _mf().mark_created(p)
+    p.write_text(json.dumps(_clean(base), indent=2, default=str)); _mf().invalidate()
 
 
 def _accept(member, tmp: Path, n_new: int, params_meta: dict, note: dict, apply: bool, out_root: Path | None):
@@ -433,18 +449,26 @@ def _accept(member, tmp: Path, n_new: int, params_meta: dict, note: dict, apply:
     import shutil
     dest = member.root if apply else (out_root / member.name)
     dest.mkdir(parents=True, exist_ok=True)
-    for fn in ('matched_gaia.csv', 'transformation.csv', 'diagnostic_plots.png', 'offset_histogram.png'):
+    if apply:            # 11-29: keyed files of the run's key (legacy files materialized, never rewritten)
+        kf = _keyed_for_write(dest)
+        targets = {'matched_gaia.csv': kf['matched'], 'transformation.csv': kf['transformation'],
+                   'diagnostic_plots.png': dest / f"diagnostic_plots_{kf['key']}.png",
+                   'offset_histogram.png': dest / f"offset_histogram_{kf['key']}.png"}
+    else:
+        targets = {fn: dest / fn for fn in ('matched_gaia.csv', 'transformation.csv', 'diagnostic_plots.png', 'offset_histogram.png')}
+    for fn, dst in targets.items():
         if (tmp / fn).exists():
-            shutil.copy2(tmp / fn, dest / fn)
+            if apply:
+                _mf().guard_write(dst); _mf().mark_created(dst)
+            shutil.copy2(tmp / fn, dst)
     log = tmp / 'processing_log.txt'
     if log.exists():
-        with open(dest / 'processing_log.txt', 'a') as f:
+        with open(dest / (f"processing_log_xmatch_{kf['key']}.txt" if apply else 'processing_log.txt'), 'a') as f:
             f.write(f"\n\n===== visit-group completion {_ts()} ({note.get('reason')}) =====\n")
             f.write(log.read_text())
     if apply:
-        (dest / 'xmatch_params.json').write_text(json.dumps(params_meta, indent=2))
         _write_status(dest, {'status': 'success', 'reason': '', 'n_matched': int(n_new), 'params': params_meta,
-                             'group_pass': note})
+                             'group_pass': note}, path=kf['status'])
 
 
 def run_group_pass(folders: list, gaia_df: pd.DataFrame, match_kwargs: dict, params_meta_for,
@@ -592,14 +616,16 @@ def run_group_pass(folders: list, gaia_df: pd.DataFrame, match_kwargs: dict, par
             log(f"    [{_ts()}] {nm}: zero point {note.get('zp'):+.2f} vs {note.get('zp_ref')} for its filter and no "
                 f"sibling-consistent re-solution -> demoted to failed")
             if apply:
-                for fn in ('matched_gaia.csv', 'transformation.csv'):
-                    if (r / fn).exists():
-                        (r / fn).rename(r / fn.replace('.csv', '_rejected_zp.csv'))
                 st = _status(r)
+                kf = _keyed_for_write(r)
+                for w in ('matched', 'transformation'):
+                    if kf[w].exists():
+                        _mf().guard_write(kf[w])
+                        kf[w].rename(kf[w].with_name(kf[w].name.replace('.csv', '_rejected_zp.csv')))
                 _write_status(r, {'status': 'failed', 'n_matched': 0, 'params': st.get('params'),
                                   'reason': f"zero point {note.get('zp'):+.2f} inconsistent with its filter "
                                             f"(spurious solution); visit-group completion could not re-solve it",
-                                  'group_pass': note})
+                                  'group_pass': note}, path=kf['status'])
                 n_changed += 1
     # record the final per-group signature in every member, so an unchanged group is skipped next time
     if apply:
@@ -612,7 +638,10 @@ def run_group_pass(folders: list, gaia_df: pd.DataFrame, match_kwargs: dict, par
                 gp = dict(st.get('group_pass', {})); gp.update(results.get(r.name, {})); gp['sig'] = sig
                 gp.setdefault('version', GROUP_PASS_VERSION)
                 st['group_pass'] = gp
-                (r / 'xmatch_status.json').write_text(json.dumps(_clean(st), indent=2, default=str))
+                if st.get('group_pass') == _status(r).get('group_pass'):
+                    continue                     # nothing new to record
+                _write_status(r, {k: v for k, v in st.items() if k != 'timestamp'},
+                              path=_keyed_for_write(r)['status'])          # 11-29: keyed status (legacy never rewritten)
     acc = sum(1 for v in results.values() if v.get('result') == 'accepted')
     rec_fail = sum(1 for v in results.values() if v.get('result') == 'accepted' and v.get('cls') == 'failed')
     rec_sus = sum(1 for v in results.values() if v.get('result') == 'accepted' and v.get('cls') == 'suspect')

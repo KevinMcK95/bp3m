@@ -139,7 +139,7 @@ def _export_header_frame_and_record(out_dir, field_name, image_name, img_root, f
         geom = frame_geometry(ph, h1, cat_hdr1)
         n_hdr = 0; hdr_err = None
         try:
-            mg = img_root / 'matched_gaia.csv'
+            mg = __import__('bp3m.match_files', fromlist=['path']).path(img_root, 'matched')
             if mg.exists():
                 matched = pd.read_csv(mg, dtype={'gaia_source_id': np.int64})
                 sa = pd.read_csv(out_dir / 'stellar_astrometry.csv', dtype={'Gaia_id': np.int64}, low_memory=False)
@@ -158,9 +158,9 @@ def _export_header_frame_and_record(out_dir, field_name, image_name, img_root, f
             return json.loads(p.read_text())
         except Exception:
             return {}
-    xs = _js(img_root / 'xmatch_status.json'); rc = _js(out_dir / 'run_config.json')
+    xs = _js(__import__('bp3m.match_files', fromlist=['path']).path(img_root, 'status')); rc = _js(out_dir / 'run_config.json')
     try:
-        tr = pd.read_csv(img_root / 'transformation.csv').set_index('parameter')['value']
+        tr = pd.read_csv(__import__('bp3m.match_files', fromlist=['path']).path(img_root, 'transformation')).set_index('parameter')['value']
         tr = {k: _jsonable(v) for k, v in tr.items()}
     except Exception:
         tr = {}
@@ -176,7 +176,8 @@ def _export_header_frame_and_record(out_dir, field_name, image_name, img_root, f
            'jitter': {k: _jsonable(v) for k, v in _jitter_columns(img_root).items()},
            'jitter_present': (img_root / 'jitter_summary.json').exists(),
            'catalog_gdc_id': _jsonable(gdc_id), 'catalog_gdc_file': _jsonable(gdc_file),
-           'matched_gaia_md5': md5(img_root / 'matched_gaia.csv'),
+           'matched_gaia_md5': md5(__import__('bp3m.match_files', fromlist=['path']).path(img_root, 'matched')),
+           'matched_gaia_file': str(__import__('bp3m.match_files', fromlist=['path']).path(img_root, 'matched')),
            'xmatch_status': _jsonable(xs.get('status')), 'xmatch_gdc_id': _jsonable((xs.get('params') or {}).get('gdc_id')),
            'indv_gdc_id': _jsonable(rc.get('gdc_id')), 'indv_matched_gaia_md5': _jsonable(rc.get('matched_gaia_md5')),
            'indv_fit_version': _jsonable(rc.get('indv_fit_version')),

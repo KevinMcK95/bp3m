@@ -237,6 +237,9 @@ def inherit_alignment_settings(bp3m_dir, stage='bp3m-cte', pos_err_floor=None, l
         print(f'  WARNING: {stage}: no run_config.json in {bp3m_dir}: nothing inherited (pre-11-28 behaviour)')
     if cfg is not None:
         _prov.check_upstream(cfg, stage, up)
+        from bp3m import match_files as _mfc      # 11-29 (decision 9): the alignment's recorded cross-match files
+        if _mfc.use_recorded(p, stage):
+            _mfc.check_recorded_sha(stage)
         resolve_inherited_files(None, cfg, stage, up)
         resolve_inherited(None, cfg, stage, up)
     hst = inherit_hst_settings(bp3m_dir)

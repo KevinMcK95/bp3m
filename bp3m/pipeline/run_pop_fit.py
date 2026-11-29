@@ -1912,7 +1912,7 @@ def _plot_member_selection_panels(
 
     # HST photometry from the validator catalogue, keyed by Gaia_id
     hst_mags: dict[str, np.ndarray] = {}
-    cmc_path = Path(field_dir) / 'cross_match_catalog.csv'
+    cmc_path = __import__('bp3m.match_files', fromlist=['path']).field_path(Path(field_dir), 'cross_match_catalog')   # 11-29
     if cmc_path.exists():
         try:
             _cat  = pd.read_csv(cmc_path, dtype={'gaia_source_id': np.int64})

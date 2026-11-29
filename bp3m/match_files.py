@@ -1,0 +1,348 @@
+"""Keyed HST x Gaia cross-match files (user decision 9, 11-29).
+
+The per-image cross-match products are keyed by the FULL cross-match parameter set (the cache key of
+bp3m.pipeline.cross_match.xmatch_params + the catalogue's gdc_id; pos_corr_model is part of it):
+
+    matched_gaia_<key>.csv   transformation_<key>.csv   xmatch_status_<key>.json   source_quality_<key>.csv
+
+A cross-match NEVER overwrites a file of another key.  A run reads the files of its own key; if they do not exist it
+re-matches into new keyed files (allowed under BP3M_REQUIRE_CACHED=1: nothing existing is rewritten; an in-place
+rewrite of an existing file stays a hard error there, guard_write).
+
+Legacy (unkeyed) files: matched_gaia.csv + transformation.csv + xmatch_status.json are treated, READ-ONLY, as the keyed
+files of the params recorded in that xmatch_status.json (the cache rule bp3m.pipeline.cross_match._params_match, which
+accepts a status written before gdc_id existed only when the catalogue was never re-corrected).  They are never renamed,
+moved or rewritten; a write for that key goes to new keyed files (materialize).
+
+Field-level products of the cross-image validation (cross_match_catalog.csv, magnitude_zp_offsets.csv) are keyed by the
+RUN key (the common params without gdc_id): cross_match_catalog_<runkey>.csv ...  A legacy field file is adopted only when
+every image of the run resolved to its legacy files.
+
+Which files a process uses (the "selection"), in order:
+  BP3M_MATCH_RECORD = path of a run_config.json: the files RECORDED by that alignment ('match_files'): every downstream
+                      stage (v2 cross-match, pop fit, CTE, rotation, egsf, ...) uses exactly those (sha256-checked);
+  BP3M_XMATCH_PARAMS = json of the run's common cross-match params: resolve per image (bp3m_run, the alignment);
+  BP3M_LEGACY_MATCH_FILES = 1: the unkeyed files whatever their params (pre-11-29 behaviour; bp3m --legacy_match_files);
+  none of them: the unkeyed names (tools outside the pipeline; unchanged behaviour).
+The environment carries the selection to worker processes.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+
+ENV_PARAMS = 'BP3M_XMATCH_PARAMS'
+ENV_RECORD = 'BP3M_MATCH_RECORD'
+ENV_LEGACY = 'BP3M_LEGACY_MATCH_FILES'
+WHAT = ('matched', 'transformation', 'status', 'source_quality')
+LEGACY = {'matched': 'matched_gaia.csv', 'transformation': 'transformation.csv', 'status': 'xmatch_status.json',
+          'source_quality': 'source_quality.csv'}
+FIELD_LEGACY = {'cross_match_catalog': 'cross_match_catalog.csv', 'magnitude_zp_offsets': 'magnitude_zp_offsets.csv'}
+_CACHE: dict = {}
+_RECORD_CACHE: dict = {}
+_CREATED: set = set()
+
+
+# ── keys ───────────────────────────────────────────────────────────────────────────────────────────────────────────
+def _canon(params: dict) -> str:
+    return json.dumps({k: v for k, v in (params or {}).items() if k != 'gdc_changed'}, sort_keys=True, default=str)
+
+
+def key_for(params_full: dict) -> str:
+    """Per-image key: sha256 (16 hex) of the full cross-match params incl. gdc_id (gdc_changed excluded)."""
+    return hashlib.sha256(_canon(params_full).encode()).hexdigest()[:16]
+
+
+def run_key(params_common: dict) -> str:
+    """Field-level key: sha256 (16 hex) of the common params (no gdc_id)."""
+    c = {k: v for k, v in (params_common or {}).items() if k not in ('gdc_id', 'gdc_changed')}
+    return hashlib.sha256(_canon(c).encode()).hexdigest()[:16]
+
+
+def names(key: str) -> dict:
+    return {'matched': f'matched_gaia_{key}.csv', 'transformation': f'transformation_{key}.csv',
+            'status': f'xmatch_status_{key}.json', 'source_quality': f'source_quality_{key}.csv'}
+
+
+def field_name(base: str, rk: "str | None") -> str:
+    stem, dot, ext = FIELD_LEGACY[base].rpartition('.')
+    return FIELD_LEGACY[base] if rk is None else f'{stem}_{rk}.{ext}'
+
+
+def sha256(p) -> "str | None":
+    p = Path(p)
+    if not p.is_file():
+        return None
+    h = hashlib.sha256()
+    with open(p, 'rb') as f:
+        for ch in iter(lambda: f.read(1 << 20), b''):
+            h.update(ch)
+    return h.hexdigest()
+
+
+# ── selection ──────────────────────────────────────────────────────────────────────────────────────────────────────
+def set_params(params_common: "dict | None"):
+    """Select by the run's common cross-match params (None: clear)."""
+    _CACHE.clear()
+    if params_common is None:
+        os.environ.pop(ENV_PARAMS, None)
+    else:
+        os.environ[ENV_PARAMS] = json.dumps(params_common, sort_keys=True, default=str)
+
+
+def set_legacy(on: bool):
+    _CACHE.clear()
+    if on:
+        os.environ[ENV_LEGACY] = '1'
+    else:
+        os.environ.pop(ENV_LEGACY, None)
+
+
+def use_recorded(run_config_path, stage: str = 'stage', required: bool = False) -> bool:
+    """Select the files recorded by the alignment whose run_config.json is given.  A run_config without 'match_files'
+    (before 11-29): the unkeyed names with a WARNING (required=True: SystemExit).  Returns True when a record is used."""
+    p = Path(run_config_path)
+    try:
+        cfg = json.loads(p.read_text())
+    except Exception as e:
+        raise SystemExit(f'{stage}: cannot read {p}: {e}')
+    if not cfg.get('match_files'):
+        if required:
+            raise SystemExit(f'{stage}: {p} records no match_files')
+        print(f"  WARNING: {stage}: {p.parent.name}/run_config.json records no match_files (alignment before 11-29): the "
+              f"unkeyed matched_gaia.csv / transformation.csv are read (not verifiable against the alignment)")
+        os.environ.pop(ENV_RECORD, None); os.environ.pop(ENV_PARAMS, None); set_legacy(True)
+        return False
+    os.environ[ENV_RECORD] = str(p.resolve())
+    os.environ.pop(ENV_PARAMS, None); os.environ.pop(ENV_LEGACY, None)
+    _CACHE.clear(); _RECORD_CACHE.clear()
+    return True
+
+
+def clear():
+    for k in (ENV_PARAMS, ENV_RECORD, ENV_LEGACY):
+        os.environ.pop(k, None)
+    _CACHE.clear(); _RECORD_CACHE.clear()
+
+
+def mode() -> "str | None":
+    if os.environ.get(ENV_RECORD):
+        return 'recorded'
+    if os.environ.get(ENV_PARAMS):
+        return 'params'
+    if os.environ.get(ENV_LEGACY) == '1':
+        return 'legacy'
+    return None
+
+
+def params_common() -> "dict | None":
+    v = os.environ.get(ENV_PARAMS)
+    return json.loads(v) if v else None
+
+
+def recorded() -> dict:
+    p = os.environ.get(ENV_RECORD)
+    if not p:
+        return {}
+    if p not in _RECORD_CACHE:
+        _RECORD_CACHE[p] = json.loads(Path(p).read_text()).get('match_files') or {}
+    return _RECORD_CACHE[p]
+
+
+# ── resolution ─────────────────────────────────────────────────────────────────────────────────────────────────────
+def _catalog(img_dir: Path) -> Path:
+    return img_dir / f'{img_dir.name}_flc_catalog.fits'
+
+
+def image_params(img_dir, params: dict) -> dict:
+    """params + this image's gdc_id / gdc_changed (the per-image cache key, as run_cross_match builds it)."""
+    from bp3m.pipeline.cross_match import catalog_gdc_id, catalog_gdc_changed
+    cat = _catalog(Path(img_dir))
+    return dict(params, gdc_id=catalog_gdc_id(cat), gdc_changed=catalog_gdc_changed(cat))
+
+
+def resolve(img_dir, params: "dict | None" = None) -> dict:
+    """The files of this image for the run's key: {'key', 'kind' ('keyed' | 'legacy' | 'none'), 'status_rec' (the status
+    json or None), WHAT -> Path}.  kind 'none': never matched for this key (the keyed paths, which do not exist)."""
+    img_dir = Path(img_dir)
+    params = params if params is not None else params_common()
+    ck = (str(img_dir), _canon(params))
+    if ck in _CACHE:
+        return _CACHE[ck]
+    cur = image_params(img_dir, params)
+    k = key_for(cur)
+    kn = names(k)
+    out = {'key': k, 'kind': 'none', 'status_rec': None, **{w: img_dir / kn[w] for w in WHAT}}
+    sp = img_dir / kn['status']
+    if sp.exists():
+        out.update(kind='keyed', status_rec=_read_json(sp))
+    else:
+        ls = img_dir / LEGACY['status']
+        if ls.exists():
+            st = _read_json(ls)
+            from bp3m.pipeline.cross_match import _params_match
+            if st is not None and _params_match(st.get('params'), cur):
+                out.update(kind='legacy', status_rec=st, **{w: img_dir / LEGACY[w] for w in WHAT})
+    _CACHE[ck] = out
+    return out
+
+
+def _read_json(p):
+    try:
+        return json.loads(Path(p).read_text())
+    except Exception:
+        return None
+
+
+def path(img_dir, what: str = 'matched') -> Path:
+    """The file `what` (matched / transformation / status / source_quality) of this HST image under the process selection.
+    A file that does not exist for the selection is returned as a non-existent path (callers test .exists() as before)."""
+    img_dir = Path(img_dir)
+    m = mode()
+    if m == 'recorded':
+        rec = (recorded().get('images') or {}).get(img_dir.name)
+        if rec is None or not rec.get(what):
+            return img_dir / f'.no_recorded_{what}'
+        return Path(rec[what])
+    if m == 'params':
+        r = resolve(img_dir)
+        if what in ('matched', 'transformation') and (r['status_rec'] or {}).get('status') != 'success':
+            return img_dir / f".no_{what}_for_key_{r['key']}"          # never matched / failed / skipped for this key
+        if what == 'source_quality':        # the keyed validation output of this key wins over an adopted legacy one
+            kp = img_dir / names(r['key'])['source_quality']
+            if kp.exists():
+                return kp
+        return r[what]
+    return img_dir / LEGACY[what]
+
+
+def field_path(field_dir, base: str) -> Path:
+    """Field-level validation product (cross_match_catalog / magnitude_zp_offsets) under the process selection."""
+    field_dir = Path(field_dir)
+    m = mode()
+    if m == 'recorded':
+        f = (recorded().get('field_files') or {}).get(base)
+        return Path(f) if f else field_dir / f'.no_recorded_{base}'
+    if m == 'params':
+        rk = os.environ.get(ENV_PARAMS + '_FIELD')
+        if rk == 'legacy':
+            return field_dir / FIELD_LEGACY[base]
+        return field_dir / field_name(base, rk or run_key(params_common()))
+    return field_dir / FIELD_LEGACY[base]
+
+
+def set_field_mode(kind_or_rk: "str | None"):
+    """'legacy' (every image resolved to its legacy files: the legacy field products are adopted) or the run key."""
+    if kind_or_rk is None:
+        os.environ.pop(ENV_PARAMS + '_FIELD', None)
+    else:
+        os.environ[ENV_PARAMS + '_FIELD'] = kind_or_rk
+
+
+# ── writing ────────────────────────────────────────────────────────────────────────────────────────────────────────
+def guard_write(p, what: str = 'cross-match file'):
+    """BP3M_REQUIRE_CACHED=1: an in-place rewrite of an EXISTING file (not created by this process) is a hard error."""
+    p = Path(p)
+    if os.environ.get('BP3M_REQUIRE_CACHED') == '1' and p.exists() and str(p.resolve()) not in _CREATED:
+        raise RuntimeError(f'BP3M_REQUIRE_CACHED: refusing to rewrite the existing {what} {p} in place')
+    if p.name in LEGACY.values() and p.exists():
+        raise RuntimeError(f'match_files: refusing to rewrite the legacy (unkeyed) {p}: it is read-only since 11-29')
+
+
+def mark_created(p):
+    _CREATED.add(str(Path(p).resolve()))
+
+
+def keyed_target(img_dir, params_full: dict) -> dict:
+    """{what: keyed path} for writing this image's files under params_full (incl. gdc_id)."""
+    k = key_for(params_full)
+    return {'key': k, **{w: Path(img_dir) / n for w, n in names(k).items()}}
+
+
+def materialize(img_dir, params: "dict | None" = None) -> dict:
+    """Before writing for a key whose files are the LEGACY ones: copy them to the keyed names (new files), so later writes
+    never touch the legacy files.  Returns the (re-)resolved record."""
+    import shutil
+    img_dir = Path(img_dir)
+    r = resolve(img_dir, params)
+    if r['kind'] != 'legacy':
+        return r
+    kn = names(r['key'])
+    for w in WHAT:
+        src = img_dir / LEGACY[w]
+        if src.exists() and not (img_dir / kn[w]).exists():
+            shutil.copy2(src, img_dir / kn[w]); mark_created(img_dir / kn[w])
+    _CACHE.clear()
+    return resolve(img_dir, params)
+
+
+def invalidate(img_dir=None):
+    _CACHE.clear()
+
+
+def drop_keyed_products(img_dir) -> int:
+    """A NEW PSF catalogue (psf_fitting refit) makes every cross-match of the image stale, whatever its key (the key holds
+    the catalogue's gdc_id, not its content): delete the keyed matched / transformation / status files (as the legacy
+    matched_gaia.csv always was).  Returns the number removed."""
+    n = 0
+    for pat in ('matched_gaia_*.csv', 'transformation_*.csv', 'xmatch_status_*.json', 'source_quality_*.csv'):
+        for f in Path(img_dir).glob(pat):
+            if f.name.count('_') >= 2 and len(f.stem.rsplit('_', 1)[-1]) == 16:
+                f.unlink(); n += 1
+    _CACHE.clear()
+    return n
+
+
+# ── provenance ─────────────────────────────────────────────────────────────────────────────────────────────────────
+def record(image_names, hst_root) -> "dict | None":
+    """run_config 'match_files' of the alignment: per base image the files it read (path, key, kind, sha256 of the
+    matched file) + the field products and the selection.  None without a selection (tools outside the pipeline)."""
+    m = mode()
+    if m is None:
+        return None
+    hst_root = Path(hst_root)
+    bases = sorted({n[:-3] if str(n).endswith(('_hi', '_lo')) else str(n) for n in image_names})
+    imgs = {}
+    for b in bases:
+        d = hst_root / b
+        if m == 'recorded':
+            rec = (recorded().get('images') or {}).get(b)
+            if rec is not None:
+                imgs[b] = rec
+            continue
+        if m == 'params':
+            r = resolve(d)
+            key, kind = r['key'], r['kind']
+        else:
+            key, kind = None, 'legacy-unverified'
+        mp, tp, sp = path(d, 'matched'), path(d, 'transformation'), path(d, 'status')
+        imgs[b] = {'key': key, 'kind': kind, 'matched': str(mp) if mp.exists() else None,
+                   'transformation': str(tp) if tp.exists() else None, 'status': str(sp) if sp.exists() else None,
+                   'source_quality': (str(path(d, 'source_quality')) if path(d, 'source_quality').exists() else None),
+                   'sha256': sha256(mp)}
+    fd = hst_root.parent.parent.parent
+    ff = {b: (str(field_path(fd, b)) if field_path(fd, b).exists() else None) for b in FIELD_LEGACY}
+    if m == 'recorded':
+        ff = recorded().get('field_files') or ff
+    out = {'selection': m, 'params': params_common() if m == 'params' else recorded().get('params'),
+           'run_key': (run_key(params_common()) if m == 'params' else recorded().get('run_key')),
+           'field_files': ff, 'images': imgs}
+    return out
+
+
+def check_recorded_sha(stage: str = 'stage') -> int:
+    """Hard error when a recorded matched file changed (sha256) or vanished.  Returns the number checked."""
+    bad, n = [], 0
+    for b, rec in (recorded().get('images') or {}).items():
+        if not rec.get('matched'):
+            continue
+        n += 1
+        h = sha256(rec['matched'])
+        if h != rec.get('sha256'):
+            bad.append(f"{b}: {rec['matched']} {'missing' if h is None else 'changed'}")
+    if bad:
+        raise SystemExit(f'{stage}: recorded cross-match files changed since the alignment: ' + '; '.join(bad[:5])
+                         + (f' (+{len(bad) - 5} more)' if len(bad) > 5 else ''))
+    return n
