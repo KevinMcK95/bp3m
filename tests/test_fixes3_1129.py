@@ -248,9 +248,11 @@ def test_own_keyed_files_rewritable_finalized_protected(tmp_path, monkeypatch, c
             MF.guard_write(f)
 
 
-def _run_xm(tmp_path, monkeypatch, group_pass, fail):
+def _run_xm(tmp_path, monkeypatch, group_pass, fail, validate=None):
     import gaia_cross_match.cross_match as GCM
+    import gaia_cross_match.validator as GV
     from bp3m.pipeline import xmatch_groups as XG
+    monkeypatch.setattr(GV, 'validate_target', validate or (lambda *a, **k: None))
     monkeypatch.setattr(GCM, 'load_gaia_data', lambda *a, **k: pd.DataFrame({'source_id': [1], 'ra': [0.0], 'dec': [0.0]}))
     def _rgp(*a, **k):
         if fail:
@@ -298,3 +300,42 @@ def test_euclid_calibration_file_by_declared_version(tmp_path, monkeypatch):
         ES.calibration_file(tmp_path)
     (tmp_path / 'calibration_t14x2.json').unlink()
     assert ES.calibration_file(tmp_path).name == 'calibration_t14x2h.json'          # the single file
+
+
+def test_completed_unfinalized_from_recorded(tmp_path, monkeypatch, clean):
+    d = _image(tmp_path, 'jk')
+    p4 = _params(V4); pf = dict(p4, gdc_id='g1'); k = MF.key_for(pf)
+    _match(d, p4, 'v4', monkeypatch)                       # an earlier run that stopped before finalizing
+    t0 = json.loads((d / f'xmatch_status_{k}.json').read_text())['timestamp']
+    MF._CREATED.clear(); MF._COMPLETED.clear()
+    monkeypatch.setenv('BP3M_REQUIRE_CACHED', '1')
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        assert MF.finalize(d, pf, group_pass=True) is True
+    st = json.loads((d / f'xmatch_status_{k}.json').read_text())
+    assert 'completing the UNFINALIZED key' in buf.getvalue()
+    assert st['finalized'] and st['completed_unfinalized_from']['previous_status_timestamp'] == t0
+    assert st['completed_unfinalized_from']['files'] == [f'xmatch_status_{k}.json']
+    # a key finalized by the run that created it carries no such record
+    d2 = _image(tmp_path, 'jl'); _match(d2, p4, 'v4', monkeypatch)
+    _q(lambda: MF.finalize(d2, pf, group_pass=True))
+    assert 'completed_unfinalized_from' not in json.loads((d2 / f'xmatch_status_{k}.json').read_text())
+
+
+def test_validation_failure_is_fatal_unless_disabled(tmp_path, monkeypatch, clean):
+    d = _image(tmp_path, 'jm')
+    _match(d, _params(V4), 'v4', monkeypatch)
+    def boom(*a, **k):
+        raise RuntimeError('validator exploded')
+    try:
+        with pytest.raises(RuntimeError, match='validator exploded'):
+            _run_xm(tmp_path, monkeypatch, group_pass=True, fail=False, validate=boom)
+        assert CM.set_validation(False) is False
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            CM._validate_catalog_if_needed('F', tmp_path, force=True)          # disabled: skipped, said loudly
+        assert 'DISABLED' in buf.getvalue()
+        src = open(os.path.join(ROOT, 'bp3m_run.py')).read()
+        assert "'xmatch_validation': not getattr(args, 'no_xmatch_validation', False)" in src      # recorded in run_config
+    finally:
+        CM.set_validation(True)

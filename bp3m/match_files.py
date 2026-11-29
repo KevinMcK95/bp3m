@@ -43,6 +43,7 @@ FIELD_LEGACY = {'cross_match_catalog': 'cross_match_catalog.csv', 'magnitude_zp_
 _CACHE: dict = {}
 _RECORD_CACHE: dict = {}
 _CREATED: set = set()
+_COMPLETED: dict = {}          # (img_dir, key) -> what this run completed of an UNFINALIZED key (recorded at finalize)
 
 
 # ── keys ───────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -267,6 +268,10 @@ def guard_write(p, what: str = 'cross-match file'):
         k = _key_of(p)
         if k is not None and not finalized(p.parent, k):
             print(f'  BP3M_REQUIRE_CACHED: completing the UNFINALIZED key {k} of {p.parent.name} ({p.name})')
+            _st0 = _read_json(p.parent / names(k)['status']) or {}
+            _COMPLETED.setdefault((str(p.parent.resolve()), k), {
+                'previous_status_timestamp': _st0.get('timestamp'), 'previous_status': _st0.get('status'),
+                'files': []})['files'].append(p.name)
             mark_created(p)
             return
         raise RuntimeError(f'BP3M_REQUIRE_CACHED: refusing to rewrite the existing {what} {p} in place (key finalized)')
@@ -294,6 +299,9 @@ def finalize(img_dir, params_full: dict, group_pass: bool) -> bool:
     import datetime
     st.update(finalized=True, group_pass_enabled=bool(group_pass),
               finalized_at=datetime.datetime.now().isoformat(timespec='seconds'))
+    _done = _COMPLETED.get((str(Path(img_dir).resolve()), k))
+    if _done is not None:      # 11-29c: this run completed a key an earlier run left unfinalized
+        st['completed_unfinalized_from'] = _done
     sp.write_text(json.dumps(st, indent=2, default=str)); mark_created(sp)
     _CACHE.clear()
     return True

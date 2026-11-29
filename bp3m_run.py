@@ -706,6 +706,10 @@ def _parse_args():
                      help='Re-run the cross-match only for images whose xmatch_status is "failed" at the current '
                           'algorithm version (successful matches are kept); 2026-10-06, pairs with the very-wide '
                           '(1000 px) third attempt for non-Gaia header WCS')
+    ctl.add_argument('--no_xmatch_validation', action='store_true',
+                     help='Do NOT run the cross-image validation (cross_match_catalog / magnitude_zp_offsets / '
+                          'source_quality); a validation failure is otherwise a hard error (11-29).  Recorded in run_config '
+                          '(xmatch_validation)')
     ctl.add_argument('--no_xmatch_group_pass', action='store_true',
                      help='Skip Step 4c (visit-group completion: failed or sibling-inconsistent '
                           'images rematched from the header error their visit siblings measured)')
@@ -1063,6 +1067,9 @@ def main():
     # 11-29 (decision 9): keyed cross-match files.  The run's cross-match key (bp3m.pipeline.cross_match.xmatch_params) selects
     # its files in every stage of this process and its workers (bp3m.match_files); --legacy_match_files reads the unkeyed
     # files whatever their params (reproduction of pre-11-29 runs, --skip_crossmatch only)
+    from bp3m.pipeline.cross_match import set_validation as _xm_set_validation
+    if not _xm_set_validation(not getattr(args, 'no_xmatch_validation', False)):
+        print('  WARNING --no_xmatch_validation: the cross-image validation is DISABLED (recorded in run_config)')
     from bp3m import match_files as _mf_sel
     if getattr(args, 'legacy_match_files', False):
         if not args.skip_crossmatch:
@@ -2464,7 +2471,8 @@ def main():
                 extra_run_config={**({'skip_crossmatch_audit': _xm_audit} if _xm_audit is not None else {}),
                                   # 11-29b: the cross-match step of this run and whether its visit-group pass was enabled
                                   'xmatch_step_run': (not args.skip_crossmatch) and _USE_HST,
-                                  'xmatch_group_pass': not getattr(args, 'no_xmatch_group_pass', False)},
+                                  'xmatch_group_pass': not getattr(args, 'no_xmatch_group_pass', False),
+                                  'xmatch_validation': not getattr(args, 'no_xmatch_validation', False)},
                 bp3m_dir=_joint_bp3m_dir,
                 pos_corr_table=args.pos_corr_table,
                 pos_corr_model=args.pos_corr_model,

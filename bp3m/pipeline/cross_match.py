@@ -480,6 +480,15 @@ def _matched_for(folder: dict, params_meta: dict) -> Path:
 
 
 
+_VALIDATION = {'enabled': True}
+
+
+def set_validation(enabled: bool) -> bool:
+    """--no_xmatch_validation: disable the cross-image validation (explicit, recorded by the caller)."""
+    _VALIDATION['enabled'] = bool(enabled)
+    return _VALIDATION['enabled']
+
+
 def _validate_catalog_if_needed(field_name: str, output_dir,
                                 force: bool = False) -> None:
     """Run validate_target if cross_match_catalog.csv is missing, stale, or forced.
@@ -505,11 +514,14 @@ def _validate_catalog_if_needed(field_name: str, output_dir,
                 needs_validate = True
 
     if needs_validate:
-        try:
-            from gaia_cross_match.validator import validate_target
-            validate_target(field_name, str(Path(output_dir)))
-        except Exception as _e:
-            print(f"  WARNING: cross-image validation failed — {_e}")
+        # 11-29c (audit rule: silent fallbacks become hard errors): a validation failure stops the run (it was printed and
+        # the run went on with a missing / stale cross_match_catalog).  Skipped only when disabled explicitly
+        # (--no_xmatch_validation -> set_validation(False)), which bp3m_run records in run_config ('xmatch_validation').
+        if not _VALIDATION['enabled']:
+            print(f"  WARNING: cross-image validation DISABLED (--no_xmatch_validation): {cat_path.name} not (re)built")
+            return
+        from gaia_cross_match.validator import validate_target
+        validate_target(field_name, str(Path(output_dir)))
 
 
 def xmatch_params(hst_pix_floor=0.5, min_matches=3, zero_pm=False, max_mag_diff=3.0, scale_sweep=False,
