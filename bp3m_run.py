@@ -2461,7 +2461,10 @@ def main():
                 pos_err_floor=args.bp3m_pos_err_floor,
                 use_indv_outputs=args.use_indv_outputs,
                 indv_results_name=args.indv_results_name,      # 11-28 (A1): the named indv folder (was always the default)
-                extra_run_config=({'skip_crossmatch_audit': _xm_audit} if _xm_audit is not None else None),
+                extra_run_config={**({'skip_crossmatch_audit': _xm_audit} if _xm_audit is not None else {}),
+                                  # 11-29b: the cross-match step of this run and whether its visit-group pass was enabled
+                                  'xmatch_step_run': (not args.skip_crossmatch) and _USE_HST,
+                                  'xmatch_group_pass': not getattr(args, 'no_xmatch_group_pass', False)},
                 bp3m_dir=_joint_bp3m_dir,
                 pos_corr_table=args.pos_corr_table,
                 pos_corr_model=args.pos_corr_model,

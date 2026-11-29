@@ -242,13 +242,61 @@ def set_field_mode(kind_or_rk: "str | None"):
 
 
 # ── writing ────────────────────────────────────────────────────────────────────────────────────────────────────────
+def _key_of(p) -> "str | None":
+    import re
+    m = re.search(r'_([0-9a-f]{16})(?:_rejected_zp)?\.(?:csv|json|png|txt)$', Path(p).name)
+    return m.group(1) if m else None
+
+
+def finalized(img_dir, key) -> bool:
+    """True when the key's cross-match step completed (group pass done) in some run: xmatch_status_<key>.json 'finalized'."""
+    st = _read_json(Path(img_dir) / names(key)['status'])
+    return bool(st and st.get('finalized'))
+
+
 def guard_write(p, what: str = 'cross-match file'):
-    """BP3M_REQUIRE_CACHED=1: an in-place rewrite of an EXISTING file (not created by this process) is a hard error."""
+    """Legacy (unkeyed) files are never written.  BP3M_REQUIRE_CACHED=1: an in-place rewrite of an EXISTING keyed file is a
+    hard error unless this process created it (11-29b: a run finishes writing its own keyed files -- the pool workers'
+    files are registered by the parent) or its key was never FINALIZED (a run that stopped before completing the
+    cross-match step, e.g. the 11-29 columba_1 test whose group pass failed: a later run of the same key completes it).
+    A finalized key -- one that existed complete BEFORE the run -- stays protected."""
     p = Path(p)
-    if os.environ.get('BP3M_REQUIRE_CACHED') == '1' and p.exists() and str(p.resolve()) not in _CREATED:
-        raise RuntimeError(f'BP3M_REQUIRE_CACHED: refusing to rewrite the existing {what} {p} in place')
     if p.name in LEGACY.values() and p.exists():
         raise RuntimeError(f'match_files: refusing to rewrite the legacy (unkeyed) {p}: it is read-only since 11-29')
+    if os.environ.get('BP3M_REQUIRE_CACHED') == '1' and p.exists() and str(p.resolve()) not in _CREATED:
+        k = _key_of(p)
+        if k is not None and not finalized(p.parent, k):
+            print(f'  BP3M_REQUIRE_CACHED: completing the UNFINALIZED key {k} of {p.parent.name} ({p.name})')
+            mark_created(p)
+            return
+        raise RuntimeError(f'BP3M_REQUIRE_CACHED: refusing to rewrite the existing {what} {p} in place (key finalized)')
+
+
+def mark_image_created(img_dir, params_full: dict):
+    """Register every keyed file of this image / key as written by this process (the parent after a pool worker wrote them)."""
+    k = key_for(params_full)
+    for n in list(names(k).values()) + [f'diagnostic_plots_{k}.png', f'offset_histogram_{k}.png',
+                                       f'processing_log_xmatch_{k}.txt']:
+        if (Path(img_dir) / n).exists():
+            mark_created(Path(img_dir) / n)
+
+
+def finalize(img_dir, params_full: dict, group_pass: bool) -> bool:
+    """End of the cross-match step for this key (after the group pass): mark its status 'finalized' (from now on the key's
+    files are protected under BP3M_REQUIRE_CACHED) and record whether the visit-group pass ran.  Only keyed files are
+    touched (an adopted legacy key is final by construction).  Returns True when the status was (re)written."""
+    k = key_for(params_full)
+    sp = Path(img_dir) / names(k)['status']
+    st = _read_json(sp)
+    if st is None or st.get('finalized'):
+        return False
+    guard_write(sp, 'cross-match status')
+    import datetime
+    st.update(finalized=True, group_pass_enabled=bool(group_pass),
+              finalized_at=datetime.datetime.now().isoformat(timespec='seconds'))
+    sp.write_text(json.dumps(st, indent=2, default=str)); mark_created(sp)
+    _CACHE.clear()
+    return True
 
 
 def mark_created(p):

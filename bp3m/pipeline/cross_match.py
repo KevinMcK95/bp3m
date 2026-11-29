@@ -724,17 +724,24 @@ def run_cross_match(
                'prior_sigma_skew': prior_sigma_skew, 'init_resid_max': init_resid_max,
                'pos_corr_model': (str(pos_corr_model) if pos_corr_model else None)}
         print("\n  Step 4c: visit-group completion (sibling-seeded rematch of failed / inconsistent images)")
-        try:
-            return run_group_pass(
-                folders, gaia_df, _kw,
-                lambda m: dict(params_meta, gdc_id=catalog_gdc_id(m.catalog)), dict(params_meta),
-                n_processes=n_processes, force=force_group_pass,
-                cache_path=Path(output_dir) / field_name / telescope.upper() / 'visit_groups_cache.json')
-        except Exception as _ge:
-            import traceback
-            print(f"  WARNING: visit-group completion failed — {_ge}")
-            traceback.print_exc()
-            return 0
+        # 11-29b: a failure is a HARD error (it was printed and the run went on without group completion: a silent
+        # fallback).  The pass is skipped only when disabled explicitly (--no_xmatch_group_pass), which is recorded
+        # (keyed status 'group_pass_enabled', run_config 'xmatch_group_pass').
+        return run_group_pass(
+            folders, gaia_df, _kw,
+            lambda m: dict(params_meta, gdc_id=catalog_gdc_id(m.catalog)), dict(params_meta),
+            n_processes=n_processes, force=force_group_pass,
+            cache_path=Path(output_dir) / field_name / telescope.upper() / 'visit_groups_cache.json')
+
+    def _finalize():
+        # 11-29b: the cross-match step of this key is complete for every image: finalize its keyed status files
+        from bp3m import match_files as _mff
+        n = sum(_mff.finalize(Path(f['root']), dict(params_meta, gdc_id=catalog_gdc_id(f['catalog'])), group_pass)
+                for f in folders)
+        if n:
+            print(f"  {n} keyed cross-match status file(s) finalized (group pass {'on' if group_pass else 'OFF (disabled)'})")
+        if not group_pass:
+            print("  WARNING: visit-group completion DISABLED (--no_xmatch_group_pass): recorded in the keyed status files")
 
     from tqdm import tqdm
     work = []
@@ -806,6 +813,7 @@ def run_cross_match(
     if not work:
         print("  All cross-matches up to date.")
         _n_grp = _group_pass()
+        _finalize()
         _validate_catalog_if_needed(field_name, output_dir,
                                     force=force_rematch or force_validate or _n_grp > 0)
         existing = [_matched_for(f, params_meta) for f in folders]
@@ -869,6 +877,10 @@ def run_cross_match(
                                for _k, w in enumerate(_batch)}
                     for fut in as_completed(futures):
                         name, n, err = fut.result()
+                        # 11-29b: the worker wrote this image's keyed files: they are THIS run's (rewritable later in it)
+                        from bp3m import match_files as _mfc
+                        _wk = futures[fut]
+                        _mfc.mark_image_created(Path(_wk[0]['root']), _wk[2]['params_meta'])
                         if err:
                             print(f"  ERROR {name}: {err}")
                         else:
@@ -892,6 +904,7 @@ def run_cross_match(
 
     _group_pass()
     _annotate_image_quality(folders, flagged_trailed, params_meta)
+    _finalize()
 
     # Run cross-image validation — always forced after any fresh matching.
     print("\n  Running cross-image validation...")
