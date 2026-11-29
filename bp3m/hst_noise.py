@@ -17,6 +17,12 @@ cover (WFC3/IR, WFPC2, ground) keeps the LEGACY scalar floor (11-28: uncovered_f
 given): C = C_cat + floor^2 I, reported once per key and counted per run (uncovered_counts -> run_config).
 The model path travels in the environment (BP3M_HST_NOISE_MODEL) so loader worker processes see it, and is recorded
 in run_config.json ('hst_noise_model') so v2 and the pop fit inherit it.
+
+11-29 (starHF3, hst_dist_corr/ml/v13a/v13cA/noise_starHF3/BP3M_CHANGE_SPEC.md): a model with readout_model
+'parallel_linear_v1' scales the k^2 term by g = 1 + beta d / 2048, d = the PARALLEL readout distance of the detection from its
+RAW catalogue (x, y, chip_ext) (readout_distance(); bit-identical to the training's fit_noise_hf3.dpar), beta per key
+('beta_par') or per amplifier ('beta_par_amp', A-D as pos_corr_basis._amp).  Keys without a beta (and models without
+readout_model: starH r1, starHF, starHF2) are unchanged.  run_config records it ('hst_noise_readout', readout_record()).
 """
 from __future__ import annotations
 import json
@@ -36,16 +42,117 @@ UNC_ENV = 'BP3M_HST_NOISE_UNCOVERED_FLOOR'
 LEGACY_FLOOR_PX = 0.05
 
 
+# 11-29 (starHF3): parallel readout distance.  HALF = the y offset the training subtracts from an ext-4 (top chip) row's raw
+# catalogue y (hst_dist_corr/ml/v13a/v13cA/noise_starHF3/src/fit_noise_hf3.py HALF; bp3m.pos_corr_basis: 2051 for WFC3).
+READOUT_MODEL = 'parallel_linear_v1'
+READOUT_HALF_PX = {'ACS/WFC': 2048.0, 'WFC3/UVIS': 2051.0}
+
+
+def _det_key(key):
+    return '/'.join(str(key).split('/')[:2])
+
+
+def _beta(e):
+    """('amp', [4 floats]) | ('par', float) | None for a per-key entry (training spec_pulls_var: beta_par_amp wins)."""
+    if e.get('beta_par_amp') is not None:
+        return 'amp', [float(b) for b in e['beta_par_amp']]
+    if e.get('beta_par') is not None:
+        return 'par', float(e['beta_par'])
+    return None
+
+
 def _validate(path):
     s = json.load(open(path))
     if s.get('model') != 'starH':
         raise ValueError(f'{path}: noise model is {s.get("model")!r}, not starH')
+    rm = s.get('readout_model')
+    if rm is not None and rm != READOUT_MODEL:
+        raise ValueError(f'{path}: readout_model {rm!r} is not {READOUT_MODEL!r} (the only one bp3m implements)')
     for k, e in s['per_key'].items():
         if len(e['s_meas']) != len(e['mag_edges']) + 1:
             raise ValueError(f'{path}: {k}: {len(e["s_meas"])} s_meas for {len(e["mag_edges"])} edges')
         if min(e['s_meas']) <= 0 or e['floor_px2'] < 0:
             raise ValueError(f'{path}: {k}: non-positive s_meas or negative floor')
+        bam = e.get('beta_par_amp')
+        if bam is not None:
+            if not isinstance(bam, (list, tuple)) or len(bam) != 4:
+                raise ValueError(f'{path}: {k}: beta_par_amp must be a list of 4 (amplifiers A-D), got {bam!r}')
+        bp = e.get('beta_par')
+        if bp is not None and (isinstance(bp, bool) or not isinstance(bp, (int, float))):
+            raise ValueError(f'{path}: {k}: beta_par must be a float, got {bp!r}')
+        b = _beta(e)
+        if b is None:
+            continue
+        if rm is None:              # a beta the runtime would silently drop (spec: no readout_model -> g = 1)
+            raise ValueError(f'{path}: {k} carries a readout beta but the model has no readout_model')
+        vals = b[1] if b[0] == 'amp' else [b[1]]
+        if not all(np.isfinite(v) and v > -1.0 for v in vals):        # g = 1 + beta d/2048 > 0 for every d in [0, 2048]
+            raise ValueError(f'{path}: {k}: readout beta {vals} must be finite and > -1')
+        dk = _det_key(k)
+        if dk not in READOUT_HALF_PX:
+            raise ValueError(f'{path}: {k}: readout beta for {dk}, which has no readout geometry in bp3m (ACS/WFC, WFC3/UVIS only)')
+        half = e.get('readout_half_px', s.get('readout_half_px'))
+        if half is None or float(half) not in (2048.0, 2051.0) or float(half) != READOUT_HALF_PX[dk]:
+            raise ValueError(f'{path}: {k}: readout_half_px {half!r} (must be {READOUT_HALF_PX[dk]:g} for {dk})')
+        vs = e.get('visit_scale')
+        if vs and vs.get('keep', True) and float(vs.get('fold4_gain_mean_inflation', np.nan)) > 0:
+            # spec section 5 (a): its text inflates k^2 by exp(tau^2/2), but the training's fold4_gain_mean_inflation scales the
+            # TOTAL variance (k^2 g c + floor): not implemented until that is settled -- never applied or dropped silently
+            raise ValueError(f'{path}: {k}: visit_scale with fold4_gain_mean_inflation > 0 (mean inflation, spec section 5a) is '
+                             f'not implemented in bp3m')
     return s
+
+
+def readout_distance(det_key, x, y, chip):
+    """Parallel readout distance d [px] of detections from their RAW catalogue x, y (full-frame, as the cross-match uses) and
+    chip_ext, clipped to [0, 2048]: ext 1 (bottom chip, reads at y = 0): d = y; ext 4 (top chip): d = 2048 - (y - HALF),
+    HALF = 2048 (ACS/WFC), 2051 (WFC3/UVIS).  Bit-identical to the starHF3 training (fit_noise_hf3.dpar).
+
+    Hard errors: a detector without this geometry; missing / non-finite coordinates; chip_ext other than 1 / 4; and rows the
+    convention does not describe -- an ext-1 row above the bottom chip (y >= HALF: a single-extension subarray of the TOP chip,
+    e.g. WFC1-2K / UVIS1-2K4-SUB, whose chip_ext is 1) or an ext-4 row below y = 2048."""
+    dk = _det_key(det_key)
+    if dk not in READOUT_HALF_PX:
+        raise ValueError(f'hst_noise.readout_distance: no readout geometry for {det_key!r} (ACS/WFC, WFC3/UVIS only)')
+    if x is None or y is None or chip is None:
+        raise ValueError(f'hst_noise.readout_distance: {det_key}: raw x, y and chip_ext are required')
+    x = np.asarray(x, float); y = np.asarray(y, float); chip = np.asarray(chip).astype(int)
+    if not (x.shape == y.shape == chip.shape):
+        raise ValueError(f'hst_noise.readout_distance: {det_key}: x {x.shape}, y {y.shape}, chip {chip.shape} differ in shape')
+    if not (np.isfinite(x).all() and np.isfinite(y).all()):
+        raise ValueError(f'hst_noise.readout_distance: {det_key}: {int((~(np.isfinite(x) & np.isfinite(y))).sum())} row(s) '
+                         f'without finite raw x, y')
+    half = READOUT_HALF_PX[dk]
+    bad = ~np.isin(chip, (1, 4))
+    if bad.any():
+        raise ValueError(f'hst_noise.readout_distance: {det_key}: chip_ext {sorted(set(chip[bad].tolist()))} (only 1 and 4)')
+    top1 = (chip == 1) & (y >= half)
+    low4 = (chip == 4) & (y < 2048.0)
+    if top1.any() or low4.any():
+        raise ValueError(f'hst_noise.readout_distance: {det_key}: {int(top1.sum())} chip_ext-1 row(s) at y >= {half:g} (a '
+                         f'single-extension subarray of the top chip?) and {int(low4.sum())} chip_ext-4 row(s) at y < 2048: '
+                         f'the training readout convention does not describe them')
+    ych = np.where(chip == 4, y - half, y)                                   # exactly fit_noise_hf3.dpar
+    return np.clip(np.where(chip == 1, ych, 2048.0 - ych), 0.0, 2048.0)
+
+
+def amplifier(x, chip):
+    """Amplifier 0..3 = A, B, C, D (pos_corr_basis._amp; training fit_noise_hf3.amp_of)."""
+    return np.where(np.asarray(chip).astype(int) == 4, 0, 2) + (np.asarray(x, float) >= 2048)
+
+
+def readout_record():
+    """run_config entry 'hst_noise_readout': whether (and for which keys) the noise uses the readout distance (None: no model)."""
+    if model_path() is None:
+        return None
+    s = _STATE['spec']; per = s['per_key']
+    kb = sorted(k for k, e in per.items() if (_beta(e) or ('',))[0] == 'par')
+    ka = sorted(k for k, e in per.items() if (_beta(e) or ('',))[0] == 'amp')
+    return {'uses_readout_distance': bool(kb or ka), 'readout_model': s.get('readout_model'),
+            'keys_beta_par': kb, 'keys_beta_par_amp': ka,
+            'visit_scale_not_applied': sorted(k for k, e in per.items() if e.get('visit_scale')),
+            'coordinates': 'raw catalogue x, y, chip_ext (d = y | 2048 - (y - HALF), HALF ACS/WFC 2048, WFC3/UVIS 2051; '
+                           'clipped to [0, 2048]; g = 1 + beta d / 2048)' if (kb or ka) else None}
 
 
 def set_model(path):
@@ -159,8 +266,9 @@ def check_consistent(pos_corr_model):
     return True
 
 
-def covariance(meta, mag, cxx, cyy, cxy, pos_err_floor):
-    """Per-detection (cxx, cyy, cxy) in px^2 for the rows of one image (meta: instrument / detector / filter)."""
+def covariance(meta, mag, cxx, cyy, cxy, pos_err_floor, x=None, y=None, chip=None):
+    """Per-detection (cxx, cyy, cxy) in px^2 for the rows of one image (meta: instrument / detector / filter).
+    x, y, chip: the RAW catalogue x, y, chip_ext of the same rows (required when the key has a readout beta)."""
     cxx = np.maximum(np.asarray(cxx, float), 0.0); cyy = np.maximum(np.asarray(cyy, float), 0.0); cxy = np.asarray(cxy, float)
     f2 = float(pos_err_floor or 0.0) ** 2
     key = f'{(meta or {}).get("instrument", "")}/{(meta or {}).get("detector", "")}/{(meta or {}).get("filter", "")}'
@@ -176,5 +284,15 @@ def covariance(meta, mag, cxx, cyy, cxy, pos_err_floor):
     if np.isnan(mag).any():
         raise ValueError(f'hst_noise: {int(np.isnan(mag).sum())} {key} rows without an instrumental magnitude')
     s = np.asarray(e['s_meas'], float)[np.searchsorted(np.asarray(e['mag_edges'], float), mag, side='right')]
+    b = _beta(e)
+    if b is not None:                      # 11-29 (starHF3): k^2 (1 + beta d / 2048), d from the raw x, y, chip_ext
+        if x is None or y is None or chip is None:
+            raise ValueError(f'hst_noise: {key} has a readout term ({_STATE["spec"].get("readout_model")}) but the raw x, y, '
+                             f'chip_ext of the rows were not given')
+        if np.shape(x) != mag.shape:
+            raise ValueError(f'hst_noise: {key}: {np.shape(x)} raw x for {mag.shape} rows')
+        d = readout_distance(key, x, y, chip)
+        beta = np.asarray(b[1], float)[amplifier(x, chip)] if b[0] == 'amp' else b[1]
+        s = s * (1.0 + beta * (d / 2048.0))                    # as the training: dn = d / 2048, g = 1 + beta dn
     fl = float(e['floor_px2']) + f2; m2 = FLOOR_MEAS_PX ** 2
     return s * (cxx + m2) + fl, s * (cyy + m2) + fl, s * cxy
