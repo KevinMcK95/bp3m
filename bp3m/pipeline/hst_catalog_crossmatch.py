@@ -315,7 +315,7 @@ def inherit_hst_settings(run_cfg, upstream) -> dict:
     return inherit_settings(run_cfg, 'hst_catalog_crossmatch', upstream)
 
 
-def noise_covariances(meta, mag_all, cxx, cyy, cxy, idx, pos_err_floor, x_all=None, y_all=None, chip_all=None):
+def noise_covariances(meta, mag_all, cxx, cyy, cxy, idx, pos_err_floor, x_all=None, y_all=None, chip_all=None, offsets=None):
     """(cxx, cyy, cxy) copies with rows idx replaced by bp3m.hst_noise.covariance (the alignment loader's per-detection
     model, catalogue 'mag' column as there; pos_err_floor = its extra floor).  A covered row without a magnitude is an error.
     x_all, y_all, chip_all: the catalogue's RAW x, y, chip_ext (11-29: the readout-distance term; required by such a model)."""
@@ -323,7 +323,7 @@ def noise_covariances(meta, mag_all, cxx, cyy, cxy, idx, pos_err_floor, x_all=No
     cxx, cyy, cxy = np.array(cxx, float), np.array(cyy, float), np.array(cxy, float)
     _sel = lambda v: None if v is None else np.asarray(v)[idx]
     cxx[idx], cyy[idx], cxy[idx] = covariance(meta, np.asarray(mag_all, float)[idx], cxx[idx], cyy[idx], cxy[idx], pos_err_floor,
-                                              x=_sel(x_all), y=_sel(y_all), chip=_sel(chip_all))
+                                              x=_sel(x_all), y=_sel(y_all), chip=_sel(chip_all), offsets=offsets)
     return cxx, cyy, cxy
 
 
@@ -619,6 +619,8 @@ def _load_all_detections(field_dir: Path,
         try:
             with fits.open(cat_path, memmap=False) as hdu:
                 tbl = hdu[1].data
+                # 11-29 (decision 10): per-extension detector offsets -> PHYSICAL chip (bp3m.chip_geometry)
+                _cat_offsets = __import__('bp3m.chip_geometry', fromlist=['offsets_from_header']).offsets_from_header(hdu[1].header)
         except Exception as exc:
             print(f"  Warning: cannot open catalog {cat_path}: {exc}")
             return None
@@ -752,7 +754,8 @@ def _load_all_detections(field_dir: Path,
                 dict(instrument=instrument, detector=detector, filter=flt), np.asarray(tbl['mag'], float),
                 cat_cov_xx, cat_cov_yy, cat_cov_xy, idx, _floor,
                 x_all=np.asarray(tbl['x'], float), y_all=cat_y_raw,                 # 11-29 (starHF3): RAW x, y, chip_ext
-                chip_all=(np.asarray(tbl['chip_ext'], int) if 'chip_ext' in tbl.dtype.names else None))
+                chip_all=(np.asarray(tbl['chip_ext'], int) if 'chip_ext' in tbl.dtype.names else None),
+                offsets=_cat_offsets)
 
         r_j, C_r_j = r_vecs[sub_name]
 

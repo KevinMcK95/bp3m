@@ -125,14 +125,20 @@ def test_readout_missing_coordinates_is_error(tmp_path):
 
 
 def test_readout_geometry_not_covered_is_error():
-    """chip_ext other than 1/4, an ext-1 row above the bottom chip (single-extension subarray of the TOP chip), an ext-4 row
-    below y 2048, and detectors without the geometry raise instead of guessing."""
-    for det, x, y, c in (('ACS/WFC/F814W', 1.0, 100.0, 2), ('ACS/WFC/F814W', 1.0, 2048.0, 1), ('WFC3/UVIS/F606W', 1.0, 2051.0, 1),
-                         ('ACS/WFC/F814W', 1.0, 2047.0, 4), ('WFC3/IR/F160W', 1.0, 100.0, 1), ('ACS/HRC/F606W', 1.0, 100.0, 1)):
+    """chip_ext other than 1/4, detectors without the geometry, an AMBIGUOUS UVIS row (chip_ext 1, 2048 <= y < 2051, no catalogue
+    offsets) and a y that contradicts its chip raise instead of guessing.  11-29 (decision 10): an ext-1 row above the bottom chip
+    is a single-extension subarray of the TOP chip and gets the top chip's distance (no longer an error)."""
+    for det, x, y, c, off in (('ACS/WFC/F814W', 1.0, 100.0, 2, None), ('WFC3/IR/F160W', 1.0, 100.0, 1, None),
+                              ('ACS/HRC/F606W', 1.0, 100.0, 1, None), ('WFC3/UVIS/F606W', 1.0, 2050.5, 1, None),
+                              ('ACS/WFC/F814W', 1.0, 1000.0, 4, {1: 0.0, 4: 2048.0}), ('ACS/WFC/F814W', 1.0, 3000.0, 1, {1: 0.0})):
         with pytest.raises(ValueError):
-            H.readout_distance(det, [x], [y], [c])
-    # the bottom chip of UVIS has 2051 rows: ext-1 rows at y in [2048, 2051) are covered (d clipped to 2048, as the training)
-    assert np.array_equal(H.readout_distance('WFC3/UVIS/F606W', [1.0], [2050.5], [1]), [2048.0])
+            H.readout_distance(det, [x], [y], [c], off)
+    # the bottom chip of UVIS has 2051 rows: with the catalogue offsets ext-1 rows at y in [2048, 2051) are bottom-chip rows
+    assert np.array_equal(H.readout_distance('WFC3/UVIS/F606W', [1.0], [2050.5], [1], {1: 0.0, 4: 2048.0}), [2048.0])
+    # top-chip single-extension subarrays: CHIP1_Y_OFFSET >= 2048, or (no header) ext 1 above the bottom chip
+    assert np.array_equal(H.readout_distance('ACS/WFC/F814W', [1.0, 1.0], [3000.0, 3000.0], [1, 1], {1: 2049.0}), [1096.0, 1096.0])
+    assert np.array_equal(H.readout_distance('ACS/WFC/F814W', [1.0], [3000.0], [1]), [1096.0])
+    assert np.array_equal(H.readout_distance('WFC3/UVIS/F606W', [1.0], [3000.0], [1], {1: 2048.0}), [1099.0])
 
 
 def test_readout_per_amplifier(tmp_path):
@@ -232,7 +238,7 @@ def test_readout_distance_bit_identical_to_training():
     assert T.HALF == {'ACS/WFC': H.READOUT_HALF_PX['ACS/WFC'], 'WFC3/UVIS': H.READOUT_HALF_PX['WFC3/UVIS']}
     for det, dk in (('ACS_WFC', 'ACS/WFC'), ('WFC3_UVIS', 'WFC3/UVIS')):
         r = _rows(det); x, y, c = r['x'].astype(float), r['y'].astype(float), r['chip'].astype(int)
-        top1 = (c == 1) & (y >= H.READOUT_HALF_PX[dk]); ok = ~top1
+        ok = ~((c == 1) & (y >= 2048.0))           # training rows carry no offsets: top-chip subarray / ambiguous rows apart
         assert ok.sum() > 1000
         assert np.array_equal(H.readout_distance(dk + '/F814W', x[ok], y[ok], c[ok]), T.dpar(dk, x[ok], y[ok], c[ok]))
         assert np.array_equal(H.amplifier(x[ok], c[ok]), T.amp_of(x[ok], c[ok]))
@@ -244,7 +250,7 @@ def test_readout_distance_bit_identical_to_training():
         gx_ = np.linspace(0, 4096, 6002)
         if dk == 'WFC3/UVIS':
             gy_ = np.r_[gy_, np.linspace(2048, 2050.999, 50)]; gc_ = np.r_[gc_, np.ones(50, int)]; gx_ = np.r_[gx_, np.full(50, 7.0)]
-        assert np.array_equal(H.readout_distance(dk + '/F814W', gx_, gy_, gc_), T.dpar(dk, gx_, gy_, gc_))
+        assert np.array_equal(H.readout_distance(dk + '/F814W', gx_, gy_, gc_, {1: 0.0, 4: 2048.0}), T.dpar(dk, gx_, gy_, gc_))
     # real catalogues: full-frame two-chip images as split halves, and the project's chip-geometry facts
     from bp3m.pipeline.run_alignment_cte import _HI_Y_READOUT_RAW, _LO_Y_READOUT_RAW
     for im, field, dk, ytop in (('j8fw01aoq', '47Tuc', 'ACS/WFC', 4096.0), ('iby401pnq', '47Tuc', 'WFC3/UVIS', 4099.0)):
@@ -252,8 +258,11 @@ def test_readout_distance_bit_identical_to_training():
             d = h[1].data; hdr = h[1].header
             x, y, c = np.asarray(d['x'], float), np.asarray(d['y'], float), np.asarray(d['chip_ext'], int)
         assert hdr.get('CHIP4_Y_OFFSET', 2048.0) == 2048.0                       # pypass: top chip at y_chip + 2048 (ACS and UVIS)
+        from bp3m.chip_geometry import offsets_from_header
+        off = offsets_from_header(hdr)
         for half, m in (('_hi', y > 2048.0), ('_lo', y <= 2048.0)):              # data_loader_flc.split_images_by_ccd (ACS y_split)
-            dd = H.readout_distance(dk + '/F814W', x[m], y[m], c[m])
+            dd = H.readout_distance(dk + '/F814W', x[m], y[m], c[m], off)
+            assert np.array_equal(dd, H.readout_distance(dk + '/F814W', x[m], y[m], c[m]))   # full frame: offsets change nothing
             assert np.array_equal(dd, T.dpar(dk, x[m], y[m], c[m]))
             assert set(np.unique(c[m])) == ({4} if half == '_hi' else {1})
             if dk == 'ACS/WFC':                                                   # memory: _hi y in [2057, 4087] reads at 4096, _lo at 0
@@ -267,13 +276,19 @@ def test_readout_distance_bit_identical_to_training():
     assert (c == 1).all() and (y < 2051).all() and len(y) > 100
     dd = H.readout_distance('WFC3/UVIS/F814W', x, y, c)
     assert np.array_equal(dd, T.dpar('WFC3/UVIS', x, y, c)) and np.array_equal(dd, np.clip(y, 0, 2048))
-    for im, field, dk in (('ibcw01acq', 'Terzan_9', 'WFC3/UVIS'), ('j8uq80jvq', '47Tuc', 'ACS/WFC')):     # UVIS1-2K4-SUB, WFC1-2K
+    # 11-29 (decision 10): top-chip single-extension subarrays get the TOP chip's distance and amplifiers A / B (the starHF3
+    # training's dpar, which sees chip_ext 1, now refuses them and the fit excludes these images; GDC_NEXT_ROUND_CHIP.md)
+    from bp3m.chip_geometry import offsets_from_header
+    for im, field, dk, ytop in (('ibcw01acq', 'Terzan_9', 'WFC3/UVIS', 4099.0), ('j8uq80jvq', '47Tuc', 'ACS/WFC', 4096.0)):
         with fits.open(f'{GH}/{field}/HST/mastDownload/HST/{im}/{im}_flc_catalog.fits') as h:
-            d = h[1].data; x, y, c = np.asarray(d['x'], float), np.asarray(d['y'], float), np.asarray(d['chip_ext'], int)
-        assert (c == 1).all() and (y > 2048).all()
-        with pytest.raises(ValueError, match='single-extension subarray'):
-            H.readout_distance(dk + '/F814W', x, y, c)
-        assert (T.dpar(dk, x, y, c) == 2048.0).all()                             # what the training rows of these images got
+            d = h[1].data; off = offsets_from_header(h[1].header)
+            x, y, c = np.asarray(d['x'], float), np.asarray(d['y'], float), np.asarray(d['chip_ext'], int)
+        assert (c == 1).all() and (y > 2048).all() and off[1] >= 2048
+        dd, amp = H.readout_geometry(dk + '/F814W', x, y, c, off)
+        assert np.allclose(dd, np.clip(ytop - y, 0, 2048), atol=1e-9, rtol=0) and set(np.unique(amp)) <= {0, 1}
+        assert np.array_equal(dd, T.dpar(dk, x, y, np.full(len(c), 4)))             # = the training formula on the physical chip
+        with pytest.raises(ValueError):                                           # the training (11-29) excludes these images
+            T.dpar(dk, x, y, c)
 
 
 def test_covariance_reproduces_training_sc_var(tmp_path):
@@ -334,8 +349,9 @@ def test_loaders_pass_raw_catalogue_coordinates(tmp_path, monkeypatch):
     from bp3m.pipeline import data_loader_master as DM, hst_catalog_crossmatch as HCX
     got = {}
 
-    def cap(meta, mag, cxx, cyy, cxy, fl, x=None, y=None, chip=None):
-        got.update(x=None if x is None else np.asarray(x), y=None if y is None else np.asarray(y), chip=None if chip is None else np.asarray(chip))
+    def cap(meta, mag, cxx, cyy, cxy, fl, x=None, y=None, chip=None, offsets=None):
+        got.update(x=None if x is None else np.asarray(x), y=None if y is None else np.asarray(y), chip=None if chip is None else np.asarray(chip),
+                   offsets=offsets)
         raise _Captured()
     monkeypatch.setattr(H, 'covariance', cap)
     for with_chip in (True, False):
@@ -345,6 +361,7 @@ def test_loaders_pass_raw_catalogue_coordinates(tmp_path, monkeypatch):
             DL._build_stars_df(d, 'jtest01aaq', meta=META)
         assert np.array_equal(got['x'], np.asarray(t['x'])[idx]) and np.array_equal(got['y'], np.asarray(t['y'])[idx])
         assert (np.array_equal(got['chip'], np.asarray(t['chip_ext'])[idx]) if with_chip else got['chip'] is None)
+        assert got['offsets'] == {}                                    # the synthetic catalogue records no CHIPn_Y_OFFSET
         fd = DM._load_fits_catalog(d / 'jtest01aaq_flc_catalog.fits')
         assert fd['_chip_ext_in_catalog'] is with_chip
         with pytest.raises(_Captured):

@@ -69,7 +69,7 @@ def load_detections(field_dir: Path) -> pd.DataFrame:
         if not cat.exists() or not flc.exists():
             continue
         bands[im] = _band_of(flc)
-        t = fits.getdata(cat, 1)
+        t, _th = fits.getdata(cat, 1, header=True)
         k = g.idx.to_numpy()
         ok = k < len(t)
         g = g[ok]; k = k[ok]
@@ -79,7 +79,11 @@ def load_detections(field_dir: Path) -> pd.DataFrame:
             'mag': np.asarray(t['mag_st_gdc'], float)[k],
             'magerr': np.asarray(t['mag_err_gdc'] if 'mag_err_gdc' in cols else t['mag_err'], float)[k],
             'n_sat': np.asarray(t['n_sat'], float)[k] if 'n_sat' in cols else 0.0,
-            'chip': np.asarray(t['chip_ext'], int)[k] if 'chip_ext' in cols else 1,
+            # 11-29 (decision 10): the PHYSICAL chip (a single-extension top-chip subarray has chip_ext 1)
+            'chip': (__import__('bp3m.chip_geometry', fromlist=['physical_chip']).physical_chip(
+                (fits.getval(flc, 'INSTRUME', 0), fits.getval(flc, 'DETECTOR', 0)), np.asarray(t['chip_ext'], int)[k],
+                np.asarray(t['y'], float)[k], __import__('bp3m.chip_geometry', fromlist=['x']).offsets_from_header(_th))[0]
+                     if 'chip_ext' in cols else 1),
         }))
     d = pd.concat(parts, ignore_index=True)
     d['band'] = d.image.map(lambda i: bands[i][0])

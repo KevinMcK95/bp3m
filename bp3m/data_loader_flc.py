@@ -413,6 +413,9 @@ def _build_stars_df(img_dir: Path, img_name: str,
         cat_n_sat  = tbl["n_sat"].astype(int)
         # 11-29 (starHF3): raw chip_ext for the noise model's readout distance (None: absent -> hst_noise raises if it needs it)
         cat_chip   = tbl["chip_ext"].astype(int) if "chip_ext" in tbl.names else None
+        # 11-29 (decision 10): per-extension detector offsets -> PHYSICAL chip (bp3m.chip_geometry)
+        from bp3m.chip_geometry import offsets_from_header as _chip_offsets
+        cat_chip_offsets = _chip_offsets(cat_hdu[1].header)
 
     # ── Matched Gaia cross-match ──────────────────────────────────────────────
     # CFHT-fallback path: (hst_index, gaia_source_id[int64 star id]) pairs
@@ -468,7 +471,8 @@ def _build_stars_df(img_dir: Path, img_name: str,
     # (bp3m.hst_noise, 11-27 v13c round-1 noise) the covered keys get k^2 (C + 1e-6) + c_floor + floor^2 instead
     from bp3m.hst_noise import covariance as _hst_cov
     cov_xx, cov_yy, cov_xy = _hst_cov(meta, mag, cov_xx, cov_yy, cov_xy, pos_err_floor,      # 11-29: + RAW x, y, chip_ext
-                                      x=x_orig, y=y_orig, chip=(cat_chip[hst_idx] if cat_chip is not None else None))
+                                      x=x_orig, y=y_orig, chip=(cat_chip[hst_idx] if cat_chip is not None else None),
+                                      offsets=cat_chip_offsets)
     sig_x = np.sqrt(cov_xx)
     sig_y = np.sqrt(cov_yy)
 
@@ -570,6 +574,9 @@ def _build_delve_only_stars_df(
         cat_n_sat  = tbl["n_sat"].astype(int)
         # 11-29 (starHF3): raw chip_ext for the noise model's readout distance (None: absent -> hst_noise raises if it needs it)
         cat_chip   = tbl["chip_ext"].astype(int) if "chip_ext" in tbl.names else None
+        # 11-29 (decision 10): per-extension detector offsets -> PHYSICAL chip (bp3m.chip_geometry)
+        from bp3m.chip_geometry import offsets_from_header as _chip_offsets
+        cat_chip_offsets = _chip_offsets(hdu[1].header)
 
     hst_idx       = delve_only['hst_index'].values.astype(int)
     delve_src_ids = delve_only['delve_source_id'].values.astype(np.int64)
@@ -583,7 +590,8 @@ def _build_delve_only_stars_df(
 
     from bp3m.hst_noise import covariance as _hst_cov       # 11-27: HST noise model (see _build_stars_df)
     _cxx, _cyy, _cxy = _hst_cov(meta, cat_mag[hst_idx], cat_cov_xx[hst_idx], cat_cov_yy[hst_idx], cat_cov_xy[hst_idx], pos_err_floor,
-                                x=cat_x[hst_idx], y=cat_y[hst_idx], chip=(cat_chip[hst_idx] if cat_chip is not None else None))
+                                x=cat_x[hst_idx], y=cat_y[hst_idx], chip=(cat_chip[hst_idx] if cat_chip is not None else None),
+                                offsets=cat_chip_offsets)
     sig_x = np.sqrt(_cxx)
     sig_y = np.sqrt(_cyy)
     denom = sig_x * sig_y

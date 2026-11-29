@@ -310,6 +310,8 @@ def _load_fits_catalog(cat_path: Path) -> dict | None:
                          else np.where(tbl["y"] >= 2048, 4, 1)),
             # 11-29 (starHF3): the noise model's readout distance never uses an INFERRED chip_ext (hst_noise raises instead)
             "_chip_ext_in_catalog": "chip_ext" in tbl.names,
+            # 11-29 (decision 10): per-extension detector offsets -> PHYSICAL chip (bp3m.chip_geometry)
+            "_chip_y_offsets": __import__('bp3m.chip_geometry', fromlist=['offsets_from_header']).offsets_from_header(h[1].header),
             "sky":    (tbl["sky"].astype(float) if "sky" in tbl.names else None),
             "_jac":   (tuple(tbl[c].astype(float) for c in ("jac_xx_gdc", "jac_xy_gdc", "jac_yx_gdc", "jac_yy_gdc"))
                        if "jac_xx_gdc" in tbl.names else None),
@@ -946,7 +948,8 @@ def load_master_v2(
                                            fits_data["cov_yy"][_ci], fits_data["cov_xy"][_ci], pos_err_floor,
                                            # 11-29 (starHF3): RAW catalogue x, y, chip_ext (override rows are excluded above)
                                            x=fits_data["x"][_ci], y=fits_data["y"][_ci],
-                                           chip=(fits_data["chip_ext"][_ci] if fits_data.get("_chip_ext_in_catalog") else None))
+                                           chip=(fits_data["chip_ext"][_ci] if fits_data.get("_chip_ext_in_catalog") else None),
+                                           offsets=fits_data.get("_chip_y_offsets"))
                 x_err[_ok] = np.sqrt(_cxx); y_err[_ok] = np.sqrt(_cyy)
                 _den = x_err[_ok] * y_err[_ok]
                 xy_cor[_ok] = np.clip(np.where(_den > 0, _cxy / np.where(_den > 0, _den, 1.0), 0.0), -0.9999, 0.9999)
@@ -1015,6 +1018,14 @@ def load_master_v2(
                     _jcols[_c][_okc] = np.asarray(_a, float)[cidx[_okc]]
             if fits_data.get("chip_ext") is not None:
                 _chip[_okc] = np.asarray(fits_data["chip_ext"], int)[cidx[_okc]]
+        # 11-29 (decision 10): the PHYSICAL chip (1 bottom / 4 top; a single-extension top-chip subarray has chip_ext 1)
+        _chip_phys = np.full(n, -1, dtype=int)
+        if _okc.any() and fits_data is not None:
+            _m_cp = images.get(sub_name) or {}
+            from bp3m.chip_geometry import physical_chip as _phys_chip
+            _chip_phys[_okc] = _phys_chip((_m_cp.get("instrument", ""), _m_cp.get("detector", "")),
+                                          _chip[_okc] if fits_data.get("_chip_ext_in_catalog") else None,
+                                          np.asarray(fits_data["y"], float)[cidx[_okc]], fits_data.get("_chip_y_offsets"))[0]
 
         # use_for_alignment: True for Gaia sources that pass position/saturation
         # quality cuts AND were NOT flagged as Phase 6 astrometric outliers.
@@ -1045,6 +1056,7 @@ def load_master_v2(
             "det_quality_ok":          det_quality_ok,
             "det_chi2":                det_chi2_arr,
             "chip_ext":                _chip,
+            "chip_phys":               _chip_phys,
             **_jcols,
         })
 

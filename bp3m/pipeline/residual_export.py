@@ -143,7 +143,7 @@ def _export_header_frame_and_record(out_dir, field_name, image_name, img_root, f
             if mg.exists():
                 matched = pd.read_csv(mg, dtype={'gaia_source_id': np.int64})
                 sa = pd.read_csv(out_dir / 'stellar_astrometry.csv', dtype={'Gaia_id': np.int64}, low_memory=False)
-                rows = header_frame_inputs(matched, sa, cat, geom, trusted_ids([out_dir]))
+                rows = header_frame_inputs(matched, sa, cat, geom, trusted_ids([out_dir]), cat_hdr1=cat_hdr1)
                 if rows is not None and len(rows):
                     rows.insert(0, 'image', image_name); rows.insert(0, 'field', field_name)
                     rows.to_csv(out_dir / HDR_FILE, index=False); n_hdr = len(rows)
@@ -210,6 +210,8 @@ def _export_stage1(out_dir, field_name, image_name, img_root, flc, cat_p, pos_co
             if hd[e].header.get('EXTNAME') == 'SCI':
                 sky_ext[e] = float(hd[e].header.get('MDRIZSKY', np.nan))
     cat = fits.getdata(cat_p, 1)
+    from bp3m.chip_geometry import read_offsets as _read_offsets, physical_chip as _physical_chip   # 11-29 (decision 10)
+    cat_offsets = _read_offsets(cat_p)
     cat_xy = np.column_stack([cat['x_gdc'].astype(float), cat['y_gdc'].astype(float)])
     fin = np.isfinite(cat_xy).all(axis=1)
     cat = cat[fin]; cat_xy = cat_xy[fin]
@@ -243,6 +245,7 @@ def _export_stage1(out_dir, field_name, image_name, img_root, flc, cat_p, pos_co
               & np.isfinite(s.parallax.to_numpy()))
         c = cat[j_[keep]]
         chip = c['chip_ext'].astype(int) if 'chip_ext' in names else np.where(c['y'] >= 2048, 4, 1)
+        chip_phys = _physical_chip((inst, detc), chip, c['y'].astype(float), cat_offsets)[0]     # PHYSICAL chip
         g = lambda col: s[col].to_numpy()[keep]
         cc = lambda col, dt=float: (c[col].astype(dt) if col in names else np.full(int(keep.sum()), np.nan))
         bxy = pcm.bias(c, pc_hdr) if pcm is not None else None
@@ -255,7 +258,7 @@ def _export_stage1(out_dir, field_name, image_name, img_root, flc, cat_p, pos_co
             'chst_xx': Ch[keep, 0, 0], 'chst_yy': Ch[keep, 1, 1], 'chst_xy': Ch[keep, 0, 1],
             'ctot_xx': Ct[keep, 0, 0], 'ctot_yy': Ct[keep, 1, 1], 'ctot_xy': Ct[keep, 0, 1],
             'use_for_fit': uff[keep], 'use_for_astrom': ufa[keep], 'X_c': Xc[keep], 'Y_c': Yc[keep],
-            'x': cc('x'), 'y': cc('y'), 'chip_ext': chip, 'x_gdc': cc('x_gdc'), 'y_gdc': cc('y_gdc'),
+            'x': cc('x'), 'y': cc('y'), 'chip_ext': chip, 'chip': chip_phys, 'x_gdc': cc('x_gdc'), 'y_gdc': cc('y_gdc'),
             'flux': cc('flux'), 'sky': cc('sky'), 'qfit': cc('qfit'), 'chi2': cc('chi2'),
             'psf_frac': cc('psf_frac'), 'n_sat': cc('n_sat'), 'n_neighbors': cc('n_neighbors'),
             'dist_nearest': cc('dist_nearest'), 'dist_nearest_brighter': cc('dist_nearest_brighter'),
@@ -276,7 +279,8 @@ def _export_stage1(out_dir, field_name, image_name, img_root, flc, cat_p, pos_co
     df['mjd'] = float(ph['EXPSTART']); df['filter'] = filt; df['instrument'] = inst; df['detector'] = detc
     df['year'] = 2000.0 + (df['mjd'] - 51544.5) / 365.25
     df['phase_x'] = np.mod(df['x'], 1.0); df['phase_y'] = np.mod(df['y'], 1.0)
-    df['y_chip'] = np.where(df['chip_ext'] == 4, df['y'] - (2051.0 if inst == 'WFC3' else 2048.0), df['y'])
+    # 11-29 (decision 10): y_chip on the PHYSICAL chip ('chip'; 'chip_ext' stays the FITS extension)
+    df['y_chip'] = np.where(df['chip'] == 4, df['y'] - (2051.0 if inst == 'WFC3' else 2048.0), df['y'])
     df['n_sat'] = df['n_sat'].fillna(0).astype(int)
     df['gdc_corr_model'] = str(pos_corr_model) if pos_corr_model else ''
     df['gdc_corr_dir'] = str(getattr(pcm, 'dir', '')) if pcm is not None else ''

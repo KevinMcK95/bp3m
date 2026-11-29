@@ -103,14 +103,16 @@ def _validate(path):
     return s
 
 
-def readout_distance(det_key, x, y, chip):
-    """Parallel readout distance d [px] of detections from their RAW catalogue x, y (full-frame, as the cross-match uses) and
-    chip_ext, clipped to [0, 2048]: ext 1 (bottom chip, reads at y = 0): d = y; ext 4 (top chip): d = 2048 - (y - HALF),
-    HALF = 2048 (ACS/WFC), 2051 (WFC3/UVIS).  Bit-identical to the starHF3 training (fit_noise_hf3.dpar).
+def readout_geometry(det_key, x, y, chip, offsets=None):
+    """(d, amp): parallel readout distance d [px] (clipped to [0, 2048]) and amplifier (0..3 = A..D) of detections from their
+    RAW catalogue x, y (full-frame, as the cross-match uses) and chip_ext, on the PHYSICAL chip (11-29, decision 10:
+    bp3m.chip_geometry.physical_chip with the catalogue's CHIP{ext}_Y_OFFSET `offsets`; a single-extension subarray of the
+    top chip has chip_ext 1).  Bottom chip (reads at y = 0): d = y; top chip: d = 2048 - (y - HALF), HALF = 2048 (ACS/WFC),
+    2051 (WFC3/UVIS).  Full frames: bit-identical to the starHF3 training (fit_noise_hf3.dpar / amp_of).
 
-    Hard errors: a detector without this geometry; missing / non-finite coordinates; chip_ext other than 1 / 4; and rows the
-    convention does not describe -- an ext-1 row above the bottom chip (y >= HALF: a single-extension subarray of the TOP chip,
-    e.g. WFC1-2K / UVIS1-2K4-SUB, whose chip_ext is 1) or an ext-4 row below y = 2048."""
+    Hard errors: a detector without this geometry; missing / non-finite coordinates; chip_ext other than 1 / 4; an AMBIGUOUS
+    row (WFC3/UVIS chip_ext 1 at 2048 <= y < 2051 without the catalogue offsets); a y that contradicts its chip."""
+    from bp3m.chip_geometry import physical_chip
     dk = _det_key(det_key)
     if dk not in READOUT_HALF_PX:
         raise ValueError(f'hst_noise.readout_distance: no readout geometry for {det_key!r} (ACS/WFC, WFC3/UVIS only)')
@@ -122,18 +124,16 @@ def readout_distance(det_key, x, y, chip):
     if not (np.isfinite(x).all() and np.isfinite(y).all()):
         raise ValueError(f'hst_noise.readout_distance: {det_key}: {int((~(np.isfinite(x) & np.isfinite(y))).sum())} row(s) '
                          f'without finite raw x, y')
-    half = READOUT_HALF_PX[dk]
-    bad = ~np.isin(chip, (1, 4))
-    if bad.any():
-        raise ValueError(f'hst_noise.readout_distance: {det_key}: chip_ext {sorted(set(chip[bad].tolist()))} (only 1 and 4)')
-    top1 = (chip == 1) & (y >= half)
-    low4 = (chip == 4) & (y < 2048.0)
-    if top1.any() or low4.any():
-        raise ValueError(f'hst_noise.readout_distance: {det_key}: {int(top1.sum())} chip_ext-1 row(s) at y >= {half:g} (a '
-                         f'single-extension subarray of the top chip?) and {int(low4.sum())} chip_ext-4 row(s) at y < 2048: '
-                         f'the training readout convention does not describe them')
-    ych = np.where(chip == 4, y - half, y)                                   # exactly fit_noise_hf3.dpar
-    return np.clip(np.where(chip == 1, ych, 2048.0 - ych), 0.0, 2048.0)
+    try:
+        pchip, ych = physical_chip(dk, chip, y, offsets)
+    except ValueError as e:
+        raise ValueError(f'hst_noise.readout_distance: {e}')
+    return np.clip(np.where(pchip == 1, ych, 2048.0 - ych), 0.0, 2048.0), amplifier(x, pchip)
+
+
+def readout_distance(det_key, x, y, chip, offsets=None):
+    """Parallel readout distance d [px] on the physical chip (readout_geometry)."""
+    return readout_geometry(det_key, x, y, chip, offsets)[0]
 
 
 def amplifier(x, chip):
@@ -151,7 +151,7 @@ def readout_record():
     return {'uses_readout_distance': bool(kb or ka), 'readout_model': s.get('readout_model'),
             'keys_beta_par': kb, 'keys_beta_par_amp': ka,
             'visit_scale_not_applied': sorted(k for k, e in per.items() if e.get('visit_scale')),
-            'coordinates': 'raw catalogue x, y, chip_ext (d = y | 2048 - (y - HALF), HALF ACS/WFC 2048, WFC3/UVIS 2051; '
+            'coordinates': 'raw catalogue x, y, chip_ext + CHIPn_Y_OFFSET -> physical chip (d = y | 2048 - (y - HALF), HALF ACS/WFC 2048, WFC3/UVIS 2051; '
                            'clipped to [0, 2048]; g = 1 + beta d / 2048)' if (kb or ka) else None}
 
 
@@ -266,9 +266,10 @@ def check_consistent(pos_corr_model):
     return True
 
 
-def covariance(meta, mag, cxx, cyy, cxy, pos_err_floor, x=None, y=None, chip=None):
+def covariance(meta, mag, cxx, cyy, cxy, pos_err_floor, x=None, y=None, chip=None, offsets=None):
     """Per-detection (cxx, cyy, cxy) in px^2 for the rows of one image (meta: instrument / detector / filter).
-    x, y, chip: the RAW catalogue x, y, chip_ext of the same rows (required when the key has a readout beta)."""
+    x, y, chip: the RAW catalogue x, y, chip_ext of the same rows (required when the key has a readout beta); offsets: the
+    catalogue's {ext: CHIP{ext}_Y_OFFSET} (bp3m.chip_geometry.offsets_from_header) for the physical chip (11-29)."""
     cxx = np.maximum(np.asarray(cxx, float), 0.0); cyy = np.maximum(np.asarray(cyy, float), 0.0); cxy = np.asarray(cxy, float)
     f2 = float(pos_err_floor or 0.0) ** 2
     key = f'{(meta or {}).get("instrument", "")}/{(meta or {}).get("detector", "")}/{(meta or {}).get("filter", "")}'
@@ -291,8 +292,8 @@ def covariance(meta, mag, cxx, cyy, cxy, pos_err_floor, x=None, y=None, chip=Non
                              f'chip_ext of the rows were not given')
         if np.shape(x) != mag.shape:
             raise ValueError(f'hst_noise: {key}: {np.shape(x)} raw x for {mag.shape} rows')
-        d = readout_distance(key, x, y, chip)
-        beta = np.asarray(b[1], float)[amplifier(x, chip)] if b[0] == 'amp' else b[1]
+        d, amp = readout_geometry(key, x, y, chip, offsets)
+        beta = np.asarray(b[1], float)[amp] if b[0] == 'amp' else b[1]
         s = s * (1.0 + beta * (d / 2048.0))                    # as the training: dn = d / 2048, g = 1 + beta dn
     fl = float(e['floor_px2']) + f2; m2 = FLOOR_MEAS_PX ** 2
     return s * (cxx + m2) + fl, s * (cyy + m2) + fl, s * cxy

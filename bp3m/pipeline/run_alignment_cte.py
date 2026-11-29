@@ -3670,7 +3670,11 @@ def _plot_cte_diagnostics(output_dir: Path, cte_params: dict,
             _cat   = hdul[1].data
             cat_x  = _cat['x'].copy().astype(float)
             cat_y  = _cat['y'].copy().astype(float)
-            cat_chip = _cat['chip_ext'].copy()
+            # 11-29 (decision 10): the PHYSICAL chip (a single-extension top-chip subarray has chip_ext 1)
+            _cg = __import__('bp3m.chip_geometry', fromlist=['physical_chip'])
+            _flc_cg = hst_root / best_root / f'{best_root}_flc.fits'
+            cat_chip = _cg.physical_chip((_afits.getval(str(_flc_cg), 'INSTRUME', 0), _afits.getval(str(_flc_cg), 'DETECTOR', 0)),
+                                         _cat['chip_ext'].copy(), cat_y, _cg.offsets_from_header(hdul[1].header))[0]
             cat_mag  = _cat['mag_st'].copy().astype(float)
 
         # ── Collect member stars found in best_root ────────────────────────

@@ -124,13 +124,14 @@ def trusted_ids(indv_dirs) -> set:
     return out
 
 
-def header_frame_inputs(matched: pd.DataFrame, sa: pd.DataFrame, cat, geom: dict, trusted: set):
+def header_frame_inputs(matched: pd.DataFrame, sa: pd.DataFrame, cat, geom: dict, trusted: set, cat_hdr1=None):
     """Rows (DataFrame) of the pre-solve header-frame prediction for the 5p matched stars, or None (<5 stars).
 
     matched : matched_gaia.csv (gaia_source_id, hst_index, has_gaia_pms)
     sa      : Gaia astrometry incl. errors/correlations (indv stellar_astrometry.csv), one row per Gaia_id
     cat     : pypass catalogue table (ext 1)
     geom    : frame_geometry()
+    cat_hdr1: the catalogue's ext-1 header (CHIP{ext}_Y_OFFSET -> the PHYSICAL chip column 'chip', 11-29 decision 10)
     """
     from astropy.time import Time
     from astropy.coordinates import solar_system_ephemeris
@@ -174,6 +175,11 @@ def header_frame_inputs(matched: pd.DataFrame, sa: pd.DataFrame, cat, geom: dict
             df[col] = c[col].astype(int if col in ('chip_ext', 'n_sat') else float)
     if 'chip_ext' not in df:
         df['chip_ext'] = np.where(c['y'] >= 2048, 4, 1)
+    # 11-29 (decision 10): the PHYSICAL chip (1 bottom / 4 top); chip_ext stays the FITS extension (a single-extension
+    # top-chip subarray has chip_ext 1).  Label builders must use 'chip' (exports before 11-29 do not carry it).
+    from bp3m.chip_geometry import physical_chip, offsets_from_header
+    df['chip'] = physical_chip((geom.get('instrument'), geom.get('detector')), df['chip_ext'].to_numpy(int),
+                               df['y'].to_numpy(float), offsets_from_header(cat_hdr1))[0]
     for col in ('gmag', 'bp_rp', 'ruwe', 'parallax', 'pmra', 'pmdec', 'pmra_error', 'pmdec_error', 'parallax_error'):
         df[col] = s[col].to_numpy(float) if col in s.columns else np.nan
     return df.rename(columns={'mag': 'mag_inst'})

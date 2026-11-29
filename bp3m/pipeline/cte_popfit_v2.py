@@ -83,8 +83,9 @@ def _setup(solver, image_names, stars_per_image, star_id_to_idx, anchor_sidx, ti
         if 'X_c_nocte' not in d:
             d['X_c_nocte'] = np.asarray(d['X_c'], float).copy(); d['Y_c_nocte'] = np.asarray(d['Y_c'], float).copy()
         hi = yr > y_split
-        if 'chip_ext' in df.columns:                       # catalogue chip (4 = WFC1/UVIS1 top) when available
-            ce = np.full(d['n'], -1); ce[rows >= 0] = df['chip_ext'].to_numpy(int)[rows[rows >= 0]]
+        _ccol = 'chip_phys' if 'chip_phys' in df.columns else ('chip_ext' if 'chip_ext' in df.columns else None)
+        if _ccol is not None:                              # PHYSICAL chip (4 = WFC1/UVIS1 top; 11-29 decision 10) when available
+            ce = np.full(d['n'], -1); ce[rows >= 0] = df[_ccol].to_numpy(int)[rows[rows >= 0]]
             hi = np.where(ce > 0, ce == 4, hi)
         # raw -> GDC-centred Jacobian: per-chip linear fit as fallback, replaced per detection by the catalogue's
         # official-GDC jac_*_gdc where present.  The learned GDC model / ED / pseudo-GDC corrections are smooth
