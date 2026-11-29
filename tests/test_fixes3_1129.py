@@ -140,10 +140,11 @@ def test_require_cached_allows_new_key_refuses_rewrite(tmp_path, monkeypatch, cl
     monkeypatch.setenv('BP3M_REQUIRE_CACHED', '1')
     name, n, err = _match(d, p7, 'v7', monkeypatch)                 # new key: allowed
     assert err is None and n == 2
-    MF._CREATED.clear()
     k4 = MF.key_for(dict(p4, gdc_id='g1'))
+    _q(lambda: MF.finalize(d, dict(p4, gdc_id='g1'), group_pass=True))   # 11-29b: the v4 key's step completed earlier
+    MF._CREATED.clear()
     with pytest.raises(RuntimeError, match='REQUIRE_CACHED'):
-        MF.guard_write(d / f'matched_gaia_{k4}.csv')                 # in-place rewrite of an existing keyed file
+        MF.guard_write(d / f'matched_gaia_{k4}.csv')                 # in-place rewrite of an existing FINALIZED key
 
 
 def test_downstream_readers_follow_recorded_files(tmp_path, monkeypatch, clean):
@@ -222,3 +223,78 @@ def test_f13_pop_fit_euclid_cli_must_match_recorded_store(tmp_path):
     st = types.SimpleNamespace(label='euclid_t14x', root=f'{E}/bp3m/Leo_I', tag='t14x', pos_floor_mas=0.0, calibration=None)
     out = _q(lambda: check_euclid_stores({'euclid_stores': {}}, [st], 'u'))
     assert isinstance(out, SystemExit)
+
+
+# ── 11-29b: a run finishes its own keyed files; finalized keys stay protected; group-pass failure is fatal ────────
+def test_own_keyed_files_rewritable_finalized_protected(tmp_path, monkeypatch, clean):
+    d = _image(tmp_path, 'jh')
+    p4 = _params(V4); pf = dict(p4, gdc_id='g1'); k = MF.key_for(pf)
+    monkeypatch.setenv('BP3M_REQUIRE_CACHED', '1')
+    _match(d, p4, 'v4', monkeypatch)                       # this process wrote them (in a pool, the parent registers them)
+    sp = d / f'xmatch_status_{k}.json'
+    MF.guard_write(sp)                                     # own file: rewritable within the run
+    MF._CREATED.clear()                                    # "a pool worker wrote them": the parent registers them
+    MF.mark_image_created(d, pf)
+    MF.guard_write(sp)
+    MF._CREATED.clear()                                    # a LATER run of an unfinalized key (stopped run) may complete it
+    _q(lambda: MF.guard_write(sp))
+    MF._CREATED.clear()
+    assert _q(lambda: MF.finalize(d, pf, group_pass=True)) is True
+    st = json.loads(sp.read_text())
+    assert st['finalized'] is True and st['group_pass_enabled'] is True
+    MF._CREATED.clear()                                    # a finalized key that existed BEFORE the run: protected
+    for f in (sp, d / f'matched_gaia_{k}.csv', d / f'transformation_{k}.csv'):
+        with pytest.raises(RuntimeError, match='finalized'):
+            MF.guard_write(f)
+
+
+def _run_xm(tmp_path, monkeypatch, group_pass, fail):
+    import gaia_cross_match.cross_match as GCM
+    from bp3m.pipeline import xmatch_groups as XG
+    monkeypatch.setattr(GCM, 'load_gaia_data', lambda *a, **k: pd.DataFrame({'source_id': [1], 'ra': [0.0], 'dec': [0.0]}))
+    def _rgp(*a, **k):
+        if fail:
+            raise ValueError('boom in the group pass')
+        return 0
+    monkeypatch.setattr(XG, 'run_group_pass', _rgp)
+    return _q(lambda: CM.run_cross_match(tmp_path, 'F', n_processes=1, pos_corr_model=V4, group_pass=group_pass))
+
+
+def test_group_pass_failure_is_fatal_and_disable_is_recorded(tmp_path, monkeypatch, clean):
+    d = _image(tmp_path, 'ji')
+    p4 = _params(V4); k = MF.key_for(dict(p4, gdc_id='g1'))
+    _match(d, p4, 'v4', monkeypatch)                        # cached for the run's key: the 'no work' path
+    with pytest.raises(ValueError, match='boom'):
+        _run_xm(tmp_path, monkeypatch, group_pass=True, fail=True)
+    assert not json.loads((d / f'xmatch_status_{k}.json').read_text()).get('finalized')    # not finalized after a failure
+    _run_xm(tmp_path, monkeypatch, group_pass=False, fail=True)                            # disabled: no call, recorded
+    st = json.loads((d / f'xmatch_status_{k}.json').read_text())
+    assert st['finalized'] is True and st['group_pass_enabled'] is False
+
+
+def test_euclid_calibration_file_by_declared_version(tmp_path, monkeypatch):
+    from bp3m.pipeline import euclid_store as ES
+    from bp3m import gaia_model as GM
+    monkeypatch.delenv('BP3M_EUCLID_FLOOR_MAS', raising=False)
+    monkeypatch.setattr(GM, 'override_files', lambda: ['/x/F_gaiacorr_v3j2cand_1.1.0_kposX.csv'])
+    pd.DataFrame({'unit': [1]}).to_csv(tmp_path / 'units.csv', index=False)
+    good = {'gaia_model': 'v3j2cand_1.1.0_kposX', 'nep_only': True, 'floor_env_required': 'BP3M_EUCLID_FLOOR_MAS=0',
+            'inputs': [{'role': 'camera', 'sha256': 'hh'}]}
+    stale = dict(good, nep_only=False, inputs=[{'role': 'camera', 'sha256': 'old'}])
+    (tmp_path / 't13.json').write_text(json.dumps({'version': 't14x2hy', 'floor_env': 'BP3M_EUCLID_FLOOR_MAS=0'}))
+    (tmp_path / 'calibration_t14x2hy.json').write_text(json.dumps(good))
+    (tmp_path / 'calibration_t14x2.json').write_text(json.dumps(stale))          # another version's file: never used
+    assert ES.calibration_file(tmp_path).name == 'calibration_t14x2hy.json'
+    st = _q(lambda: ES.EuclidStore(tmp_path))
+    assert st.calibration['inputs'] == {'camera': 'hh'} and st.calibration['store_version'] == 't14x2hy'
+    (tmp_path / 'calibration_t14x2hy.json').write_text(json.dumps(dict(good, nep_only=False)))   # checks kept
+    with pytest.raises(ValueError, match='nep_only'):
+        _q(lambda: ES.EuclidStore(tmp_path))
+    (tmp_path / 'calibration_t14x2hy.json').unlink()                               # declared version without its file
+    with pytest.raises(ValueError, match='declared version t14x2hy'):
+        ES.calibration_file(tmp_path)
+    (tmp_path / 't13.json').unlink(); (tmp_path / 'calibration_t14x2h.json').write_text(json.dumps(good))
+    with pytest.raises(ValueError, match='several calibration files'):              # no declared version + ambiguous
+        ES.calibration_file(tmp_path)
+    (tmp_path / 'calibration_t14x2.json').unlink()
+    assert ES.calibration_file(tmp_path).name == 'calibration_t14x2h.json'          # the single file

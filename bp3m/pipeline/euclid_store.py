@@ -267,7 +267,36 @@ def prepare_field(output_dir, field, euclid_dir=DEFAULT_ROOT, gaia_model=None, f
     return root
 
 
-CAL_T14X2 = 'calibration_t14x2.json'
+CAL_T14X2 = 'calibration_t14x2.json'          # the t14x2 store's file (11-28); stores of later versions carry their own
+
+
+def store_version(root) -> "str | None":
+    """The store's DECLARED version: t13.json 'version' (e.g. 't14x2', 't14x2h', 't14x2hy'), or None."""
+    f = Path(root) / 't13.json'
+    if not f.exists():
+        return None
+    return json.loads(f.read_text()).get('version') or None
+
+
+def calibration_file(root) -> "Path | None":
+    """11-29 (Euclid agent): the store's calibration provenance file, chosen by its DECLARED version -- never by trying names
+    in turn: calibration_<store_version>.json.  A store with a declared version but without that file while another
+    calibration_<v>.json is present is a hard error (version / file mismatch); without any: None (older stores, t13j / t14x).
+    A store without a declared version (no t13.json): its single calibration_<v>.json, if exactly one (two or more is an
+    error: ambiguous)."""
+    r = Path(root)
+    present = sorted(p.name for p in r.glob('calibration_*.json'))
+    v = store_version(r)
+    if v is not None:
+        f = r / f'calibration_{v}.json'
+        if f.exists():
+            return f
+        if present:
+            raise ValueError(f'Euclid store {r}: declared version {v} but no calibration_{v}.json (present: {present})')
+        return None
+    if len(present) > 1:
+        raise ValueError(f'Euclid store {r}: no declared version (t13.json) and several calibration files {present}')
+    return r / present[0] if present else None
 _FLOOR_RE = re.compile(r'BP3M_EUCLID_FLOOR_MAS\s*=\s*([0-9.eE+-]+)')
 
 
@@ -277,7 +306,10 @@ def store_floor_mas(root):
     error model, so the 2 mas first-look default would double count).  None when the store declares none; an unparsed value
     or two declarations that disagree are errors."""
     vals = []
-    for name, key in (('t13.json', 'floor_env'), (CAL_T14X2, 'floor_env_required')):
+    _cf = calibration_file(root)
+    for name, key in (('t13.json', 'floor_env'), ((_cf.name if _cf is not None else None), 'floor_env_required')):
+        if name is None:
+            continue
         f = Path(root) / name
         if not f.exists():
             continue
@@ -297,7 +329,7 @@ def is_calibrated_store(root) -> bool:
     """A calibrated (camera-model) store: t13.json / calibration_t14x2.json present, a 'calibrated' key in prep.json, or
     units.csv / prep.json / quads / matched_gaia symlinked into another (camera) store."""
     r = Path(root)
-    if (r / 't13.json').exists() or (r / CAL_T14X2).exists():
+    if (r / 't13.json').exists() or any(r.glob('calibration_*.json')):
         return True
     if any((r / n).is_symlink() for n in ('units.csv', 'prep.json', 'quads', 'matched_gaia')):
         return True
@@ -339,10 +371,11 @@ def check_store_provenance(root, label='euclid'):
     """11-28 (Euclid agent, item 5): a store with calibration_t14x2.json must be NEP-only (nep_only true) and aligned to the
     run's Gaia model (hard errors).  Older calibrated stores (t13j / t14x, no calibration_t14x2.json) keep working with a
     WARNING.  Returns the calibration record (digest) or None."""
-    f = Path(root) / CAL_T14X2
-    if not f.exists():
+    f = calibration_file(root)
+    if f is None:
         if is_calibrated_store(root):
-            print(f'  WARNING: Euclid store {root} has no {CAL_T14X2}: its calibration provenance (camera / error model / '
+            print(f'  WARNING: Euclid store {root} (version {store_version(root)}) has no calibration_<version>.json: its '
+                  f'calibration provenance (camera / error model / '
                   f'NEP-only training / Gaia model) can NOT be verified')
         return None
     c = json.loads(f.read_text())
@@ -358,11 +391,11 @@ def check_store_provenance(root, label='euclid'):
 def calibration_digest(root):
     """run_config record of a store's calibration_t14x2.json: ids, the sha256 of every input (camera, pixel base, E1, F8 /
     E2 table, ...) and of every output quad file (None when the file is absent)."""
-    f = Path(root) / CAL_T14X2
-    if not f.exists():
+    f = calibration_file(root)
+    if f is None:
         return None
     c = json.loads(f.read_text())
-    return {'file': str(f.resolve()), 'name': c.get('name'), 'gaia_model': c.get('gaia_model'), 'camera_id': c.get('camera_id'),
+    return {'file': str(f.resolve()), 'store_version': store_version(root), 'name': c.get('name'), 'gaia_model': c.get('gaia_model'), 'camera_id': c.get('camera_id'),
             'error_model_id': c.get('error_model_id'), 'nep_only': c.get('nep_only'),
             'inputs': {str(i.get('role')): i.get('sha256') for i in (c.get('inputs') or [])},
             'output_quads': c.get('output_quads')}
@@ -397,7 +430,7 @@ class EuclidStore:
         _env = _os.environ.get('BP3M_EUCLID_FLOOR_MAS')
         if self.store_floor_mas is None and is_calibrated_store(self.root):
             raise ValueError(f'EuclidStore {self.root}: a calibrated store that declares no floor (t13.json floor_env / '
-                             f'{CAL_T14X2} floor_env_required): the 2 mas default would double count its error model')
+                             f'calibration_<version>.json floor_env_required): the 2 mas default would double count its error model')
         if self.store_floor_mas is not None:
             if _env not in (None, '') and abs(float(_env) - self.store_floor_mas) > 1e-12:
                 raise ValueError(f'EuclidStore {self.root}: BP3M_EUCLID_FLOOR_MAS={_env} differs from the store calibration\'s '
