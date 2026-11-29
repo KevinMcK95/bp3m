@@ -613,6 +613,35 @@ def inherit_hst_settings(v1_cfg, pos_corr_model, upstream='BP3M_results'):
     return res
 
 
+def check_euclid_cli(v1_cfg, field_name, use_euclid, euclid_dir, euclid_tag, euclid_prior_inflate, explicit, upstream):
+    """11-29 (F13 check): --use_euclid / --euclid_dir / --euclid_tag / --euclid_prior_inflate given on the pop-fit CLI must
+    name exactly the Euclid store the alignment recorded (run_config ground_surveys); the recorded store is what is joined,
+    so a differing CLI value was silently ignored before.  Alignments without ground_surveys: the CLI defines the store
+    (pre-11-12 behaviour)."""
+    gs = v1_cfg.get('ground_surveys')
+    if gs is None or not (use_euclid or explicit):
+        return
+    eu = [g for g in gs if str(g.get('label', '')).startswith('euclid')]
+    if not eu:
+        if use_euclid:
+            raise SystemExit(f"bp3m-pop-fit: --use_euclid but the alignment {upstream} joined no Euclid store "
+                             f"(ground_surveys {[g.get('label') for g in gs]})")
+        return
+    want_label = ('euclid_' + euclid_tag) if euclid_tag else 'euclid'
+    want_root = os.path.realpath(str(Path(euclid_dir) / 'bp3m' / field_name))
+    for g in eu:
+        diffs = []
+        if os.path.realpath(str(g['root'])) != want_root:
+            diffs.append(f"store dir {g['root']} vs CLI {want_root}")
+        if g.get('label') != want_label:
+            diffs.append(f"label {g.get('label')} vs CLI {want_label} (--euclid_tag {euclid_tag})")
+        if abs(float(g.get('prior_inflate', 10.0)) - float(euclid_prior_inflate)) > 1e-12:
+            diffs.append(f"prior_inflate {g.get('prior_inflate')} vs CLI {euclid_prior_inflate}")
+        if diffs:
+            raise SystemExit(f"bp3m-pop-fit: the Euclid CLI options differ from the store the alignment {upstream} recorded: "
+                             + '; '.join(diffs) + ' (drop them: the recorded store is used)')
+
+
 def check_euclid_stores(v1_cfg, stores, upstream):
     """11-28 (Euclid agent, item 4): the Euclid stores the pop fit rebuilds must carry the alignment's recorded calibration
     (calibration_t14x2.json digest: camera / E1 / F8 / quads sha256) and floor; a difference is a hard error.  Alignments
@@ -2477,6 +2506,7 @@ def run_pop_fit(
     gaia_model: "str | None" = None,
     gaia_csv_override: "list | None" = None,
     perspective: "dict | None" = None,
+    euclid_cli_explicit: bool = False,
     lvd_key: "str | None" = None,
     lvd_dir: "str | None" = None,
     lvd_params: "dict | None" = None,
@@ -2534,6 +2564,12 @@ def run_pop_fit(
     from bp3m import run_provenance as _prov
     _prov.announce_gaia_env('bp3m-pop-fit')
     _prov.check_upstream(v1_cfg, 'bp3m-pop-fit', bp3m_dir.name)
+    check_euclid_cli(v1_cfg, field_name, use_euclid, euclid_dir, euclid_tag, euclid_prior_inflate, euclid_cli_explicit,
+                     bp3m_dir.name)                    # 11-29 (F13)
+    # 11-29 (decision 9): the cross-match files the source alignment read (run_config match_files), sha256-checked
+    from bp3m import match_files as _mfp
+    if _mfp.use_recorded(_cfg_path, 'bp3m-pop-fit'):
+        _mfp.check_recorded_sha('bp3m-pop-fit')
     # Gaia error model: the alignment's (recorded in its run_config), set before any worker pool exists
     from bp3m.gaia_model import resolve_inherited, resolve_inherited_files
     resolve_inherited_files(gaia_csv_override, v1_cfg, 'bp3m-pop-fit', bp3m_dir.name)
@@ -5441,6 +5477,9 @@ def main(argv=None):
         gaia_csv_override=args.gaia_csv_override,
         perspective=_perspective,
         lvd_key=args.lvd_key,
+        euclid_cli_explicit=(getattr(args, 'euclid_tag', None) is not None
+                             or getattr(args, 'euclid_dir', None) != parser.get_default('euclid_dir')
+                             or float(getattr(args, 'euclid_prior_inflate', 10.0)) != float(parser.get_default('euclid_prior_inflate'))),
         lvd_dir=(_lvd_dir if args.lvd_key is not None else None),
         lvd_params=({k: (list(v) if isinstance(v, tuple) else v) for k, v in _lvd.items()} if _lvd else None),
     )

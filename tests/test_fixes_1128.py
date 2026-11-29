@@ -181,7 +181,8 @@ def test_v2_qso_anchors_and_null_gdc(tmp_path, monkeypatch):
     assert RIV.resolve_pos_corr_model({'pos_corr_model': 'X:t'}, None) == 'X:t'
     out, log = _run(lambda: RIV.resolve_pos_corr_model({}, None))
     assert out == '/config/default:tag' and 'WARNING' in log
-    assert RIV.resolve_pos_corr_model({'pos_corr_model': 'X:t'}, 'none') is None
+    # 11-29 (user): a CLI value that differs from v1's recorded one is now a hard error (it was an override)
+    assert isinstance(_run(lambda: RIV.resolve_pos_corr_model({'pos_corr_model': 'X:t'}, 'none'))[0], SystemExit)
 
 
 def test_result_dirs_suffix():

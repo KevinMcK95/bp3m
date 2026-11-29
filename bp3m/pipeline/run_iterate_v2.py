@@ -79,7 +79,18 @@ def resolve_pos_corr_model(v1_cfg, cli_value):
     """11-28 (audit H14): a v1 run_config that RECORDS pos_corr_model: null means none -- no config.toml fallback.  Only a
     v1 run_config without the key (very old runs) falls back to the config.toml default, with a WARNING."""
     if cli_value is not None:
-        return None if str(cli_value).lower() == 'none' else cli_value
+        cli = None if str(cli_value).lower() == 'none' else cli_value
+        # 11-29 (user): a CLI --pos_corr_model that differs from v1's recorded one (incl. ANY gauge / gauge_ref
+        # difference) is a hard error, as in the pop fit -- v2 must project and align in v1's GDC frame
+        if 'pos_corr_model' in v1_cfg:
+            rec = v1_cfg['pos_corr_model'] or None
+            from bp3m.hst_noise import _gdc_parts
+            same = (cli is None and rec is None) or (cli is not None and rec is not None and _gdc_parts(cli) == _gdc_parts(rec))
+            if not same:
+                raise SystemExit(f"bp3m-v2: --pos_corr_model {cli_value!r} differs from the v1 alignment's recorded {rec!r} "
+                                 f"(GDC base / tag / MLP / gauge mode / gauge_ref); re-align v1 for another correction")
+            return rec
+        return cli
     if 'pos_corr_model' in v1_cfg:
         return v1_cfg['pos_corr_model'] or None
     try:
