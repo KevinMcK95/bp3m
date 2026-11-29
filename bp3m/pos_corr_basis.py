@@ -337,6 +337,9 @@ class PosCorrBasis:
         out = {k: h0.get(k) for k in HDR_KEYS0}
         for k in HDR_KEYS1:
             if h1.get(k) is not None: out[k] = h1.get(k)
+        # 11-29 (decision 10): the catalogue's per-extension detector offsets decide the PHYSICAL chip (bp3m.chip_geometry)
+        from bp3m.chip_geometry import read_offsets, catalog_path_of
+        out['CHIP_Y_OFFSETS'] = read_offsets(catalog_path_of(flc_path))
         out['_flc_path'] = str(flc_path); return out
 
     def _filter(self, hdr):
@@ -378,8 +381,9 @@ class PosCorrBasis:
                              f'exists for it (the correction would be NaN)')
         model, bx, by, spec = mdl; n = len(tbl)
         x = np.asarray(tbl['x'], float); y = np.asarray(tbl['y'], float)
-        chip = np.asarray(tbl['chip_ext'], int) if 'chip_ext' in tbl.dtype.names else np.where(y >= 2048, 4, 1)
-        y_chip = np.where(chip == 4, y - (2051.0 if inst == 'WFC3' else 2048.0), y)              # as extract_header_frame
+        # 11-29 (decision 10): PHYSICAL chip and y_chip (a single-extension top-chip subarray has chip_ext 1); full frames unchanged
+        from bp3m.chip_geometry import physical_chip
+        chip, y_chip = physical_chip(key, tbl['chip_ext'] if 'chip_ext' in tbl.dtype.names else None, y, hdr.get('CHIP_Y_OFFSETS'))
         # 2026-11-26 (user): per-model faint clamp dm <= spec['dm_clamp_hi'] (the key's training-data limit; absent = the old cap 8);
         # the clamped dm also feeds the MLP residual, as in the training builder (hst_dist_corr/ml/v12j2b/src_l6/mlp_data_star_j2c.py).
         m0 = self.mag0.get(f'{key}/{filt}', np.nan); dm = np.clip(np.asarray(tbl['mag'], float) - m0, -3, min(8.0, float(spec.get('dm_clamp_hi', 8.0))))

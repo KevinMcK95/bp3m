@@ -93,9 +93,14 @@ class _ChipMap:
         return A @ self.kx, A @ self.ky
 
 
-def _chip_of(tbl, y):
+def _chip_of(tbl, y, hdr=None):
+    """PHYSICAL chip of the rows (11-29, decision 10: bp3m.chip_geometry; the catalogue offsets travel in the header from
+    read_header).  Full frames: = chip_ext as before."""
+    from bp3m.chip_geometry import physical_chip, det_key
     names = tbl.dtype.names or ()
-    return np.asarray(tbl['chip_ext'], int) if 'chip_ext' in names else np.where(np.asarray(y, float) >= 2048, 4, 1)
+    hdr = hdr or {}
+    return physical_chip(det_key(str(hdr.get('INSTRUME', '')), str(hdr.get('DETECTOR', ''))),
+                         tbl['chip_ext'] if 'chip_ext' in names else None, y, hdr.get('CHIP_Y_OFFSETS'))[0]
 
 
 def _hi_of(y):
@@ -154,10 +159,10 @@ class GaugeFixedPosCorr:
         ok = np.isfinite(t['x']) & np.isfinite(t['y']) & np.isfinite(t['x_gdc']) & np.isfinite(t['y_gdc'])
         return t[ok]
 
-    def _grid(self, t):
+    def _grid(self, t, hdr=None):
         """template rows (catalogue dtype) on a regular raw grid per chip; returns (grid, maps)."""
         names = t.dtype.names
-        chip = _chip_of(t, t['y'])
+        chip = _chip_of(t, t['y'], hdr)
         mag = np.asarray(t['mag'], float) if 'mag' in names else None
         m_ok = mag[np.isfinite(mag)] if mag is not None else np.array([])
         mag_ref = float(np.median(np.sort(m_ok)[:max(1, len(m_ok) // 4)])) if len(m_ok) else np.nan
@@ -181,8 +186,8 @@ class GaugeFixedPosCorr:
                     g[n] = col[0]
             g['x'] = gx.ravel(); g['y'] = gy.ravel()
             g['x_gdc'], g['y_gdc'] = maps[int(c)](g['x'], g['y'])
-            if 'chip_ext' in names:
-                g['chip_ext'] = c
+            if 'chip_ext' in names:                # the rows' own extension (the base model maps it to the physical chip)
+                g['chip_ext'] = int(r['chip_ext'][0]) if len(np.unique(r['chip_ext'])) == 1 else c
             if 'mag' in names and np.isfinite(mag_ref):
                 g['mag'] = mag_ref
             parts.append(g)
@@ -197,7 +202,7 @@ class GaugeFixedPosCorr:
         out = None
         t = self._catalog_rows(flc)
         if t is not None and len(t) >= 6:
-            g, maps = self._grid(t)
+            g, maps = self._grid(t, hdr)
             src = 'grid'
             if g is None:                       # too few rows for a grid on any chip: use the catalogue rows
                 g, src = t.copy(), 'rows'
@@ -280,7 +285,7 @@ class GaugeFixedPosCorr:
         if 'x_gdc' in names and 'y_gdc' in names:
             xg = np.asarray(tbl['x_gdc'], float); yg = np.asarray(tbl['y_gdc'], float)
         else:
-            chip = _chip_of(tbl, y); xg = np.full(len(x), np.nan); yg = np.full(len(x), np.nan)
+            chip = _chip_of(tbl, y, hdr); xg = np.full(len(x), np.nan); yg = np.full(len(x), np.nan)
             for c, m in p['maps'].items():
                 s = chip == c
                 if s.any():

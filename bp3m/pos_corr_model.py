@@ -63,6 +63,8 @@ class PosCorrModel:
         out = {k: h0.get(k) for k in HDR_KEYS0}
         for k in HDR_KEYS1:
             if h1.get(k) is not None: out[k] = h1.get(k)
+        from bp3m.chip_geometry import read_offsets, catalog_path_of       # 11-29 (decision 10): physical chip
+        out['CHIP_Y_OFFSETS'] = read_offsets(catalog_path_of(flc_path))
         return out
 
     # ---- features (mirror of hst_dist_corr/ml/train_mlp.build_features / extra_columns) ----
@@ -76,8 +78,8 @@ class PosCorrModel:
             vals = [v for v in m0map.values()] if isinstance(m0map, dict) else []
             m0 = float(np.median(vals)) if vals else 0.0
         x = np.asarray(tbl['x'], float); y = np.asarray(tbl['y'], float)
-        chip = np.asarray(tbl['chip_ext'], int) if 'chip_ext' in tbl.dtype.names else np.where(y >= 2048, 4, 1)
-        y_chip = np.where(chip == 4, y - (2051.0 if inst == 'WFC3' else 2048.0), y)
+        from bp3m.chip_geometry import physical_chip                       # 11-29 (decision 10): physical chip
+        chip, y_chip = physical_chip(key, tbl['chip_ext'] if 'chip_ext' in tbl.dtype.names else None, y, hdr.get('CHIP_Y_OFFSETS'))
         chip4 = (chip == 4).astype(float)
         dmag = np.clip(np.asarray(tbl['mag'], float) - float(m0), -3, 8)
         mjd = float(hdr.get('EXPSTART') or 51544.5); t = (2000.0 + (mjd - 51544.5) / 365.25 - 2016.0) / 10.0
