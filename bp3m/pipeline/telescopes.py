@@ -86,6 +86,27 @@ def gaia_tables(data_root, field_name, gaia_csv=None):
     return files
 
 
+def gaia_mode_tables(data_root, field_name, model_copies):
+    """12-01 (field-mode smoke test, Horologium I): the (raw tables, model copies) the Gaia field modes of a run without HST must be built
+    on = EXACTLY the tables seed_gaia_catalog reads (gaia_tables: the run's copies + the Euclid focal-plane list).  Modes built on the
+    pointing table alone missed 884 of the 2,224 observed Gaia stars (FieldModes.align hard error).  Raw table = the copy's sidecar
+    source_csv next to corrected_bp3m/ (sha256 checked); no fallback."""
+    from bp3m.gaia_model import _sidecar, _sha256
+    copies = gaia_tables(data_root, field_name, [Path(p) for p in model_copies])
+    raw = []
+    for c in copies:
+        s = _sidecar(c)
+        if not s.get('source_csv'):
+            raise SystemExit(f'{c.name}: no source_csv in the model-copy sidecar (field modes need the raw Gaia table)')
+        r = c.parent.parent / s['source_csv']
+        if not r.exists():
+            raise FileNotFoundError(f'{c.name}: raw Gaia table {r} not found')
+        if s.get('sha256_source_csv') and _sha256(r) != s['sha256_source_csv']:
+            raise SystemExit(f'{c.name}: raw Gaia table {r.name} changed since the model copy was built (sha256)')
+        raw.append(r)
+    return raw, copies
+
+
 def seed_gaia_catalog(data_root, field_name, gaia_csv=None):
     """Gaia star catalogue of a run without HST: every row of the run's Gaia tables (gaia_tables), the same columns / conventions as
     data_loader_flc.load_image_data_flc (Gaia_id int64, Gaia_time), the reference-domain cut on every row (11-11 rule).  The solve

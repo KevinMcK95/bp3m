@@ -1636,11 +1636,16 @@ def main():
                     _imgs.append(_f[0])
         if not _imgs and _USE_HST:
             raise SystemExit('--gaia_field_modes: no working images found for their footprints')
+        _fm_csvs, _fm_copies = [_gaia_csv_path_for(*p) for p in args.pointings], _gc_copies
         if not _USE_HST:
             # 11-30: Gaia + Euclid / ground (no HST images): modes for EVERY Gaia source of the field tables ('full-table'
-            # footprint key); FieldModes.align still hard-errors if a solver source with a PM is missing from the file
+            # footprint key); FieldModes.align still hard-errors if a solver source with a PM is missing from the file.
+            # 12-01: the tables = the telescope-mode catalogue's (run copies + Euclid focal-plane list), not the pointing table alone
+            from bp3m.pipeline.telescopes import gaia_mode_tables as _tel_mode_tables
             _imgs = None
-            print(f'  Gaia field modes, telescopes {args.telescopes}: no HST footprints -> full-table modes')
+            _fm_csvs, _fm_copies = _tel_mode_tables(output_dir, field, _gc_copies)
+            print(f'  Gaia field modes, telescopes {args.telescopes}: no HST footprints -> full-table modes on {len(_fm_csvs)} Gaia table(s) '
+                  f'(the telescope-mode catalogue tables): {[p.name for p in _fm_csvs]}')
         _cen = (float(np.mean([p[0] for p in args.pointings])), float(np.mean([p[1] for p in args.pointings])))
         # 11-02: the field Gaia extent (half-diagonal about _cen, deg) that ensure_modes needs to drop stray footprints (b0ad81f);
         # None here made every --gaia_field_modes run with images fail (TypeError).  Max over pointings of centre offset + box half-diagonal.
@@ -1648,17 +1653,17 @@ def main():
         import astropy.units as _u
         _c0 = _SC(_cen[0] * _u.deg, _cen[1] * _u.deg)
         _hd = max(float(_c0.separation(_SC(p[0] * _u.deg, p[1] * _u.deg)).deg) + 0.5 * float(np.hypot(p[2], p[3])) for p in args.pointings)
-        _modes = _gc_modes([_gaia_csv_path_for(*p) for p in args.pointings], _gc_copies, _cen, _hd, args.gaia_corrected,
+        _modes = _gc_modes(_fm_csvs, _fm_copies, _cen, _hd, args.gaia_corrected,
                            lib_dir=args.lib_dir, image_files=_imgs, pad_arcsec=args.gaia_modes_pad_arcsec)
         if getattr(args, 'gaia_popfit_export', None):
             # 11-07 (handoff M1-M6): the MASKED Gaia-only fit's export as the modes file (+ joint mu prior for the pop-fit stage)
             from bp3m.gaia_popfit_prior import ensure_masked_export_modes as _pf_masked
-            _modes = _pf_masked(_modes, [_gaia_csv_path_for(*p) for p in args.pointings], args.gaia_popfit_export, args.gaia_corrected,
+            _modes = _pf_masked(_modes, _fm_csvs, args.gaia_popfit_export, args.gaia_corrected,
                                 inflate=args.gaia_popfit_inflate, terms=args.gaia_popfit_terms)
         if getattr(args, 'gaia_popfit_prior', None):
             # 11-07 (user): the Gaia-only pop_fit posterior (GP field, 6p offset, trends) as the modes file instead of the QSO-only conditioning
             from bp3m.gaia_popfit_prior import ensure_popfit_modes as _pf_modes
-            _modes = _pf_modes(_modes, [_gaia_csv_path_for(*p) for p in args.pointings], args.gaia_popfit_prior, args.gaia_popfit_key,
+            _modes = _pf_modes(_modes, _fm_csvs, args.gaia_popfit_prior, args.gaia_popfit_key,
                                args.gaia_popfit_gp_inputs, args.gaia_corrected, inflate=args.gaia_popfit_inflate, terms=args.gaia_popfit_terms)
         _m0 = _gm_cur()
         _gm_setc(_GMod(cov=_m0.cov, floor='modes', modes=str(Path(_modes).resolve()), zp=_m0.zp))   # absolute: later stages may run elsewhere
