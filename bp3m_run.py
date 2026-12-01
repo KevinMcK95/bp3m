@@ -554,6 +554,10 @@ def _parse_args():
                          '(spec floor=modes;modes=<npz>, the per-star VB21 floor off).  Later stages inherit it.')
     bp.add_argument('--gaia_modes_pad_arcsec', type=float, default=20.0,
                     help='Padding around the image footprints for the Gaia sources that get field modes (default 20 arcsec)')
+    bp.add_argument('--no_gaia_field_modes', action='store_true',
+                    help='11-30 (user: field modes are REQUIRED for a Gaia model with a correlated field term, i.e. every v3 copy / '
+                         'v3j2cand): explicit opt-out for tests and for reproducing older runs only.  Recorded (BP3M_NO_GAIA_FIELD_MODES=1, '
+                         'run_config gaia_field_modes_required); later stages must opt out too.')
     bp.add_argument('--gaia_popfit_prior', type=str, default=None, metavar='RUN_DIR',
                     help='With --gaia_field_modes (2026-11-07, user): replace the QSO-only conditioning of the field modes by the Gaia-only '
                          'pop_fit posterior of this run directory (gal_fitting_results/<key>/<key>_trace.nc): its GP field, free 6p PM offset and '
@@ -1004,7 +1008,8 @@ def main():
         if ('euclid' in _TEL) != bool(getattr(args, 'use_euclid', False)):
             raise SystemExit("--telescopes: list 'euclid' iff --use_euclid is given")
     if not _USE_HST:
-        for _k in ('fit_indv_images_only', 'test_synthetic', 'gaia_field_modes', 'use_gaia_dr4_epoch', 'use_delve', 'use_cfht', 'use_lsst'):
+        # 11-30: --gaia_field_modes allowed without HST (Gaia + Euclid / ground): full-table modes (no image footprints, Step 2b)
+        for _k in ('fit_indv_images_only', 'test_synthetic', 'use_gaia_dr4_epoch', 'use_delve', 'use_cfht', 'use_lsst'):
             if getattr(args, _k, False):
                 raise SystemExit(f'--telescopes {args.telescopes}: --{_k} needs HST images (not run)')
         args.skip_psf = True; args.skip_crossmatch = True
@@ -1124,6 +1129,19 @@ def main():
         from bp3m.gaia_corrected import MODELS as _gc_models
         if _gc_models.get(getattr(args, 'gaia_corrected', None) or '', (None,) * 4)[2] != 'v3_noise_cov':
             raise SystemExit('--gaia_field_modes needs --gaia_corrected v3real4c* / v3real3* / v3real2p* / v3j2cand (the modes are conditioned in the v3 convention)')
+    # 11-30 (user): Gaia field modes are a REQUIREMENT for every model with a correlated field term (the v3 noise-covariance copies,
+    # v3j2cand): their per-star covariance excludes the mid / large field GP, which only the modes carry.  Fail before any download.
+    from bp3m.gaia_corrected import MODELS as _gc_models_req
+    if getattr(args, 'no_gaia_field_modes', False):
+        if getattr(args, 'gaia_field_modes', False):
+            raise SystemExit('--gaia_field_modes and --no_gaia_field_modes are exclusive')
+        os.environ['BP3M_NO_GAIA_FIELD_MODES'] = '1'              # read by gaia_model.require_field_modes in every stage
+        print('  WARNING: --no_gaia_field_modes: Gaia field modes OFF (tests / reproducing older runs only; recorded)')
+    elif (_gc_models_req.get(getattr(args, 'gaia_corrected', None) or '', (None,) * 4)[2] == 'v3_noise_cov'
+          and not getattr(args, 'gaia_field_modes', False)):
+        raise SystemExit(f'--gaia_corrected {args.gaia_corrected}: this Gaia model has a correlated field term (kernel mid / large) that '
+                         f'its per-star covariance excludes; --gaia_field_modes is required (user 11-30).  --no_gaia_field_modes opts out '
+                         f'(tests / reproducing older runs only; recorded).')
     if getattr(args, 'gaia_popfit_export', None):
         if getattr(args, 'gaia_popfit_prior', None):
             raise SystemExit('--gaia_popfit_export and --gaia_popfit_prior are exclusive')
@@ -1616,8 +1634,13 @@ def main():
                 _f = sorted(_glob.glob(f'{_d}/{_n}{_pat}'))
                 if _f:
                     _imgs.append(_f[0])
-        if not _imgs:
+        if not _imgs and _USE_HST:
             raise SystemExit('--gaia_field_modes: no working images found for their footprints')
+        if not _USE_HST:
+            # 11-30: Gaia + Euclid / ground (no HST images): modes for EVERY Gaia source of the field tables ('full-table'
+            # footprint key); FieldModes.align still hard-errors if a solver source with a PM is missing from the file
+            _imgs = None
+            print(f'  Gaia field modes, telescopes {args.telescopes}: no HST footprints -> full-table modes')
         _cen = (float(np.mean([p[0] for p in args.pointings])), float(np.mean([p[1] for p in args.pointings])))
         # 11-02: the field Gaia extent (half-diagonal about _cen, deg) that ensure_modes needs to drop stray footprints (b0ad81f);
         # None here made every --gaia_field_modes run with images fail (TypeError).  Max over pointings of centre offset + box half-diagonal.
@@ -1639,7 +1662,9 @@ def main():
                                args.gaia_popfit_gp_inputs, args.gaia_corrected, inflate=args.gaia_popfit_inflate, terms=args.gaia_popfit_terms)
         _m0 = _gm_cur()
         _gm_setc(_GMod(cov=_m0.cov, floor='modes', modes=str(Path(_modes).resolve()), zp=_m0.zp))   # absolute: later stages may run elsewhere
-        print(f'  Gaia field modes ({len(_imgs)} images): {Path(_modes).name} -> model {_gm_cur().spec}')
+        print(f'  Gaia field modes ({len(_imgs) if _imgs else "full table"}{" images" if _imgs else ""}): {Path(_modes).name} -> model {_gm_cur().spec}')
+    from bp3m.gaia_model import require_field_modes as _gm_require_modes
+    print(f'  Gaia field modes requirement: {_gm_require_modes("bp3m_run")}')     # 11-30 (user): hard error if missing
 
     # ── Step 3: PSF fitting ───────────────────────────────────────────────────
     if not args.skip_psf:

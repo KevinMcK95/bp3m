@@ -139,6 +139,8 @@ def provenance() -> dict:
     pp = package_provenance()
     if pp is not None:                     # 11-20: only when a model package is in use (old-model run_configs unchanged)
         out['gaia_package'] = pp
+    if pp is not None or (ov and model_copy() is not None):
+        out['gaia_field_modes_required'] = field_modes_status()     # 11-30 (user): field modes are a requirement
     return out
 
 
@@ -242,6 +244,49 @@ def check_reference_domain_record(upstream_cfg, stage: str, upstream: str):
                      f"cut.  Re-align, or acknowledge with --ack_legacy_reference_domain ({ENV_ACK_DOMAIN}=1).")
 
 
+ENV_NO_MODES = 'BP3M_NO_GAIA_FIELD_MODES'
+
+
+def has_field_term() -> bool:
+    """11-30 (user: Gaia field modes are a requirement): True when the Gaia model in use has a spatially correlated field term
+    that its per-star covariance EXCLUDES, so it can only enter through field modes: a model package whose manifest lists
+    kernel.mid / kernel.large (v3j2cand: 'cov ... excludes the mid / large field GP'), or a v3 model copy (V3_CALIBRATION).
+    Legacy models (no model copy, Fabricius factors + VB21 diagonal floor) have none."""
+    from . import gaia_package as GP
+    if GP.active():
+        terms = GP.load().manifest.get('terms') or []
+        return any(str(t).startswith(('kernel.mid', 'kernel.large')) for t in terms)
+    mc = model_copy()
+    return mc is not None and any(mc == k or mc.startswith(k + '_') for k in V3_CALIBRATION)
+
+
+def field_modes_status() -> str:
+    """'met' | 'opted out (...)' | 'MISSING' | 'n/a (...)' for the current process (recorded in run_config)."""
+    if not has_field_term():
+        return 'n/a (the Gaia model has no correlated field term outside its per-star covariance)'
+    if current().modes != 'none':
+        return 'met'
+    if os.environ.get(ENV_NO_MODES) == '1':
+        return f'opted out (--no_gaia_field_modes / {ENV_NO_MODES}=1)'
+    return 'MISSING'
+
+
+def require_field_modes(stage: str) -> str:
+    """11-30 (user): a Gaia model with a correlated field term must run WITH its field modes (shared z, marginalised), else the
+    population / frame uncertainties omit the mid / large-scale Gaia systematic (the 12-UFD Gaia+Euclid runs of 11-24..11-30 did).
+    Hard error unless explicitly opted out (--no_gaia_field_modes -> BP3M_NO_GAIA_FIELD_MODES=1: tests / reproducing old runs only)."""
+    s = field_modes_status()
+    if s == 'MISSING':
+        raise SystemExit(f"{stage}: the Gaia model in use ({model_copy() or 'package'}; spec {current().spec}) has a correlated "
+                         f"field term (kernel mid / large) that its per-star covariance excludes, but no field modes are set.  "
+                         f"Gaia field modes are required (user 11-30): align with --gaia_field_modes (later stages inherit "
+                         f"them), or opt out explicitly with --no_gaia_field_modes ({ENV_NO_MODES}=1; tests only, recorded).")
+    if s.startswith('opted out'):
+        print(f"  WARNING: {stage}: Gaia field modes OFF ({s}): the mid / large-scale Gaia systematic is NOT in the "
+              f"uncertainties of this run (not for science)")
+    return s
+
+
 def resolve_inherited(cli_spec, upstream_cfg: "dict | None", stage: str, upstream: str) -> GaiaModel:
     """The model for a downstream stage (v2, pop-fits): the CLI value if given, else the one recorded in the upstream
     run_config.json.  A CLI value that differs from a recorded upstream model is a hard error (a Gaia-model change is an
@@ -266,6 +311,7 @@ def resolve_inherited(cli_spec, upstream_cfg: "dict | None", stage: str, upstrea
     resolve_inherited_package(upstream_cfg, stage, upstream)     # 11-20: the upstream alignment's model package (or none)
     check_zp_consistency()                  # call resolve_inherited_files BEFORE this (override files must be set)
     check_reference_domain_record(upstream_cfg, stage, upstream)
+    require_field_modes(stage)              # 11-30 (user): field modes are a requirement for models with a field term
     if not m.is_default:
         print(f"  {stage}: Gaia model {m.spec}")
     return m

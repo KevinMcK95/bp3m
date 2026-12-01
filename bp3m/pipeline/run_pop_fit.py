@@ -5037,6 +5037,9 @@ def main(argv=None):
     parser.add_argument('--ack_legacy_reference_domain', action='store_true',
                         help='Acknowledge that the source run_config predates the Gaia reference-domain record while this '
                              'pop fit applies the cut (11-28, audit A9: hard error otherwise)')
+    parser.add_argument('--no_gaia_field_modes', action='store_true',
+                        help='11-30: run without the REQUIRED Gaia field modes of a model with a correlated field term (v3 copies / '
+                             'v3j2cand): tests and reproducing older alignments only; recorded (BP3M_NO_GAIA_FIELD_MODES=1)')
     parser.add_argument('--lvd_key', type=str, default=None,
                         help='Local Volume Database key (e.g. "leo_1", "ngc_0055") to '
                              'automatically derive plx_pop, sigma_plx_tot, mu_pop_init, and '
@@ -5287,6 +5290,9 @@ def main(argv=None):
     if getattr(args, 'ack_legacy_reference_domain', False):
         import os as _os_ack
         _os_ack.environ['BP3M_ACK_LEGACY_REFERENCE_DOMAIN'] = '1'      # read by gaia_model.check_reference_domain_record
+    if getattr(args, 'no_gaia_field_modes', False):
+        import os as _os_nm
+        _os_nm.environ['BP3M_NO_GAIA_FIELD_MODES'] = '1'               # read by gaia_model.require_field_modes (11-30)
     global _GAIA_ERROR_SCALE
     _GAIA_ERROR_SCALE = float(getattr(args, 'gaia_error_scale', 1.0) or 1.0)
     if getattr(args, 'galaxy_anchors', None):

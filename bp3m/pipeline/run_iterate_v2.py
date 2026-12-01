@@ -220,6 +220,8 @@ def main():
     parser.add_argument('--ack_legacy_reference_domain', action='store_true',
                         help='Acknowledge that the v1 run_config predates the Gaia reference-domain record while this run '
                              'applies the cut (11-28, audit A9: hard error otherwise)')
+    parser.add_argument('--no_gaia_field_modes', action='store_true',
+                        help='11-30: run without the REQUIRED Gaia field modes (tests / reproducing older v1 runs only; recorded)')
 
     # ── Crossmatch parameters ──────────────────────────────────────────────────
     parser.add_argument('--match_n_sigma', type=float, default=5.0,
@@ -286,6 +288,9 @@ def main():
     if args.ack_legacy_reference_domain:
         import os as _os_ack
         _os_ack.environ['BP3M_ACK_LEGACY_REFERENCE_DOMAIN'] = '1'
+    if args.no_gaia_field_modes:
+        import os as _os_nm
+        _os_nm.environ['BP3M_NO_GAIA_FIELD_MODES'] = '1'      # read by gaia_model.require_field_modes (11-30)
 
     # Default poly_order / pos_err_floor to whatever v1 used, if not explicitly
     # specified, so the v2 solve sees the same per-detection error model.
