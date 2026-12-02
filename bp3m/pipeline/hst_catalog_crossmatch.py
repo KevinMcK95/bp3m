@@ -804,6 +804,8 @@ def _load_all_detections(field_dir: Path,
         sigma_ra = sigma_ra[_good]
         sigma_dec= sigma_dec[_good]
         cov_rd   = cov_rd[_good]
+        if _chip_hi is not None:        # 12-02: the 8p upper-chip mask was built on the pre-cut idx (f527f15) -> length mismatch
+            _chip_hi = np.asarray(_chip_hi)[_good]
 
         if len(idx) == 0:
             return None
