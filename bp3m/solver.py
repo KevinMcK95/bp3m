@@ -165,6 +165,21 @@ def _make_image_prior(meta, poly_order=1,
     return r_prior, C_r_prior_inv
 
 
+def _shift_pointing_prior(d, r_j):
+    """12-02 fix: _update_geometry moves an image's pointing offset (Δα0, Δδ0 = r_j[4:6], mas) into its tangent point
+    and resets r_j[4:6] to 0.  Before this fix the prior mean r_prior[4:6] stayed 0, so the pointing prior and the
+    couplings on r - r_prior (Euclid exposure groups, sibling / chip pairs) acted on the increment since the last
+    re-projection, not on the total offset from the header: each re-projection forgot them, and the iteration crept
+    toward the prior-free pointing at rate P / (D + P) per re-projection (AM 1 Gaia+Euclid 12-01: ~0.99, no
+    convergence in 100 inner steps).  Shifting the prior mean by the absorbed amount keeps every prior on the total:
+    total = absorbed + r = r - r_prior_new  with  r_prior_new[4:6] = -absorbed.  A new array (never in place): r_init
+    and other images may share the original."""
+    rp = np.array(d["r_prior"], dtype=float, copy=True)
+    rp[4] -= r_j[4]
+    rp[5] -= r_j[5]
+    d["r_prior"] = rp
+
+
 def _make_pair_coupling_inv(meta_hi, poly_order=1,
                              sigma_pair_rot_deg=None, sigma_pair_scale=None,
                              sigma_pair_skew=None, sigma_pair_pointing=None,
@@ -585,7 +600,13 @@ class BP3MSolver:
         # Significant astrometric excess noise is the same kind of evidence (unmodelled
         # source motion/structure: blends, binaries) and is barred with RUWE (user
         # 2026-10-12: it also biased the NGC_55/NGC_300 rotation pop fits).  NaN = no value.
-        if "astrometric_excess_noise_sig" in g.columns:
+        from bp3m import gaia_release as _gr
+        if _gr.current().name == 'dr4':
+            # 12-02: DR4 removed astrometric_excess_noise_sig; its ruwe is rescaled.  Trust = DR4 ruwe <= 1.4, PROVISIONAL until
+            # the D4 fraction-matching thresholds (recorded in run_config gaia_quality_rule).
+            if "astrometric_excess_noise_sig" in g.columns:
+                raise SystemExit("Gaia DR4 run but the Gaia catalogue carries astrometric_excess_noise_sig (a DR3 table)")
+        elif "astrometric_excess_noise_sig" in g.columns:
             _aens = g["astrometric_excess_noise_sig"].to_numpy(float)
             self.gaia_trustworthy &= ~(_aens > 2.0)
         else:
@@ -604,7 +625,7 @@ class BP3MSolver:
         self.gaia_n_hst_used = np.zeros(len(self.gaia_g)).astype(int)
         self.gaia_ra  = g["ra"].to_numpy(float)
         self.gaia_dec = g["dec"].to_numpy(float)
-        self.gaia_time  = Time(g["Gaia_time"].fillna(2016.0).to_numpy(float),format='jyear',scale='tcb')
+        self.gaia_time  = Time(g["Gaia_time"].fillna(_gr.current().ref_epoch).to_numpy(float),format='jyear',scale='tcb')
         self.gaia_yr  = self.gaia_time.jyear
         self.sigma_from_gaia_prior  = np.zeros(len(self.gaia_g)).astype(float)
         self.ok_star = np.ones(len(self.gaia_g), dtype=bool)
@@ -1602,6 +1623,10 @@ class BP3MSolver:
             meta["dec0_current"] -= r_j[5] / 3_600_000.0
             meta["ra0_final"]   = meta["ra0_current"]
             meta["dec0_final"]  = meta["dec0_current"]
+            # 12-02: shift the pointing prior mean by the absorbed offset (before r_j, a view of r_hat, is reset), so the
+            # per-image prior and every coupling built on r - r_prior (Euclid exposure groups, sibling / chip pairs) keep
+            # acting on the TOTAL offset from the header tangent point.
+            _shift_pointing_prior(d, r_j)
             # Reset residual in r_hat so next solve starts from Δα0=0 at the new point
             r_hat[j_idx * nr + 4] = 0.0
             r_hat[j_idx * nr + 5] = 0.0

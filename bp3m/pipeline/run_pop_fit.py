@@ -40,6 +40,7 @@ Usage
 
 from __future__ import annotations
 
+from bp3m.gaia_release import subdir as _gaia_subdir   # 12-02: <field>/Gaia (DR3) or <field>/Gaia_dr4 (DR4)
 import json
 import os
 import time
@@ -2913,7 +2914,7 @@ def run_pop_fit(
         from .qso_vetting import find_qso_anchors
         from bp3m.gaia_model import model_anchor_files as _gm_model_anchors, check_anchor_files as _gm_check_anchors, \
             apply_anchor_domain as _gm_anchor_domain
-        _gaia_dir = data_root / field_name / 'Gaia'
+        _gaia_dir = data_root / field_name / _gaia_subdir()
         if qso_anchors_csv is None and _gm_model_anchors() is not None:
             qso_anchors_csv = _gm_model_anchors()      # the model copy's own anchors (never the canonical vetting)
         if qso_anchors_csv is not None:

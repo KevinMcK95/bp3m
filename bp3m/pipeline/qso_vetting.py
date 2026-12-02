@@ -35,6 +35,7 @@ Note on MILLIQUAS-only sources (too faint for Gaia):
 
 from __future__ import annotations
 
+from bp3m.gaia_release import subdir as _gaia_subdir   # 12-02: <field>/Gaia (DR3) or <field>/Gaia_dr4 (DR4)
 import glob
 from pathlib import Path
 
@@ -146,7 +147,13 @@ def vet_qso_candidates(
         most-recent-file fallback saved foreign anchors under the box's name).
     """
     output_dir = Path(output_dir)
-    gaia_dir   = output_dir / field_name / "Gaia"
+    gaia_dir   = output_dir / field_name / _gaia_subdir()
+    from bp3m import gaia_release as _gr
+    if _gr.current().name != 'dr3':
+        # 12-02: Quaia is matched BY DR3 source_id; DR4 AGIS ids differ, so the match must go through gaiadr4.dr3_neighbourhood
+        # (DR4 design P3).  Until that exists the DR4 QSO vetting is a hard error, never a silent zero-match.
+        raise SystemExit(f"QSO vetting on Gaia {_gr.current().name.upper()} is not implemented yet (Quaia is keyed by DR3 "
+                         f"source_id; the DR4 mapping via dr3_neighbourhood is DR4 design phase P3)")
 
     _have_coords = all(v is not None for v in [ra, dec, search_width, search_height])
     if _have_coords:

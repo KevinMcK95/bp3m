@@ -37,6 +37,7 @@ Directory layout produced
 
 from __future__ import annotations
 
+from bp3m.gaia_release import subdir as _gaia_subdir   # 12-02: <field>/Gaia (DR3) or <field>/Gaia_dr4 (DR4)
 import os
 import sys
 import glob as _glob
@@ -338,7 +339,7 @@ def generate_synthetic_data(
     field_path = output_dir / field_name
     tel_upper  = telescope.upper()
     hst_root   = field_path / tel_upper / "mastDownload" / tel_upper
-    gaia_dir   = field_path / "Gaia"
+    gaia_dir   = field_path / _gaia_subdir()
     syn_dir    = field_path / syn_name
 
     # ── Early exit if synthetic data already exists ───────────────────────────
@@ -729,7 +730,7 @@ def generate_synthetic_data(
               f"{n_5p_fresh} 5p (all 5 params) + {n_2p_fresh} 2p (position only)")
 
     # ── Create output directories ─────────────────────────────────────────────
-    syn_gaia  = syn_dir / "Gaia"
+    syn_gaia  = syn_dir / _gaia_subdir()
     syn_hst   = syn_dir / tel_upper / "mastDownload" / tel_upper
     syn_truth = syn_dir / "truth"
     for d in (syn_gaia, syn_hst, syn_truth):

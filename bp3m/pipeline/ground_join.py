@@ -9,6 +9,7 @@ match table was found (inputs returned unchanged).
 """
 from __future__ import annotations
 
+from bp3m.gaia_release import subdir as _gaia_subdir   # 12-02: <field>/Gaia (DR3) or <field>/Gaia_dr4 (DR4)
 from pathlib import Path
 
 import numpy as np
@@ -181,7 +182,7 @@ def join_ground(data_root, field_name, imgs, filtered_spi, gaia_catalog, stores,
                 # Col I 6,961 of 7,605).  Also read the Euclid Gaia list (<field>_gaia_files_euclid.json), as the SAME kind of table as the
                 # field's files: the corrected table of the same model when the field uses an override (corrected_bp3m/<stem>_gaiacorr_<model>.csv).
                 import json as _json, re as _re, os as _os
-                _eul = Path(_os.environ['BP3M_EUCLID_GAIA_LIST']) if _os.environ.get('BP3M_EUCLID_GAIA_LIST') else data_root / field_name / 'Gaia' / f'{field_name}_gaia_files_euclid.json'      # 11-16 src_1116_gx3: explicit list (3 r_h stores)
+                _eul = Path(_os.environ['BP3M_EUCLID_GAIA_LIST']) if _os.environ.get('BP3M_EUCLID_GAIA_LIST') else data_root / field_name / _gaia_subdir() / f'{field_name}_gaia_files_euclid.json'      # 11-16 src_1116_gx3: explicit list (3 r_h stores)
                 if _eul.exists():
                     # 11-24 ev16 FIX: (\w+) could not match a model tag with dots (v3j2cand_1.1.0_kposf5edb8fa) -> the RAW tables were re-read
                     _mm = [_re.search(r'_gaiacorr_(.+)\.csv$', str(_g)) for _g in _gfiles]

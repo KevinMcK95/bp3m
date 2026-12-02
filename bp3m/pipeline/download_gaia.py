@@ -121,6 +121,45 @@ _QSO_CANDIDATES_COLS = (
     "l2_norm, source_selection_flags"
 )
 
+# DR4 (12-02): the same quantities under their DR4 names (vari_best_class_score -> vari_best_class_prob, n_transits ->
+# n_transits_af / n_transits_sm, sersic_index -> n_sersic; astrometric_selection_flag no longer exists).
+_QSO_CANDIDATES_COLS_DR4 = (
+    "source_id, gaia_crf_source, "
+    "vari_best_class_name, vari_best_class_prob, "
+    "classprob_dsc_combmod_quasar, classprob_dsc_combmod_galaxy, "
+    "classlabel_dsc, classlabel_dsc_joint, classlabel_oa, "
+    "fractional_variability_g, structure_function_index, "
+    "structure_function_index_scatter, qso_variability, non_qso_variability, "
+    "vari_agn_membership_score, "
+    "redshift_qsoc, redshift_qsoc_lower, redshift_qsoc_upper, "
+    "ccfratio_qsoc, zscore_qsoc, flags_qsoc, "
+    "n_transits_af, n_transits_sm, intensity_quasar, intensity_quasar_error, "
+    "intensity_hostgalaxy, intensity_hostgalaxy_error, "
+    "radius_hostgalaxy, radius_hostgalaxy_error, "
+    "n_sersic, n_sersic_error, "
+    "ellipticity_hostgalaxy, ellipticity_hostgalaxy_error, "
+    "posangle_hostgalaxy, posangle_hostgalaxy_error, "
+    "host_galaxy_detected, host_galaxy_flag, "
+    "l2_norm, source_selection_flags"
+)
+_GALAXY_CANDIDATES_COLS_DR4 = (
+    "source_id, "
+    "vari_best_class_name, vari_best_class_prob, "
+    "classprob_dsc_combmod_galaxy, classprob_dsc_combmod_quasar, "
+    "classlabel_dsc, classlabel_dsc_joint, classlabel_oa, "
+    "redshift_ugc, redshift_ugc_lower, redshift_ugc_upper, "
+    "n_transits_af, n_transits_sm, source_selection_flags, "
+    "radius_sersic, radius_sersic_error, "
+    "n_sersic, n_sersic_error, "
+    "ellipticity_sersic, ellipticity_sersic_error, "
+    "posangle_sersic, posangle_sersic_error, "
+    "intensity_sersic, intensity_sersic_error, "
+    "l2_sersic, flags_sersic, "
+    "radius_de_vaucouleurs, radius_de_vaucouleurs_error, "
+    "ellipticity_de_vaucouleurs, ellipticity_de_vaucouleurs_error, "
+    "l2_de_vaucouleurs, flags_de_vaucouleurs"
+)
+
 
 # ── Query helpers ────────────────────────────────────────────────────────────
 
@@ -167,6 +206,129 @@ def _build_query(source_table, ra, dec, width, height):
         qcols = 'ruwe, ' + qcols
     cols = f", {_ASTROMETRIC_COLS}, {_PHOTOMETRIC_COLS}, {qcols}"
     return f"SELECT source_id {cols} FROM {source_table} WHERE {box}"
+
+
+# ── Gaia DR4 (2026-12-02, user: DR4 is the default; design dr4_bp3m/DR4_BP3M_DESIGN.md) ─────────────────────────────────────
+# all_source_astrometry (a) LEFT JOIN all_source_photometry (p), all_source_flags (f), gaia_source (g, DSC class probabilities
+# only).  Output names follow BP3M's internal (DR3-download) names where the quantity is the same; DR4-only quantities keep their
+# DR4 names.  Columns removed in DR4 (astrometric_excess_noise_sig, phot_bp_rp_excess_factor, radial_velocity in the astrometry
+# table) are NOT emulated: the DR3 quality rule (AEN_sig, Riello C*) never runs on DR4.
+# astrometric_params (3 = 2p, 95 = 6p; no 5p in DR4) is also exported as astrometric_params_solved, whose 3 / 95 codes are the
+# same as DR3's.  ruwe / astrometric_gof_al / astrometric_excess_noise are RESCALED in DR4: DR3 thresholds do not transfer.
+_DR4_ASTROMETRY_COLS = (
+    "a.source_id, a.ref_epoch, a.ra, a.ra_error, a.dec, a.dec_error, a.parallax, a.parallax_error, "
+    "a.pmra, a.pmra_error, a.pmdec, a.pmdec_error, "
+    "a.ra_dec_corr, a.ra_parallax_corr, a.ra_pmra_corr, a.ra_pmdec_corr, a.dec_parallax_corr, a.dec_pmra_corr, "
+    "a.dec_pmdec_corr, a.parallax_pmra_corr, a.parallax_pmdec_corr, a.pmra_pmdec_corr, "
+    "a.pseudocolour, a.pseudocolour_error, a.ra_pseudocolour_corr, a.dec_pseudocolour_corr, a.parallax_pseudocolour_corr, "
+    "a.pmra_pseudocolour_corr, a.pmdec_pseudocolour_corr, a.nu_eff_used_in_astrometry, "
+    "a.l, a.b, a.ecl_lat, "
+    "a.astro_pipeline, a.quality_flag, a.astrometric_params, a.astrometric_params AS astrometric_params_solved, "
+    "a.unreliable_astrometry, a.spurious_class, a.duplicated_source, a.blended, a.astrometric_primary_flag, "
+    "a.tentative_parallax_bias, a.ruwe, a.astrometric_gof_al, a.astrometric_chi2_al, a.astrometric_excess_noise, "
+    "a.astrometric_sigma5d_max, a.astrometric_n_obs_al, a.astrometric_n_good_obs_al, a.astrometric_matched_transits, "
+    "a.visibility_periods_used, a.matched_transits, a.blended_transits, a.mean_parallax_factor_al, "
+    "a.ipd_gof_harmonic_amplitude, a.ipd_frac_multi_peak, a.ipd_frac_odd_win, a.ipd_frac_high_gof, "
+    "a.raw_g_mean_mag, a.sea_env_flag, a.in_gaia_source"
+)
+_DR4_PHOTOMETRY_COLS = (
+    "p.phot_g_mean_flux, p.phot_g_mean_flux_error, p.phot_bp_mean_flux, p.phot_bp_mean_flux_error, "
+    "p.phot_rp_mean_flux, p.phot_rp_mean_flux_error, "
+    "p.phot_g_mean_mag AS gmag, p.phot_bp_mean_mag AS bpmag, p.phot_rp_mean_mag AS rpmag, p.bp_rp, "
+    "p.phot_bp_n_blended_transits, p.phot_rp_n_blended_transits, "
+    "p.phot_bp_n_contaminated_transits, p.phot_rp_n_contaminated_transits, p.phot_g_n_obs, p.phot_bp_n_obs, p.phot_rp_n_obs, "
+    "p.unreliable_g, p.unreliable_bp, p.unreliable_rp, p.nu_eff, p.nu_eff_error"
+)
+# gmag_error / bpmag_error / rpmag_error / bp_rp_error / beta are computed after download (_dr4_derived): DR4 has zero fluxes and
+# zero BP+RP n_obs on some rows, which made the server-side ratios fail with "division by zero" (Heidelberg 12-02).
+_DR4_FLAGS_COLS = "f.non_single_star, f.in_qso_candidates, f.in_galaxy_candidates, f.phot_variable_flag"
+_DR4_DSC_COLS = "g.classprob_dsc_combmod_quasar, g.classprob_dsc_combmod_galaxy, g.classprob_dsc_combmod_star"
+_DR4_MAG_COL = 'p.phot_g_mean_mag'
+
+
+def _build_query_dr4(ra, dec, width, height):
+    """ADQL for one DR4 box: every all_source_astrometry row in the box (all pipelines / quality flags; the AGIS selection is
+    applied after download so the dropped rows are counted and kept in the raw file)."""
+    from .. import gaia_release as _gr
+    r = _gr.get('dr4')
+    box = (f"CONTAINS(POINT('ICRS',a.ra,a.dec),"
+           f"BOX('ICRS',{ra:.8f},{dec:.8f},{width:.8f},{height:.8f}))=1")
+    return (f"SELECT {_DR4_ASTROMETRY_COLS}, {_DR4_PHOTOMETRY_COLS}, {_DR4_FLAGS_COLS}, {_DR4_DSC_COLS} "
+            f"FROM {r.source_table} AS a "
+            f"LEFT OUTER JOIN {r.photometry_table} AS p ON p.source_id = a.source_id "
+            f"LEFT OUTER JOIN {r.flags_table} AS f ON f.source_id = a.source_id "
+            f"LEFT OUTER JOIN {r.dsc_table} AS g ON g.source_id = a.source_id "
+            f"WHERE {box}")
+
+
+def _dr4_derived(df: pd.DataFrame) -> pd.DataFrame:
+    """The derived photometric columns the DR3 download computes in ADQL (same formulas; NaN where a flux or count is 0 / NULL)."""
+    df = df.copy()
+    with np.errstate(divide='ignore', invalid='ignore'):
+        def _merr(b):
+            f = df[f'phot_{b}_mean_flux'].to_numpy(float)
+            e = df[f'phot_{b}_mean_flux_error'].to_numpy(float)
+            return np.where(f > 0, 1.086 * e / f, np.nan)
+        df['gmag_error'], df['bpmag_error'], df['rpmag_error'] = _merr('g'), _merr('bp'), _merr('rp')
+        df['bp_rp_error'] = np.sqrt(df['bpmag_error'] ** 2 + df['rpmag_error'] ** 2)
+        nobs = df['phot_bp_n_obs'].to_numpy(float) + df['phot_rp_n_obs'].to_numpy(float)
+        nbl = df['phot_bp_n_blended_transits'].to_numpy(float) + df['phot_rp_n_blended_transits'].to_numpy(float)
+        df['beta'] = np.where(nobs > 0, nbl / nobs, np.nan)
+    return df
+
+
+def dr4_select(raw: pd.DataFrame) -> "tuple[pd.DataFrame, dict]":
+    """The BP3M DR4 reference selection from a raw all_source_astrometry download.
+
+    Keeps astro_pipeline = 3 (AGIS DR4) & quality_flag = 0 & finite G; 2p (astrometric_params = 3) and 6p (= 95) both.
+    Pipelines 0 / 2 / 6 / 7 / 8 are dropped (2 = DR3-carried astrometry at 2016.0: using it would double count DR3).
+    Hard errors (no fallback data): an AGIS id that is not a multiple of 128, a code other than 3 / 95, a 6p row without
+    tentative_parallax_bias, a ref_epoch other than 2017.5, duplicate source_ids.
+    Adds clean_label = ruwe <= 1.4 (PROVISIONAL, DR4's own rescaled ruwe), the DR4 BP/RP flux ratio
+    C = (I_BP + I_RP) / I_G as phot_bp_rp_flux_ratio_dr4 (never named phot_bp_rp_excess_factor: the DR3 Riello C* must not
+    run on it), and a gaia_release = 'dr4' column.  Sorted by source_id (D8)."""
+    from .. import gaia_release as _gr
+    rel = _gr.get('dr4')
+    n0 = len(raw)
+    stats = {'n_raw': int(n0)}
+    for c in ('astro_pipeline', 'quality_flag', 'astrometric_params'):
+        stats[f'raw_counts_{c}'] = {str(k): int(v) for k, v in raw[c].value_counts(dropna=False).sort_index().items()}
+    agis = raw['astro_pipeline'].to_numpy() == _gr.DR4_ASTRO_PIPELINE_AGIS
+    qok = raw['quality_flag'].to_numpy() == 0
+    gok = np.isfinite(pd.to_numeric(raw['gmag'], errors='coerce').to_numpy(float))
+    stats['dropped_not_agis'] = int((~agis).sum())
+    stats['dropped_agis_quality_flag_nonzero'] = int((agis & ~qok).sum())
+    stats['dropped_agis_q0_no_g'] = int((agis & qok & ~gok).sum())
+    df = _dr4_derived(raw.loc[agis & qok & gok])
+    if df['source_id'].duplicated().any():
+        raise RuntimeError(f"DR4 selection: {int(df['source_id'].duplicated().sum())} duplicate source_ids")
+    sid = df['source_id'].astype('int64')
+    if (sid % 128 != 0).any():
+        raise RuntimeError(f"DR4 selection: {int((sid % 128 != 0).sum())} AGIS source_ids are not multiples of 128 "
+                           f"(precision loss on read?)")
+    codes = set(int(c) for c in df['astrometric_params'].unique())
+    if not codes <= set(rel.codes_2p + rel.codes_6p):
+        raise RuntimeError(f"DR4 selection: unexpected astrometric_params codes {sorted(codes)}")
+    is6 = df['astrometric_params'].to_numpy() == 95
+    no_tpb = is6 & ~np.isfinite(df['tentative_parallax_bias'].to_numpy(float))
+    if no_tpb.any():
+        raise RuntimeError(f"DR4 selection: {int(no_tpb.sum())} 6p rows without tentative_parallax_bias (no fallback zero point)")
+    ep = set(np.round(df['ref_epoch'].to_numpy(float), 6))
+    if ep and ep != {rel.ref_epoch}:
+        raise RuntimeError(f"DR4 selection: ref_epoch values {sorted(ep)} != {rel.ref_epoch}")
+    ruwe = df['ruwe'].to_numpy(float)
+    df['clean_label'] = np.isfinite(ruwe) & (ruwe <= _gr.DR4_RUWE_MAX)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        df['phot_bp_rp_flux_ratio_dr4'] = ((df['phot_bp_mean_flux'].to_numpy(float) + df['phot_rp_mean_flux'].to_numpy(float))
+                                           / df['phot_g_mean_flux'].to_numpy(float))
+    df['gaia_release'] = 'dr4'
+    df = df.sort_values('source_id', kind='mergesort').reset_index(drop=True)
+    stats.update(n_selected=int(len(df)), n_6p=int(is6.sum()), n_2p=int((~is6).sum()),
+                 n_clean_label=int(df['clean_label'].sum()),
+                 n_unreliable_astrometry=int((pd.to_numeric(df['unreliable_astrometry'].astype('object').replace({'true': 1, 'false': 0, True: 1, False: 0}), errors='coerce') == 1).sum()),
+                 selection=f'astro_pipeline={_gr.DR4_ASTRO_PIPELINE_AGIS} & quality_flag=0 & finite G',
+                 clean_label_rule=f'ruwe <= {_gr.DR4_RUWE_MAX} (PROVISIONAL)')
+    return df, stats
 
 
 def _mag_bins(min_mag, max_mag, area):
@@ -224,12 +386,31 @@ _GAIA_TAP_URLS = {
 DEFAULT_GAIA_TAP_SERVER = 'https://gaia.ari.uni-heidelberg.de/'
 
 
+_ESA_LOGGED_IN = False
+
+
+def _esa_login(client):
+    """12-02: log in to the ESA archive with the user's ~/.gaia_credentials (two lines, user then password; mode 600, written by
+    the user) when it exists: anonymous ESA queries are refused when the queue is full (DR4 release week).  The file is read
+    only by astroquery in-process; its values are never printed, logged or put on a command line."""
+    global _ESA_LOGGED_IN
+    cred = Path.home() / '.gaia_credentials'
+    if _ESA_LOGGED_IN or not cred.is_file():
+        return
+    import contextlib, io as _io
+    with contextlib.redirect_stdout(_io.StringIO()), contextlib.redirect_stderr(_io.StringIO()):
+        client.login(credentials_file=str(cred))
+    _ESA_LOGGED_IN = True
+    print('  [Gaia] ESA archive: logged in (~/.gaia_credentials)', flush=True)
+
+
 def _make_gaia_client(gaia_tap_server: str | None):
     """Return a Gaia TAP client for the given server URL (None -> DEFAULT_GAIA_TAP_SERVER)."""
     from astroquery.gaia import Gaia
     if gaia_tap_server is None:
         gaia_tap_server = DEFAULT_GAIA_TAP_SERVER
     if str(gaia_tap_server).lower() in ('esa', 'https://gea.esac.esa.int/', 'https://gea.esac.esa.int'):
+        _esa_login(Gaia)
         return Gaia
     tap_url = _GAIA_TAP_URLS.get(gaia_tap_server)
     if tap_url is None:
@@ -384,16 +565,22 @@ def _query_mag_bin(args):
     import concurrent.futures
     import time
 
-    query, min_g, max_g, ind_dir, cache_key, label, n, n_total, timeout, gaia_tap_server = args
-    full_q = (query +
-              f" AND (phot_g_mean_mag > {min_g:.4f})"
-              f" AND (phot_g_mean_mag <= {max_g:.4f})")
+    query, min_g, max_g, ind_dir, cache_key, label, n, n_total, timeout, gaia_tap_server = args[:10]
+    mag_col = args[10] if len(args) > 10 else 'phot_g_mean_mag'
+    if min_g is None:            # DR4: the rows without G (counted and kept in the raw file, never in the BP3M selection)
+        full_q = query + f" AND ({mag_col} IS NULL)"
+        bin_tag = "G_null"
+    else:
+        full_q = (query +
+                  f" AND ({mag_col} > {min_g:.4f})"
+                  f" AND ({mag_col} <= {max_g:.4f})")
+        bin_tag = f"G_{min_g:.4f}_{max_g:.4f}"
 
     cache_path = None
     if ind_dir is not None:
-        cache_path = Path(ind_dir) / f"{cache_key}_G_{min_g:.4f}_{max_g:.4f}.csv"
+        cache_path = Path(ind_dir) / f"{cache_key}_{bin_tag}.csv"
         if cache_path.exists():
-            _cached = pd.read_csv(cache_path)
+            _cached = pd.read_csv(cache_path, dtype={'source_id': 'int64'})
             if len(_cached) not in _TAP_LIMITS or cache_path.with_suffix('.count_ok').exists():
                 return _cached
             # a bin cached before the MAXREC fix (2026-09-28) can sit exactly at a TAP
@@ -401,7 +588,8 @@ def _query_mag_bin(args):
             print(f"  [Gaia] cached bin {cache_path.name} has exactly {len(_cached)} rows "
                   f"(a TAP output limit) -- re-querying", flush=True)
 
-    print(f"  Bin {n}/{n_total}: querying {label} G {min_g:.2f}–{max_g:.2f} ...",
+    _grange = 'G NULL' if min_g is None else f"G {min_g:.2f}–{max_g:.2f}"
+    print(f"  Bin {n}/{n_total}: querying {label} {_grange} ...",
           flush=True)
     print(f"  ADQL: {full_q}", flush=True)
     last_exc = None
@@ -437,7 +625,7 @@ def _query_mag_bin(args):
                     # the submit path accepted it only after COUNT(*) confirmed the row count: mark the cached bin as complete
                     cache_path.with_suffix('.count_ok').write_text(f'{len(result)}\n')
             print(f"  Bin {n}/{n_total}: {len(result)} stars  "
-                  f"({label} G {min_g:.2f}–{max_g:.2f})")
+                  f"({label} {_grange})")
             return result
         except concurrent.futures.TimeoutError:
             last_exc = TimeoutError(
@@ -456,7 +644,7 @@ def _query_mag_bin(args):
                       f"retrying in {wait}s ...", flush=True)
                 time.sleep(wait)
     raise RuntimeError(
-        f"Gaia query for bin {n}/{n_total} ({label} G {min_g:.2f}–{max_g:.2f}) "
+        f"Gaia query for bin {n}/{n_total} ({label} {_grange}) "
         f"failed after {_QUERY_RETRIES} attempts: {last_exc}"
     ) from last_exc
 
@@ -548,7 +736,7 @@ def download_gaia(
     field_name: str,
     min_gmag: float = 0.0,
     max_gmag: float | None = None,
-    source_table: str = 'gaiadr3.gaia_source',
+    source_table: str | None = None,
     sigma_flux_excess: float = 3.0,
     only_5p: bool = False,
     n_processes: int = 4,
@@ -557,6 +745,7 @@ def download_gaia(
     quiet: bool = False,
     max_spatial_strip_deg: float | None = None,
     gaia_tap_server: str | None = None,
+    gaia_release: str | None = None,
 ) -> pd.DataFrame:
     """
     Download and quality-filter Gaia stars in a rectangular sky region.
@@ -582,7 +771,8 @@ def download_gaia(
     field_name         : subdirectory name (e.g. 'Sculptor_dSph')
     min_gmag           : brightest G magnitude to query (default 0 = no bright limit)
     max_gmag           : faintest G magnitude to query (None = no limit)
-    source_table       : Gaia TAP table name
+    source_table       : Gaia TAP table name (None = the release's table; DR4 accepts only its own)
+    gaia_release       : 'dr3' / 'dr4' (None = the process release, bp3m.gaia_release; default DR4 since 12-02)
     sigma_flux_excess  : threshold for flux excess factor clipping
     only_5p            : restrict to 5-param astrometric solutions only
     n_processes        : parallel query workers (1 = serial)
@@ -593,7 +783,20 @@ def download_gaia(
     -------
     pd.DataFrame  — quality-filtered Gaia catalogue with all required columns
     """
-    gaia_dir = Path(output_dir) / field_name / "Gaia"
+    from .. import gaia_release as _gr
+    rel = _gr.get(gaia_release)
+    is_dr4 = rel.name == 'dr4'
+    if source_table is None:
+        source_table = rel.source_table
+    if is_dr4:
+        if source_table != rel.source_table:
+            raise SystemExit(f"Gaia DR4: source_table must be {rel.source_table} (got {source_table!r}); "
+                             f"use --gaia_release dr3 for DR3 tables")
+        if only_5p:
+            raise SystemExit("Gaia DR4 has no 5-parameter solutions: --only_5p is a DR3 option")
+    elif source_table.lower().startswith('gaiadr4'):
+        raise SystemExit(f"source_table {source_table!r} is a DR4 table but the run's Gaia release is DR3")
+    gaia_dir = _gr.gaia_dir(output_dir, field_name, rel)
     gaia_dir.mkdir(parents=True, exist_ok=True)
 
     stem     = _cache_stem(field_name, ra, dec, search_width, search_height,
@@ -605,15 +808,23 @@ def download_gaia(
     # generate a huge number of unnecessary magnitude bins.  G=22 gives
     # a small margin beyond the survey limit without blowing up the bin count.
     _max_gmag = max_gmag if max_gmag is not None else 22.0
-    query = _build_query(source_table, ra, dec, search_width, search_height)
+    _bq = _build_query_dr4 if is_dr4 else (lambda *a: _build_query(source_table, *a))
+    query = _bq(ra, dec, search_width, search_height)
     current_meta = _query_metadata(ra, dec, search_width, search_height,
                                    min_gmag, max_gmag, source_table,
                                    sigma_flux_excess, only_5p, query)
+    if is_dr4:
+        current_meta = _gr.stamp(current_meta, rel)
+        current_meta['selection'] = (f'astro_pipeline={_gr.DR4_ASTRO_PIPELINE_AGIS} & quality_flag=0 & finite G; '
+                                     f'clean_label = ruwe <= {_gr.DR4_RUWE_MAX} (PROVISIONAL)')
+    raw_path = gaia_dir / f"{stem}_raw_asa.csv"     # DR4: every ASA row in the box (all pipelines; not a *_gaia.csv)
 
     if not force_redownload:
         cache_ok, diffs = _check_cache(out_path, meta_path, current_meta)
         if cache_ok:
-            _cached = pd.read_csv(out_path)
+            _cached = pd.read_csv(out_path, dtype={'source_id': 'int64'})
+            if is_dr4:
+                _gr.check_stamp(out_path, 'cached Gaia DR4 catalogue', rel, _cached)
             _why = _cached_catalogue_suspect(
                 _cached, meta_path,
                 search_width * search_height * abs(np.cos(np.deg2rad(dec))), min_gmag, _max_gmag)
@@ -623,6 +834,11 @@ def download_gaia(
             # catalogues cached before the MAXREC fix (2026-09-28): 94 fields held a magnitude bin
             # of exactly 100,000 rows, a spatially patchy subset of the box (found 2026-10-05)
             print(f"[Gaia] Cached catalogue {out_path.name} may be truncated ({_why}) -- re-downloading")
+        elif out_path.exists() and is_dr4:
+            # DR4 never loads an unverified table: an unstamped / differing cache is re-downloaded (never edited in place)
+            print(f"[Gaia] Cached DR4 query differs from the current request or has no sidecar -- re-downloading:")
+            for d in diffs:
+                print(d)
         elif out_path.exists():
             if diffs == ["no sidecar — cannot verify query match"]:
                 _header = pd.read_csv(out_path, nrows=0)
@@ -651,7 +867,8 @@ def download_gaia(
     print(f"  Box:     {search_width:.4f} × {search_height:.4f} deg")
     max_str = str(max_gmag) if max_gmag is not None else 'no limit'
     print(f"  G range: {min_gmag} – {max_str}")
-    print(f"  Table:   {source_table}")
+    print(f"  Table:   {source_table}" + (f" (+ {rel.photometry_table}, {rel.flags_table}, {rel.dsc_table})" if is_dr4 else ''))
+    print(f"  Release: Gaia {rel.name.upper()}  -> {gaia_dir}")
 
     ind_dir = gaia_dir / "individual_queries"
     ind_dir.mkdir(exist_ok=True)
@@ -673,7 +890,7 @@ def download_gaia(
     for p_idx, (p_ra, p_dec, p_w, p_h) in enumerate(patches):
         p_area = p_w * p_h * abs(np.cos(np.deg2rad(p_dec)))
         p_bins = _mag_bins(min_gmag, _max_gmag, p_area)
-        p_query = _build_query(source_table, p_ra, p_dec, p_w, p_h)
+        p_query = _bq(p_ra, p_dec, p_w, p_h)
         if n_patches > 1:
             # cache key encodes patch bounds so resizing patches invalidates cache
             ra_lo  = p_ra  - p_w / 2;  ra_hi  = p_ra  + p_w / 2
@@ -688,13 +905,16 @@ def download_gaia(
         for b_idx in range(len(p_bins) - 1):
             args.append((p_query, p_bins[b_idx+1], p_bins[b_idx],
                          ind_dir, cache_key, label, None, None, query_timeout,
-                         gaia_tap_server))
+                         gaia_tap_server) + ((_DR4_MAG_COL,) if is_dr4 else ()))
+        if is_dr4:      # rows without a G magnitude: counted and kept in the raw file
+            args.append((p_query, None, None, ind_dir, cache_key, label, None, None, query_timeout, gaia_tap_server,
+                         _DR4_MAG_COL))
 
     # Renumber for display now that total count is known.
     n_total = len(args)
     area = search_width * search_height * abs(np.cos(np.deg2rad(dec)))
     print(f"  Total query bins: {n_total}  (full area {area:.4f} deg²)")
-    args = [(*a[:6], i+1, n_total, a[8], a[9]) for i, a in enumerate(args)]
+    args = [(*a[:6], i+1, n_total, *a[8:]) for i, a in enumerate(args)]
 
     if n_total > 1 and n_processes > 1:
         workers = min(n_total, 20, n_processes * 2)
@@ -707,8 +927,23 @@ def download_gaia(
     df = df.drop_duplicates(subset=['source_id'])
     print(f"  Raw stars before quality filter: {len(df)}")
 
-    # Apply quality flags (needs phot_bp_rp_excess_factor column)
-    if 'phot_bp_rp_excess_factor' in df.columns and 'bp_rp' in df.columns:
+    dr4_stats = None
+    if is_dr4:
+        # the raw ASA download is kept next to the selection (its own name; never globbed as *_gaia.csv)
+        raw = df.sort_values('source_id', kind='mergesort').reset_index(drop=True)
+        raw_meta = raw_path.with_suffix('.json')
+        if raw_meta.exists():
+            raw_meta.unlink()
+        raw.to_csv(raw_path, index=False)
+        raw_meta.write_text(json.dumps(_gr.stamp(dict(current_meta, n_rows=int(len(raw)), content='raw all_source_astrometry '
+                                                      'rows in the box (all pipelines and quality flags)'), rel), indent=2))
+        df, dr4_stats = dr4_select(raw)
+        print(f"  DR4 raw rows: {dr4_stats['n_raw']:,}; dropped not-AGIS {dr4_stats['dropped_not_agis']:,}, "
+              f"AGIS quality_flag!=0 {dr4_stats['dropped_agis_quality_flag_nonzero']:,}, no G {dr4_stats['dropped_agis_q0_no_g']:,}; "
+              f"kept {dr4_stats['n_selected']:,} ({dr4_stats['n_6p']:,} 6p, {dr4_stats['n_2p']:,} 2p)")
+        print(f"  DR4 raw table: {raw_path}")
+    elif 'phot_bp_rp_excess_factor' in df.columns and 'bp_rp' in df.columns:
+        # Apply quality flags (needs phot_bp_rp_excess_factor column)
         df = apply_quality_flags(df, sigma_flux_excess=sigma_flux_excess,
                                   use_5p=only_5p)
     else:
@@ -721,8 +956,10 @@ def download_gaia(
 
     df.to_csv(out_path, index=False)
     # every query of this download passed _check_not_truncated (row-limit guard, 2026-10-05)
-    meta_path.write_text(json.dumps(dict(current_meta, row_limit_verified=True, n_rows=int(len(df))),
-                                    indent=2))
+    _final_meta = dict(current_meta, row_limit_verified=True, n_rows=int(len(df)))
+    if dr4_stats is not None:
+        _final_meta.update(dr4_selection=dr4_stats, raw_table=raw_path.name)
+    meta_path.write_text(json.dumps(_final_meta, indent=2))
 
     import shutil as _shutil
     _shutil.rmtree(ind_dir, ignore_errors=True)
@@ -735,11 +972,13 @@ def download_gaia(
     download_gaia_qso_candidates(ra, dec, search_width, search_height,
                                   output_dir, field_name,
                                   force_redownload=force_redownload,
-                                  gaia_tap_server=gaia_tap_server)
+                                  gaia_tap_server=gaia_tap_server,
+                                  gaia_release=gaia_release)
     download_gaia_galaxy_candidates(ra, dec, search_width, search_height,
                                      output_dir, field_name,
                                      force_redownload=force_redownload,
-                                     gaia_tap_server=gaia_tap_server)
+                                     gaia_tap_server=gaia_tap_server,
+                                     gaia_release=gaia_release)
     return df
 
 
@@ -752,6 +991,7 @@ def download_gaia_qso_candidates(
     field_name: str,
     force_redownload: bool = False,
     gaia_tap_server: str | None = None,
+    gaia_release: str | None = None,
 ) -> pd.DataFrame | None:
     """Download Gaia DR3 qso_candidates for the same sky region.
 
@@ -771,6 +1011,11 @@ def download_gaia_qso_candidates(
       host_galaxy_detected     — resolved host galaxy flag (unresolved preferred)
       qso_variability          — variability-based QSO probability score
     """
+    from .. import gaia_release as _gr
+    rel = _gr.get(gaia_release)
+    if rel.name == 'dr4':
+        return _download_candidates_dr4('qso', ra, dec, search_width, search_height, output_dir, field_name,
+                                        force_redownload, gaia_tap_server)
     gaia_dir = Path(output_dir) / field_name / "Gaia"
     gaia_dir.mkdir(parents=True, exist_ok=True)
 
@@ -817,10 +1062,72 @@ def download_gaia_qso_candidates(
         raise RuntimeError(f"qso_candidates download failed for {field_name}: {e}") from e
 
 
-def _add_secular_aberration(df: pd.DataFrame) -> pd.DataFrame:
+def _download_candidates_dr4(kind, ra, dec, search_width, search_height, output_dir, field_name,
+                             force_redownload=False, gaia_tap_server=None):
+    """DR4 qso_candidates / galaxy_candidates for the box, into <field>/Gaia_dr4/ with a release-stamped sidecar.
+    Positions are all_source_astrometry's (the candidate tables carry none).  Secular-aberration columns use the DR4-measured glide
+    (5.83 µas/yr toward (268.5, -32.2) deg), never the DR3 value.  A cache without a matching stamped sidecar is re-downloaded."""
+    from .. import gaia_release as _gr
+    rel = _gr.get('dr4')
+    gaia_dir = _gr.gaia_dir(output_dir, field_name, rel)
+    gaia_dir.mkdir(parents=True, exist_ok=True)
+    out_path = (gaia_dir / f"{field_name}_ra{ra:.4f}_dec{dec:+.4f}"
+                f"_w{search_width:.4f}_h{search_height:.4f}_{kind}_candidates.csv")
+    meta_path = Path(str(out_path) + '.json')
+    table, cols, al = ((rel.qso_table, _QSO_CANDIDATES_COLS_DR4, 'q') if kind == 'qso'
+                       else (rel.galaxy_table, _GALAXY_CANDIDATES_COLS_DR4, 'c'))
+    # positions from all_source_astrometry (every pipeline's rows; the same source_id): the gaia_source box join was dropped by
+    # both Heidelberg (502) and ESA (connection closed) on 12-02, the ASA join answers in ~2 min
+    box = (f"CONTAINS(POINT('ICRS',a.ra,a.dec),"
+           f"BOX('ICRS',{ra:.8f},{dec:.8f},{search_width:.8f},{search_height:.8f}))=1")
+    query = (f"SELECT {al}.{cols.replace(', ', f', {al}.')}, a.ra, a.dec, a.ref_epoch, a.astro_pipeline "
+             f"FROM {table} AS {al} "
+             f"JOIN {rel.source_table} AS a ON {al}.source_id = a.source_id "
+             f"WHERE {box}")
+    from .secular_aberration import KAPPA_DR4_UAS_YR, RA_APEX_DR4_DEG, DEC_APEX_DR4_DEG
+    meta = _gr.stamp({'adql': query, 'kind': f'{kind}_candidates',
+                      'secular_aberration': {'kappa_uas_yr': KAPPA_DR4_UAS_YR, 'ra_apex_deg': RA_APEX_DR4_DEG,
+                                             'dec_apex_deg': DEC_APEX_DR4_DEG, 'source': 'Gaia DR4 glide (DR4 papers §5)'}}, rel)
+    if not force_redownload and out_path.exists() and meta_path.exists():
+        saved = json.loads(meta_path.read_text())
+        if all(saved.get(k) == v for k, v in meta.items()):
+            print(f"[Gaia] Loading cached DR4 {kind}_candidates: {out_path}")
+            return pd.read_csv(out_path, dtype={'source_id': 'int64'})
+        print(f"[Gaia] Cached DR4 {kind}_candidates sidecar differs -- re-downloading")
+    print(f"\n[Gaia] Downloading DR4 {kind}_candidates for {field_name}...")
+    import time as _time
+    last = None
+    for attempt in range(_QUERY_RETRIES):        # transient archive errors (Heidelberg 502 proxy errors on 12-02)
+        try:
+            result = _submit_gaia_async(query, gaia_tap_server)   # row-limit guard (COUNT(*)-confirmed)
+            break
+        except Exception as e:      # noqa: BLE001
+            last = e
+            print(f"    DR4 {kind}_candidates attempt {attempt + 1}/{_QUERY_RETRIES} failed: {str(e)[:200]}", flush=True)
+            if attempt < _QUERY_RETRIES - 1:
+                _time.sleep(30 * (attempt + 1))
+    else:
+        raise RuntimeError(f"DR4 {kind}_candidates download failed for {field_name}: {last}") from last
+    result = _add_secular_aberration(result, release='dr4')
+    result['gaia_release'] = 'dr4'
+    result = result.sort_values('source_id', kind='mergesort').reset_index(drop=True)
+    if meta_path.exists():
+        meta_path.unlink()
+    result.to_csv(out_path, index=False)
+    meta_path.write_text(json.dumps(dict(meta, n_rows=int(len(result)), row_limit_verified=True), indent=2))
+    print(f"  DR4 {kind}_candidates: {len(result)} sources → {out_path}")
+    return result
+
+
+def _add_secular_aberration(df: pd.DataFrame, release: str = 'dr3') -> pd.DataFrame:
     """Add pmra_aberr_uas / pmdec_aberr_uas columns (µas/yr) in place."""
-    from .secular_aberration import secular_aberration_pm
-    pmra, pmdec = secular_aberration_pm(df['ra'].values, df['dec'].values)
+    from .secular_aberration import (secular_aberration_pm, KAPPA_DR4_UAS_YR, RA_APEX_DR4_DEG,
+                                     DEC_APEX_DR4_DEG)
+    if release == 'dr4':
+        pmra, pmdec = secular_aberration_pm(df['ra'].values, df['dec'].values, KAPPA_DR4_UAS_YR,
+                                            RA_APEX_DR4_DEG, DEC_APEX_DR4_DEG)
+    else:
+        pmra, pmdec = secular_aberration_pm(df['ra'].values, df['dec'].values)
     df = df.copy()
     df['pmra_aberr_uas']  = pmra
     df['pmdec_aberr_uas'] = pmdec
@@ -836,6 +1143,7 @@ def download_gaia_galaxy_candidates(
     field_name: str,
     force_redownload: bool = False,
     gaia_tap_server: str | None = None,
+    gaia_release: str | None = None,
 ) -> "pd.DataFrame | None":
     """Download Gaia DR3 galaxy_candidates for the same sky region.
 
@@ -856,6 +1164,11 @@ def download_gaia_galaxy_candidates(
       classprob_dsc_combmod_galaxy — DSC galaxy probability (cut at e.g. > 0.5)
       redshift_ugc     — photometric redshift from the UGC module
     """
+    from .. import gaia_release as _gr
+    rel = _gr.get(gaia_release)
+    if rel.name == 'dr4':
+        return _download_candidates_dr4('galaxy', ra, dec, search_width, search_height, output_dir, field_name,
+                                        force_redownload, gaia_tap_server)
     gaia_dir = Path(output_dir) / field_name / "Gaia"
     gaia_dir.mkdir(parents=True, exist_ok=True)
 

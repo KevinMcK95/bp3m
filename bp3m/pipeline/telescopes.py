@@ -12,6 +12,7 @@ Without 'hst' the HST stages (download, PSF, Gaia cross-match, individual fits, 
   * only Gaia stars carry ground data (user 11-24: Gaia+Euclid goes to the Gaia limit; no faint Euclid x Euclid linking, no baseline).
 JWST: this snapshot has no JWST loader (placeholders only) -> 'jwst' is a hard error until one exists.  CFHT / LSST without HST: their
 stores link through HST matches only -> hard error."""
+from bp3m.gaia_release import subdir as _gaia_subdir   # 12-02: <field>/Gaia (DR3) or <field>/Gaia_dr4 (DR4)
 import os, json, re
 from pathlib import Path
 import numpy as np
@@ -65,7 +66,7 @@ def gaia_tables(data_root, field_name, gaia_csv=None):
         files = [Path(p) for p in files]
     if not files:
         raise FileNotFoundError(f'{field_name}: no Gaia tables')
-    eul = Path(os.environ['BP3M_EUCLID_GAIA_LIST']) if os.environ.get('BP3M_EUCLID_GAIA_LIST') else data_root / field_name / 'Gaia' / f'{field_name}_gaia_files_euclid.json'
+    eul = Path(os.environ['BP3M_EUCLID_GAIA_LIST']) if os.environ.get('BP3M_EUCLID_GAIA_LIST') else data_root / field_name / _gaia_subdir() / f'{field_name}_gaia_files_euclid.json'
     if eul.exists():
         mm = [re.search(r'_gaiacorr_(.+)\.csv$', str(g)) for g in files]
         model = mm[0].group(1) if mm and mm[0] else None

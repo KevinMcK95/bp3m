@@ -24,7 +24,11 @@ from .astro_utils import GAIA_SYS_DICT
 
 ENV = 'BP3M_GAIA_MODEL'
 _CHOICES = {'cov': ('fab_scalar', 'fab_mag', 'as_given'), 'floor': ('diag', 'none', 'modes'), 'modes': None,   # modes: a path
-            'zp': ('l21', 'none')}
+            'zp': ('l21', 'tpb', 'none'), 'release': ('dr3', 'dr4'), 'inflate': None}
+# 12-02 (user): Gaia DR4 has ONE interim model until the pop-fit sessions deliver a DR4 systematics model: the published
+# covariance x inflate^2 (inflate = 1.165, the mean of DPAC's 1.03-1.3) and parallax - tentative_parallax_bias (zp=tpb).  Every
+# DR3 component (Fabricius multipliers, VB21 floor, L21, field modes, model copies / packages / kpos) is refused with DR4.
+DR4_INTERIM = 'release=dr4;zp=tpb;inflate=1.165'
 CANONICAL = (0, 1, 2, 3, 4)          # axis positions of (ra*, dec, pmra, pmdec, parallax) in the solver's 5x5 order
 
 
@@ -33,15 +37,21 @@ class GaiaModel:
     cov: str = 'fab_scalar'
     floor: str = 'diag'
     modes: str = 'none'          # field-mode npz (handoff 3.2) or 'none'
-    zp: str = 'l21'              # parallax zero point: Lindegren+21 (default since 2026-10-28, user) or none (legacy runs)
+    zp: str = 'l21'              # parallax zero point: Lindegren+21 (default since 2026-10-28, user) or none (legacy runs);
+                                 # tpb = DR4 tentative_parallax_bias (DR4 only)
+    release: str = 'dr3'         # Gaia release the model belongs to (12-02); must equal the run's release (bp3m.gaia_release)
+    inflate: str = 'none'        # DR4 only: one scalar multiplier on every astrometric standard error
 
     @classmethod
     def parse(cls, spec: "str | GaiaModel | None") -> "GaiaModel":
+        """'' / 'default' = the default model of the run's Gaia release (DR3: cov=fab_scalar;floor=diag;zp=l21, unchanged;
+        DR4: the interim DR4_INTERIM)."""
         if isinstance(spec, GaiaModel):
             return spec
         s = (spec or '').strip()
         if s in ('', 'default'):
-            return cls()
+            from . import gaia_release as _gr
+            return cls() if _gr.current().name == 'dr3' else cls.parse(DR4_INTERIM)
         kw = {}
         for tok in s.replace(',', ';').split(';'):
             if not tok.strip():
@@ -54,6 +64,26 @@ class GaiaModel:
             if _CHOICES[k] is not None and v not in _CHOICES[k]:
                 raise ValueError(f"gaia model spec {spec!r}: {k}={v!r} not in {_CHOICES[k]}")
             kw[k] = v
+        if kw.get('release') == 'dr4':
+            # the DR4 interim model: no DR3 component may be named (cov / floor default to as_given / none, zp must be tpb)
+            bad = {k: v for k, v in kw.items() if (k == 'cov' and v != 'as_given') or (k == 'floor' and v != 'none')
+                   or (k == 'modes' and v != 'none') or (k == 'zp' and v != 'tpb')}
+            if bad:
+                raise ValueError(f"gaia model spec {spec!r}: {bad} is a DR3 component; Gaia DR4 has only the interim model "
+                                 f"{DR4_INTERIM!r} (user 12-02: no DR3 correction, floor or field mode on DR4)")
+            kw.setdefault('cov', 'as_given'); kw.setdefault('floor', 'none'); kw.setdefault('zp', 'tpb')
+            try:
+                f = float(kw.get('inflate', 'x'))
+            except ValueError:
+                raise ValueError(f"gaia model spec {spec!r}: DR4 needs inflate=<float> (interim {DR4_INTERIM!r})")
+            if not 1.0 <= f <= 3.0:
+                raise ValueError(f"gaia model spec {spec!r}: inflate={f} outside [1, 3]")
+            kw['inflate'] = f'{f:g}'
+        else:
+            if kw.get('zp') == 'tpb':
+                raise ValueError(f"gaia model spec {spec!r}: zp=tpb (DR4 tentative_parallax_bias) needs release=dr4")
+            if kw.get('inflate', 'none') != 'none':
+                raise ValueError(f"gaia model spec {spec!r}: inflate is a DR4 interim key (release=dr4)")
         m = cls(**kw)
         if m.modes != 'none' and m.floor == 'diag':
             raise ValueError(f"gaia model spec {spec!r}: field modes with the per-star VB21 floor would count the same "
@@ -64,11 +94,17 @@ class GaiaModel:
 
     @property
     def spec(self) -> str:
+        if self.release == 'dr4':
+            return f"release=dr4;cov={self.cov};floor={self.floor};zp={self.zp};inflate={self.inflate}"
         return f"cov={self.cov};floor={self.floor};zp={self.zp}" + (f";modes={self.modes}" if self.modes != 'none' else '')
 
     @property
+    def inflate_factor(self) -> float:
+        return 1.0 if self.inflate == 'none' else float(self.inflate)
+
+    @property
     def is_default(self) -> bool:
-        return self == GaiaModel()
+        return self == GaiaModel() or self == GaiaModel.parse(DR4_INTERIM)
 
 
 # Runs recorded before the zp key existed (or with no gaia_model at all) used published parallaxes
@@ -84,14 +120,26 @@ def parse_recorded(rec) -> GaiaModel:
     return GaiaModel.parse(s if 'zp=' in s else s + ';zp=none')
 
 
+def check_release(m: GaiaModel, what: str = 'Gaia model') -> GaiaModel:
+    """12-02: the model must belong to the run's Gaia release (bp3m.gaia_release): a DR3 model on DR4 data (or the reverse) is
+    a hard error, never a silent correction from the wrong release."""
+    from . import gaia_release as _gr
+    r = _gr.current().name
+    if m.release != r:
+        raise SystemExit(f"{what} {m.spec!r} is a Gaia {m.release.upper()} model but the run's Gaia release is {r.upper()} "
+                         f"({_gr.ENV} / --gaia_release); DR3 corrections are never applied to DR4 (user 12-02)")
+    return m
+
+
 def current() -> GaiaModel:
-    """The process-wide model (environment variable BP3M_GAIA_MODEL; defaults when unset)."""
-    return GaiaModel.parse(os.environ.get(ENV, ''))
+    """The process-wide model (environment variable BP3M_GAIA_MODEL; the release's default when unset).  Checked against the
+    run's Gaia release on every call."""
+    return check_release(GaiaModel.parse(os.environ.get(ENV, '')))
 
 
 def set_current(model: "str | GaiaModel | None") -> GaiaModel:
     """Set the process-wide model.  Call in a CLI's main() BEFORE any worker pool is created, so every worker inherits it."""
-    m = GaiaModel.parse(model)
+    m = check_release(GaiaModel.parse(model))
     os.environ[ENV] = m.spec
     return m
 
@@ -133,7 +181,8 @@ def set_override_files(paths) -> "list | None":
 def provenance() -> dict:
     """run_config.json entries for the Gaia inputs of this process."""
     ov = override_files()
-    out = {'gaia_model': current().spec, 'gaia_csv_override': ov, 'gaia_csv_override_md5': files_md5(ov) if ov else None,
+    from . import gaia_release as _gr
+    out = {**_gr.run_config_record(), 'gaia_model': current().spec, 'gaia_csv_override': ov, 'gaia_csv_override_md5': files_md5(ov) if ov else None,
            'gaia_reference_domain': ('v3_domain (11-11: 5p/6p astrometry outside the calibration domain not used)'
                                      if ov and model_copy() is not None else None)}
     pp = package_provenance()
@@ -210,10 +259,23 @@ def resolve_inherited_files(cli_files, upstream_cfg: "dict | None", stage: str, 
 
 
 def check_zp_consistency():
-    """zp=l21 requires the Gaia table(s) in use to be L21-corrected copies; zp=none forbids them (no zero-point applied twice
-    or silently missing)."""
-    from .gaia_zp import is_corrected
+    """zp=l21 requires the Gaia table(s) in use to be L21-corrected copies; zp=tpb (DR4) requires DR4 tentative_parallax_bias
+    copies; zp=none forbids both (no zero-point applied twice, from the wrong release, or silently missing)."""
+    from .gaia_zp import is_corrected, zp_of
     m = current(); ov = override_files() or []
+    if m.release == 'dr4':
+        from . import gaia_release as _gr
+        bad = [p for p in ov if zp_of(p) != 'tpb']
+        if not ov or bad:
+            raise SystemExit(f"Gaia model zp=tpb (DR4) but the Gaia table(s) in use are not DR4 tpb-corrected copies: "
+                             f"{bad or 'no override set'}")
+        for p in ov:
+            _gr.check_stamp(p, 'Gaia table in use', 'dr4')
+        if model_copy() is not None:
+            raise SystemExit(f"Gaia DR4: model copy {model_copy()} in use; v3 / package model copies are DR3 models")
+        return
+    if any(zp_of(p) == 'tpb' for p in ov):
+        raise SystemExit(f"Gaia DR3 model {m.spec} but the override file(s) carry the DR4 tentative_parallax_bias correction: {ov}")
     if m.zp == 'l21':
         bad = [p for p in ov if not is_corrected(p)]
         if not ov or bad:
@@ -333,6 +395,9 @@ def inflate(C, is_6p, is_5p, gmag=None, idx=CANONICAL, model=None):
     """
     m = current() if model is None else GaiaModel.parse(model)
     C = np.asarray(C)
+    if m.release == 'dr4':          # 12-02 interim: every published (co)variance x inflate^2, no floor, nothing else
+        C *= m.inflate_factor ** 2
+        return C
     if m.cov == 'fab_scalar':
         C *= _type_multiplier_sq(is_6p, is_5p)[:, None, None]
     elif m.cov == 'fab_mag':
@@ -360,6 +425,9 @@ def inflate_pm_sigma(sig_pmra, sig_pmdec, is_6p, has_pm, gmag=None, model=None):
     m = current() if model is None else GaiaModel.parse(model)
     sig_pmra = np.asarray(sig_pmra, float); sig_pmdec = np.asarray(sig_pmdec, float)
     has_pm = np.asarray(has_pm, bool); is_6p = np.asarray(is_6p, bool)
+    if m.release == 'dr4':
+        f = m.inflate_factor
+        return np.where(has_pm, f * sig_pmra, sig_pmra), np.where(has_pm, f * sig_pmdec, sig_pmdec)
     if m.cov == 'fab_scalar':
         mult = np.where(is_6p, GAIA_SYS_DICT['mult_6p'], np.where(has_pm, GAIA_SYS_DICT['mult_5p'], GAIA_SYS_DICT['mult_2p']))
     elif m.cov == 'fab_mag':

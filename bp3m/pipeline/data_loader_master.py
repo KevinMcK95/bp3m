@@ -54,6 +54,7 @@ Detection uniqueness:
 
 from __future__ import annotations
 
+from bp3m.gaia_release import subdir as _gaia_subdir   # 12-02: <field>/Gaia (DR3) or <field>/Gaia_dr4 (DR4)
 import glob
 import json
 import sys
@@ -394,7 +395,7 @@ def load_master_v2(
     from bp3m.pipeline import result_dirs as _rd
     xmatch_dir = field_dir / _rd.xmatch()
     hst_root   = field_dir / "HST" / "mastDownload" / "HST"
-    gaia_dir   = field_dir / "Gaia"
+    gaia_dir   = field_dir / _gaia_subdir()
 
     # ── Master catalog ────────────────────────────────────────────────────────
     master_path = xmatch_dir / "master_combined_v2.csv"
@@ -1151,7 +1152,7 @@ def load_master_v2(
                                       for r in hst_only_survivors], np.int64),
             "ra":           [r["ra"]      for r in hst_only_survivors],
             "dec":          [r["dec"]     for r in hst_only_survivors],
-            "Gaia_time":    [2016.0] * n_hst_final,
+            "Gaia_time":    [__import__('bp3m.gaia_release', fromlist=['current']).current().ref_epoch] * n_hst_final,
             "gmag":         [r["gmag"]    for r in hst_only_survivors],
             # NaN PM/parallax → solver classifies as gaia_2p (flat PM prior)
             "pmra":         [np.nan] * n_hst_final,
@@ -1180,7 +1181,7 @@ def load_master_v2(
             gaia_catalog[col] = np.nan
 
     if "Gaia_time" not in gaia_catalog.columns:
-        gaia_catalog["Gaia_time"] = 2016.0
+        gaia_catalog["Gaia_time"] = __import__('bp3m.gaia_release', fromlist=['current']).current().ref_epoch
 
     # hst_only_mask aligned to gaia_catalog index
     hst_only_mask = np.zeros(len(gaia_catalog), dtype=bool)

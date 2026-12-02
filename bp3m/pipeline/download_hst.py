@@ -19,6 +19,7 @@ selects instrument-specific behaviour.
 
 from __future__ import annotations
 
+from bp3m.gaia_release import subdir as _gaia_subdir   # 12-02: <field>/Gaia (DR3) or <field>/Gaia_dr4 (DR4)
 import json
 from pathlib import Path
 import numpy as np
@@ -657,7 +658,7 @@ def download_hst_images(
     footprint_png = hst_dir / f"{field_name}_footprints.png"
     _qso_df     = None
     _anchor_dfs = []
-    _gaia_dir   = Path(output_dir) / field_name / "Gaia"
+    _gaia_dir   = Path(output_dir) / field_name / _gaia_subdir()
 
     # Collect QSO candidates from first pointing (fallback: most-recent file)
     _qso_csv = (_gaia_dir /

@@ -186,7 +186,7 @@ def gaia_at_epoch(G: pd.DataFrame, t_jyear: float, tele_xyz):
     """Full 5D propagation of Gaia sources to an epoch for an observer: positions [deg] and the 2x2 (ra*, dec) covariance [mas^2]
     from the 5x5 Gaia covariance (correlations included)."""
     from bp3m.astro_utils import get_parallax_factors
-    ref = G['ref_epoch'].to_numpy(float) if 'ref_epoch' in G else np.full(len(G), 2016.0)
+    ref = G['ref_epoch'].to_numpy(float) if 'ref_epoch' in G else np.full(len(G), __import__('bp3m.gaia_release', fromlist=['current']).current().ref_epoch)
     dt = t_jyear - ref
     p_ra, p_de = get_parallax_factors(G.ra.to_numpy(float), G.dec.to_numpy(float), tele_xyz)
     cosd = np.cos(np.radians(G.dec.to_numpy(float)))
@@ -620,7 +620,7 @@ def own_pair_posgate(d, t, mg, G, H, info):
     hi = mg.hst_index.to_numpy(int)
     cx = Hi.x.reindex(hi).to_numpy(); cy = Hi.y.reindex(hi).to_numpy()
     ra = mg.gaia_ra_prop.to_numpy(float).copy(); de = mg.gaia_dec_prop.to_numpy(float).copy()
-    dt = tj.jyear - 2016.0
+    dt = tj.jyear - __import__('bp3m.gaia_release', fromlist=['current']).current().ref_epoch
     sg = np.full(len(mg), POSGATE_PM_2P * abs(dt))
     is5 = np.zeros(len(mg), bool)
     if len(G):

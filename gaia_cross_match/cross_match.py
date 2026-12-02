@@ -21,8 +21,9 @@ from bp3m.astro_utils import (GAIA_SYS_DICT, get_tele_position,
                               get_parallax_factors, propagate_gaia_positions)
 
 def load_gaia_data(target, data_dir):
-    gaia_path = os.path.join(data_dir, target, "Gaia", "*_gaia.csv")
-    gaia_files = glob.glob(gaia_path)
+    from bp3m import gaia_release as _gr      # 12-02: the release's own folder (Gaia / Gaia_dr4), never DR3 on a DR4 run
+    gaia_path = os.path.join(data_dir, target, _gr.subdir(), "*_gaia.csv")
+    gaia_files = sorted(glob.glob(gaia_path))
     if not gaia_files:
         print(f"No Gaia CSV files found in {gaia_path}"); return None
     print(f"Reading {len(gaia_files)} Gaia CSV files...")
@@ -32,6 +33,7 @@ def load_gaia_data(target, data_dir):
     df_list = []
     for f in gaia_files:
         dfi = pd.read_csv(f, dtype={'source_id': np.int64, 'SOURCE_ID': np.int64})
+        _gr.check_stamp(f, 'cross-match Gaia catalogue', df=dfi)   # hard error on a release mismatch
         if 'SOURCE_ID' in dfi.columns and 'source_id' not in dfi.columns:
             dfi = dfi.rename(columns={'SOURCE_ID': 'source_id'})
         df_list.append(dfi)

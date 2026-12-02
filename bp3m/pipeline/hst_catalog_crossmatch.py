@@ -37,6 +37,7 @@ python -m bp3m.pipeline.hst_catalog_crossmatch \\
 
 from __future__ import annotations
 
+from bp3m.gaia_release import subdir as _gaia_subdir   # 12-02: <field>/Gaia (DR3) or <field>/Gaia_dr4 (DR4)
 import argparse
 import os
 import sys
@@ -1246,7 +1247,7 @@ def _print_all_gaia_residuals(
     falls back to Gaia catalog PMs.  Called after Phase 1+2 to diagnose
     whether the cross-match initialization is on-target.
     """
-    GAIA_EPOCH_YR  = 2016.0
+    GAIA_EPOCH_YR  = __import__('bp3m.gaia_release', fromlist=['current']).current().ref_epoch   # 12-02: release epoch (DR3 2016.0, DR4 2017.5)
     PLATE_SCALE_DEG = 50.0 / 3.6e6   # 50 mas/px → deg/px
 
     matched = det_df[det_df['has_gaia_match']].copy()
@@ -1403,7 +1404,7 @@ def _phase0b_anchor_gaia_stars(
     if len(gaia_stars) == 0:
         return det_df
 
-    GAIA_EPOCH_YR = 2016.0
+    GAIA_EPOCH_YR = __import__('bp3m.gaia_release', fromlist=['current']).current().ref_epoch   # 12-02: release epoch (DR3 2016.0, DR4 2017.5)
     PLATE_SCALE_DEG = 50.0 / 3.6e6   # 50 mas/px → degrees/px
     search_deg = search_radius_px * PLATE_SCALE_DEG
     cos_dec_global = np.cos(np.radians(det_df['dec'].median()))
@@ -1613,7 +1614,7 @@ def _phase2_gaia_catalog_anchor(
     if len(targets) == 0:
         return det_df
 
-    GAIA_EPOCH_YR = 2016.0
+    GAIA_EPOCH_YR = __import__('bp3m.gaia_release', fromlist=['current']).current().ref_epoch   # 12-02: release epoch (DR3 2016.0, DR4 2017.5)
     PLATE_SCALE_DEG = 50.0 / 3.6e6
     search_deg = search_radius_px * PLATE_SCALE_DEG
     cos_dec_global = np.cos(np.radians(det_df['dec'].median()))
@@ -3016,7 +3017,7 @@ def _recover_gaia_matches(
     gaia_df = gaia_df.copy()
     # Gaia reference epoch from the catalog (DR3: J2016.0; was hard-coded 2015.5 = DR2, 2026-10-02)
     _ref_ep = (float(np.nanmedian(gaia_df['ref_epoch'])) if 'ref_epoch' in gaia_df.columns
-               and np.isfinite(gaia_df['ref_epoch']).any() else 2016.0)
+               and np.isfinite(gaia_df['ref_epoch']).any() else __import__('bp3m.gaia_release', fromlist=['current']).current().ref_epoch)
     dt_yr = mean_epoch_yr - _ref_ep
     try:
         _xyz_rec = get_tele_position(
@@ -3337,7 +3338,7 @@ def _make_diffuse_prior_inv(ra_deg: float, dec_deg: float, g_mag: float) -> np.n
     ])
 
 # Gaia DR3 reference epoch (J2016.0)
-_GAIA_T_REF_MJD = 57388.5   # MJD of J2016.0
+_GAIA_T_REF_MJD = 57388.5   # MJD of J2016.0 (DR3 only; 12-02: the code reads gaia_release.current().ref_epoch)
 _GAIA_T_REF_YR  = 2016.0
 
 
@@ -3502,7 +3503,7 @@ def _measure_astrometry_proper(
             'n_outliers_xmatch':       0,
             'outlier_images':          '',
             'det_chi2':                '',
-            'epoch_ref_xmatch':        _GAIA_T_REF_YR,
+            'epoch_ref_xmatch':        __import__('bp3m.gaia_release', fromlist=['current']).current().ref_epoch,
             'chi2_xmatch':             np.nan,
             # Full 5×5 posterior covariance C_u (includes C_r propagation).
             # Stored flat as _Cu_{i}{j}; extracted to (N,5,5) npy at save time.
@@ -3678,7 +3679,7 @@ def _measure_astrometry_proper(
             x_c_arr   = np.array([da['x_c']        for da in ddata])
             y_c_arr   = np.array([da['y_c']        for da in ddata])
             y_obs_all = np.array([da['y_obs']      for da in ddata])   # (N, 2)
-            dt_arr    = np.array([da['epoch_yr'] - _GAIA_T_REF_YR for da in ddata])
+            dt_arr    = np.array([da['epoch_yr'] - __import__('bp3m.gaia_release', fromlist=['current']).current().ref_epoch for da in ddata])
             cov_xx    = np.array([da['cov_xx_raw'] for da in ddata])
             cov_yy    = np.array([da['cov_yy_raw'] for da in ddata])
             cov_xy    = np.array([da['cov_xy_raw'] for da in ddata])
@@ -3984,7 +3985,7 @@ def _measure_astrometry_proper(
             'n_outliers_xmatch':       n_outliers,
             'outlier_images':          ','.join(set(outlier_snames)),
             'det_chi2':                det_chi2_str,
-            'epoch_ref_xmatch':        _GAIA_T_REF_YR,
+            'epoch_ref_xmatch':        __import__('bp3m.gaia_release', fromlist=['current']).current().ref_epoch,
             'chi2_xmatch':             chi2_dof,
             **{f'_Cu_{i}{j}': float(C_u[i, j]) for i in range(5) for j in range(5)},
             **{f'_CvT_{i}{j}': float(fit['C_vT'][i, j]) for i in range(5) for j in range(5)},
@@ -4629,7 +4630,7 @@ def run_hst_crossmatch(
 
     # ── Resolve Gaia CSV early (needed by both Phase 2 and Phase 5) ──────────
     if gaia_csv is None:
-        gaia_dir = field_dir / 'Gaia'
+        gaia_dir = field_dir / _gaia_subdir()
         if gaia_dir.exists():
             # Prefer the current run's sidecar list over an alphabetical glob
             # pick (which can select a stale historical query).
@@ -6339,7 +6340,7 @@ def _regen_plots(field_dir: Path,
     # Auto-detect Gaia CSV
     gaia_df: Optional[pd.DataFrame] = None
     if gaia_csv is None:
-        gaia_candidates = [f for f in field_dir.glob('Gaia/*_gaia.csv')
+        gaia_candidates = [f for f in field_dir.glob(f'{_gaia_subdir()}/*_gaia.csv')
                            if not f.name.startswith('._')]
         if gaia_candidates:
             gaia_csv = sorted(gaia_candidates)[-1]

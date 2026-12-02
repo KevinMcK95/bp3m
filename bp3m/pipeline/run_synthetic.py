@@ -11,6 +11,7 @@ Usage example:
 """
 
 from __future__ import annotations
+from bp3m.gaia_release import subdir as _gaia_subdir   # 12-02: <field>/Gaia (DR3) or <field>/Gaia_dr4 (DR4)
 import argparse
 import sys
 from pathlib import Path
@@ -131,7 +132,7 @@ def main():
     if args.scale_gaia_errors != 1.0:
         import pandas as pd
         import numpy as np
-        gaia_dir = syn_dir / "Gaia"
+        gaia_dir = syn_dir / _gaia_subdir()
 
         # When scale << 1 without --true_gaia, the original Gaia catalog values
         # (which can have negative parallaxes) would create priors inconsistent

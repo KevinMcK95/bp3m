@@ -57,6 +57,7 @@ NGC 300 HI kinematics: Puche et al. 1990; inclination: Westmeier et al. 2011
 
 from __future__ import annotations
 
+from bp3m.gaia_release import subdir as _gaia_subdir   # 12-02: <field>/Gaia (DR3) or <field>/Gaia_dr4 (DR4)
 import json
 import re
 import time
@@ -1360,7 +1361,7 @@ def run_pop_fit_rotation(
     _qso_pmdec_mas = None
     _n_qso_anchors = 0
 
-    _gaia_dir = data_root / field_name / 'Gaia'
+    _gaia_dir = data_root / field_name / _gaia_subdir()
     if use_qso_anchors:
         if qso_anchors_csv is not None:
             _anchor_paths = ([Path(qso_anchors_csv)]

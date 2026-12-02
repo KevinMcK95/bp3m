@@ -19,6 +19,7 @@ once that support is in place.
 
 from __future__ import annotations
 
+from bp3m.gaia_release import subdir as _gaia_subdir   # 12-02: <field>/Gaia (DR3) or <field>/Gaia_dr4 (DR4)
 import json
 import os
 from pathlib import Path
@@ -557,6 +558,14 @@ def xmatch_params(hst_pix_floor=0.5, min_matches=3, zero_pm=False, max_mag_diff=
         'init_resid_max':       init_resid_max,
         'pos_corr_model':       (str(pos_corr_model) if pos_corr_model else None),
     }
+    # 12-02: the Gaia release is part of the key for DR4 (DR3 keys and file names unchanged), so DR4 matches get their own keyed
+    # files next to the DR3 ones and a legacy (DR3) xmatch_status.json -- recorded params without the key -- is never adopted.
+    from bp3m import gaia_release as _gr
+    if _gr.current().name != 'dr3':
+        params_meta['gaia_release'] = _gr.current().name
+        # 12-02 fix: until then gaia_cross_match read <field>/Gaia (DR3) even on DR4, so files keyed with gaia_release=dr4 alone
+        # (Leo I key 3b33aaaf5561417b) hold DR3 matches.  The catalogue folder in the key keeps them from ever being reused.
+        params_meta['gaia_catalog_dir'] = _gr.subdir()
     # With a learned GDC correction the catalog frame is the corrected one, so the plate
     # priors are the (tight, data-driven) solver priors; without it the raw header frame
     # keeps the loose XMATCH_* widths (uncorrected ACS TDD skew etc.).  CLI values win.
@@ -831,7 +840,7 @@ def run_cross_match(
         existing = [_matched_for(f, params_meta) for f in folders]
         # Still run QSO vetting if the anchors file is missing
         if run_qso_vetting:
-            _anchor = Path(output_dir) / field_name / "Gaia" / f"{field_name}_qso_anchors{__import__('bp3m.pipeline.qso_vetting', fromlist=['anchors_tag']).anchors_tag()}.csv"
+            _anchor = Path(output_dir) / field_name / _gaia_subdir() / f"{field_name}_qso_anchors{__import__('bp3m.pipeline.qso_vetting', fromlist=['anchors_tag']).anchors_tag()}.csv"
             if not _anchor.exists():
                 try:
                     from .qso_vetting import vet_qso_candidates
@@ -868,7 +877,7 @@ def run_cross_match(
         _subs = [_gaia_subset_for_image(w[0]['flc'], gaia_df, tree=_tree) for w in work]
         _ns = np.array([len(x) for x in _subs])
         print(f"  Gaia rows per image task: median {int(np.median(_ns))}, max {int(_ns.max())} (of {len(gaia_df)})")
-        _gaia_cache = (Path(output_dir) / field_name / "Gaia"
+        _gaia_cache = (Path(output_dir) / field_name / _gaia_subdir()
                        / ".xmatch_gaia_worker_cache.pkl")
         gaia_df.to_pickle(_gaia_cache)      # fallback only (empty-subset tasks reload the full table)
         try:

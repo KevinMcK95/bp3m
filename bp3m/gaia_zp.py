@@ -122,6 +122,70 @@ def is_corrected(path) -> bool:
     return 'zp_l21' in cols
 
 
+# ── Gaia DR4 (12-02): tentative_parallax_bias ─────────────────────────────────────────────────────────────────────────────
+# User 12-02: DR4 uses the release's own quoted parallax correction, parallax_corr = parallax - tentative_parallax_bias
+# (Lindegren et al. 2026, published per source in all_source_astrometry for AGIS 6p rows), never L21.  Same copy mechanism as
+# L21: Gaia_dr4/corrected/<stem>_gaiacorr_tpb.csv with parallax_orig, zp_tpb, and a release-stamped sidecar.
+TAG_TPB = 'tpb'
+BUILD_VERSION_TPB = 1
+
+
+def copy_path_tpb(src) -> Path:
+    src = Path(src)
+    stem = src.name[:-len('_gaia.csv')] if src.name.endswith('_gaia.csv') else src.stem
+    return src.parent / 'corrected' / f'{stem}_gaiacorr_{TAG_TPB}.csv'
+
+
+def build_copy_tpb(src, force: bool = False) -> Path:
+    """Write (or reuse, when its sidecar matches the source md5) the DR4 tentative_parallax_bias copy of one DR4 Gaia CSV.
+    Hard errors: the source is not a DR4 table (stamp), a 6p row without tentative_parallax_bias, a 2p row with a parallax."""
+    from . import gaia_release as _gr
+    src = Path(src); out = copy_path_tpb(src); side = Path(str(out) + '.json'); m = _md5(src)
+    _gr.check_stamp(src, 'DR4 zero-point source table', 'dr4')
+    if out.exists() and side.exists() and not force:
+        meta = json.loads(side.read_text())
+        if meta.get('source_md5') == m and meta.get('zp') == TAG_TPB and meta.get('build_version') == BUILD_VERSION_TPB:
+            return out
+    df = pd.read_csv(src, dtype={'source_id': np.int64})
+    _gr.check_stamp(src, 'DR4 zero-point source table', 'dr4', df)
+    if 'zp_tpb' in df.columns or 'parallax_orig' in df.columns or 'zp_l21' in df.columns:
+        raise ValueError(f'{src}: already carries a corrected parallax; refusing to correct twice')
+    plx = df['parallax'].to_numpy(float); z = df['tentative_parallax_bias'].to_numpy(float)
+    has = np.isfinite(plx)
+    if (has & ~np.isfinite(z)).any():
+        raise ValueError(f'{src}: {int((has & ~np.isfinite(z)).sum())} rows with a parallax but no tentative_parallax_bias '
+                         f'(no fallback zero point)')
+    six = df['astrometric_params'].to_numpy() == 95
+    if (has & ~six).any():
+        raise ValueError(f'{src}: {int((has & ~six).sum())} non-6p rows carry a parallax')
+    df['parallax_orig'] = df['parallax']
+    df['zp_tpb'] = np.where(has, z, np.nan)
+    df['parallax'] = np.where(has, plx - np.nan_to_num(z), plx)
+    df['gaia_model'] = f'zp={TAG_TPB}'
+    out.parent.mkdir(exist_ok=True)
+    tmp = out.with_suffix('.csv.tmp'); df.to_csv(tmp, index=False); tmp.replace(out)
+    side.write_text(json.dumps(_gr.stamp({'zp': TAG_TPB, 'build_version': BUILD_VERSION_TPB, 'source': str(src), 'source_md5': m,
+                                          'copy_md5': _md5(out), 'correction': 'parallax = parallax_orig - tentative_parallax_bias '
+                                          '(Gaia DR4 per-source value; Lindegren et al. 2026)',
+                                          'n_rows': int(len(df)), 'n_corrected': int(has.sum()),
+                                          'zp_median_mas': float(np.nanmedian(z[has])) if has.any() else None,
+                                          'created': datetime.datetime.now().isoformat(timespec='seconds')}, 'dr4'), indent=1))
+    return out
+
+
+def zp_of(path) -> "str | None":
+    """'l21' / 'tpb' / None: the parallax zero point a Gaia CSV carries (sidecar first, then the columns)."""
+    side = Path(str(path) + '.json')
+    if side.exists():
+        meta = json.loads(side.read_text())
+        if meta.get('zp') == TAG_TPB:
+            return TAG_TPB
+    if is_corrected(path):
+        return TAG
+    cols = pd.read_csv(path, nrows=0).columns
+    return TAG_TPB if 'zp_tpb' in cols else None
+
+
 if __name__ == '__main__':
     for s in sys.argv[1:]:
         p = build_copy(s)

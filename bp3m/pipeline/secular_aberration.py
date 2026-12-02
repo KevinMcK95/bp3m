@@ -27,11 +27,18 @@ _DEC_GC_DEG = -28.93617  # degrees
 # Alternative well-measured values: MacMillan et al. 2019 (VLBI) = 5.28 µas/yr.
 KAPPA_DEFAULT_UAS_YR = 5.05  # µas/yr
 
+# Gaia DR4 (12-02, dr4_prep/papers/DR4_ASTROMETRY_PAPERS.md §5): glide measured on the DR4 CRF4 QSOs,
+# 5.83 ± 0.14 µas/yr toward (alpha, delta) = (268.5, -32.2) deg.  Used for DR4 products only (gaia_release.GLIDE).
+KAPPA_DR4_UAS_YR = 5.83
+RA_APEX_DR4_DEG, DEC_APEX_DR4_DEG = 268.5, -32.2
+
 
 def secular_aberration_pm(
     ra: "np.ndarray | float",
     dec: "np.ndarray | float",
     kappa_uas_yr: float = KAPPA_DEFAULT_UAS_YR,
+    ra_apex_deg: float = _RA_GC_DEG,
+    dec_apex_deg: float = _DEC_GC_DEG,
 ) -> "tuple[np.ndarray, np.ndarray]":
     """Secular aberration apparent proper motion in µas/yr.
 
@@ -45,6 +52,8 @@ def secular_aberration_pm(
         Source coordinates in degrees (ICRS).
     kappa_uas_yr : float
         Secular aberration amplitude in µas/yr (default 5.05, Klioner 2021).
+    ra_apex_deg, dec_apex_deg : float
+        Apex direction (default the Galactic centre; DR4 uses its measured apex).
 
     Returns
     -------
@@ -56,8 +65,8 @@ def secular_aberration_pm(
     ra_rad  = np.deg2rad(np.asarray(ra,  dtype=float))
     dec_rad = np.deg2rad(np.asarray(dec, dtype=float))
 
-    a_gc = np.deg2rad(_RA_GC_DEG)
-    d_gc = np.deg2rad(_DEC_GC_DEG)
+    a_gc = np.deg2rad(ra_apex_deg)
+    d_gc = np.deg2rad(dec_apex_deg)
 
     pmra_cos_dec = kappa_uas_yr * np.cos(d_gc) * np.sin(a_gc - ra_rad)
 

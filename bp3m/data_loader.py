@@ -2,6 +2,7 @@
 Load and organize BP3M input data from source summary CSVs.
 """
 
+from bp3m.gaia_release import subdir as _gaia_subdir   # 12-02: <field>/Gaia (DR3) or <field>/Gaia_dr4 (DR4)
 import numpy as np
 import pandas as pd
 from pathlib import Path
@@ -25,7 +26,7 @@ def load_image_data(data_root, field_name="Fornax_dSph"):
         flagged – they contribute only via their position.
     """
     bayesian_pm_dir = Path(data_root) / field_name / "Bayesian_PMs"
-    gaia_cat_dir = Path(data_root) / field_name / "Gaia"
+    gaia_cat_dir = Path(data_root) / field_name / _gaia_subdir()
     img_summary_path = bayesian_pm_dir / "gaiahub_image_transformation_summaries.csv"
     img_df = pd.read_csv(img_summary_path)
     img_df = img_df.set_index("image_name")

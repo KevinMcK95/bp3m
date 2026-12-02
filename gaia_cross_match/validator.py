@@ -466,10 +466,13 @@ def _load_gaia_phot(data_dir, target):
     columns are silently skipped).  Returns None if no suitable file is found.
     """
     import glob as _glob
-    gaia_dir = os.path.join(data_dir, target, 'Gaia')
+    from bp3m import gaia_release as _gr      # 12-02: the release's own folder (Gaia / Gaia_dr4)
+    gaia_dir = os.path.join(data_dir, target, _gr.subdir())
     gaia_files = sorted(_glob.glob(os.path.join(gaia_dir, '*_gaia.csv')))
     if not gaia_files:
         return None
+    for path in gaia_files:
+        _gr.check_stamp(path, 'cross-match validation Gaia catalogue')
 
     want = set(_GAIA_PHOT_COLS.keys()) | {'source_id'}
     frames = []

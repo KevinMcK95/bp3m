@@ -17,7 +17,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-GAIA_EPOCH = 2016.0
+GAIA_EPOCH = 2016.0          # DR3 value; 12-02: dt_gaia_yr uses the run's release epoch
 STAR_GROSS_PX = 0.5    # a use_for_fit star whose indv residual exceeds this is not trusted (ml/quality.py)
 CAT_COLS = ['x', 'y', 'chip_ext', 'x_gdc', 'y_gdc', 'cov_xx_gdc', 'cov_yy_gdc', 'cov_xy_gdc', 'flux', 'sky',
             'qfit', 'chi2', 'psf_frac', 'n_sat', 'n_neighbors', 'dist_nearest', 'dist_nearest_brighter', 'mag',
@@ -101,7 +101,7 @@ def frame_geometry(ph, h1, cat_hdr1) -> dict:
     mjd = float(ph['EXPSTART']); t_yr = 2000.0 + (mjd - 51544.5) / 365.25
     return dict(crpix_x=float(crpix[0]), crpix_y=float(crpix[1]), ra_cen=ra_cen, dec_cen=dec_cen, orientat=orientat,
                 vafactor=vaf, pscale_deg=pscale_deg, pscale_mas=pscale_deg * 3.6e6, M=M.tolist(),
-                mjd=mjd, year=t_yr, dt_gaia_yr=t_yr - GAIA_EPOCH, filter=filter_name(ph),
+                mjd=mjd, year=t_yr, dt_gaia_yr=t_yr - __import__('bp3m.gaia_release', fromlist=['current']).current().ref_epoch, filter=filter_name(ph),
                 instrument=ph.get('INSTRUME'), detector=ph.get('DETECTOR'), wcsname=str(h1.get('WCSNAME', '')))
 
 

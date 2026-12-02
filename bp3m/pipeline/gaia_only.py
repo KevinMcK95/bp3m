@@ -34,6 +34,7 @@ modes they have K = 0 in every image: their posterior is their Gaia prior and th
 """
 from __future__ import annotations
 
+from bp3m.gaia_release import subdir as _gaia_subdir   # 12-02: <field>/Gaia (DR3) or <field>/Gaia_dr4 (DR4)
 import hashlib
 import json
 import os
@@ -121,7 +122,7 @@ def gaia_tables(data_root, field_name) -> "tuple[list[Path], str | None]":
     if any(bool(m) != bool(model) for m in mm) or (model and any(m.group(1) != model for m in mm)):
         raise SystemExit(f'{ENV}: the field Gaia tables mix models / plain copies: {[f.name for f in files]}')
     eul = (Path(os.environ['BP3M_EUCLID_GAIA_LIST']) if os.environ.get('BP3M_EUCLID_GAIA_LIST')
-           else data_root / field_name / 'Gaia' / f'{field_name}_gaia_files_euclid.json')
+           else data_root / field_name / _gaia_subdir() / f'{field_name}_gaia_files_euclid.json')
     if eul.exists():
         if model is None:
             from bp3m.gaia_model import override_files

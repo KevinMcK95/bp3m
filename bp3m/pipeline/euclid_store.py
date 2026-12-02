@@ -36,6 +36,7 @@ exposure (Earth at mid-exposure + header POS_X/Y/Z), handed to the solver as ima
 """
 from __future__ import annotations
 
+from bp3m.gaia_release import subdir as _gaia_subdir   # 12-02: <field>/Gaia (DR3) or <field>/Gaia_dr4 (DR4)
 import json
 import re
 from pathlib import Path
@@ -92,8 +93,8 @@ def _field_gaia(field_dir: Path, model: str) -> pd.DataFrame:
     # 11-15: an Euclid-only Gaia list (<field>_gaia_files_euclid.json = the field's own list + the full-focal-plane boxes, written by
     # runs_1115/census_xmatch/gaia_fp_main.py) takes precedence, so the Euclid prep sees Gaia over the whole focal plane while the
     # field's HST list (<field>_gaia_files.json, read by every HST-only run) is never touched (user 11-15: no copies, nothing overwritten)
-    _eu = field_dir / 'Gaia' / f'{field_dir.name}_gaia_files_euclid.json'
-    gl = json.loads((_eu if _eu.exists() else field_dir / 'Gaia' / f'{field_dir.name}_gaia_files.json').read_text())
+    _eu = field_dir / _gaia_subdir() / f'{field_dir.name}_gaia_files_euclid.json'
+    gl = json.loads((_eu if _eu.exists() else field_dir / _gaia_subdir() / f'{field_dir.name}_gaia_files.json').read_text())
     parts = []
     for p in gl:
         p = Path(p) if Path(p).is_absolute() else field_dir.parent / p

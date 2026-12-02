@@ -14,6 +14,7 @@ sources and, per member, the master sources expected in its footprint but not ma
 """
 from __future__ import annotations
 
+from bp3m.gaia_release import subdir as _gaia_subdir   # 12-02: <field>/Gaia (DR3) or <field>/Gaia_dr4 (DR4)
 import hashlib
 import json
 from pathlib import Path
@@ -547,7 +548,7 @@ def run_group_pass(folders: list, gaia_df: pd.DataFrame, match_kwargs: dict, par
             import multiprocessing as _mp
             from concurrent.futures import ProcessPoolExecutor, as_completed
             from bp3m.pipeline.cross_match import _pool_init
-            cache = Path(folders[0]['root']).parents[3] / 'Gaia' / '.xmatch_group_worker_cache.pkl'
+            cache = Path(folders[0]['root']).parents[3] / _gaia_subdir() / '.xmatch_group_worker_cache.pkl'
             gaia_df.to_pickle(cache)
             try:
                 with ProcessPoolExecutor(max_workers=min(n_processes, len(tasks)), mp_context=_mp.get_context('forkserver'),

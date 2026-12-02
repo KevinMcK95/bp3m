@@ -128,8 +128,13 @@ def _parse_args():
                    help='Brightest G magnitude (default 0.0 = no bright limit)')
     g.add_argument('--max_gmag', type=float, default=None,
                    help='Faintest G magnitude (default: no limit)')
-    g.add_argument('--source_table', type=str, default='gaiadr3.gaia_source',
-                   help='Gaia TAP source table (default gaiadr3.gaia_source)')
+    g.add_argument('--gaia_release', type=str, default=None, choices=('dr3', 'dr4'),
+                   help='Gaia data release for every stage (bp3m/gaia_release.py; env BP3M_GAIA_RELEASE). Default dr4 (user '
+                        '12-02): gaiadr4.all_source_astrometry AGIS rows (quality_flag=0; 2p + 6p) + photometry / flags, in '
+                        '<field>/Gaia_dr4/, interim model release=dr4;zp=tpb;inflate=1.165, results in BP3M_results_dr4 / '
+                        '<suffix>_dr4.  dr3 reproduces the DR3 pipeline bit for bit (<field>/Gaia/, BP3M_results).')
+    g.add_argument('--source_table', type=str, default=None,
+                   help='Gaia TAP source table (default: the release\'s, gaiadr3.gaia_source for DR3; DR4 accepts only its own)')
     g.add_argument('--sigma_flux_excess', type=float, default=3.0,
                    help='Sigma for flux-excess-factor clipping (default 3.0)')
     g.add_argument('--only_5p', action='store_true',
@@ -1014,6 +1019,27 @@ def main():
                 raise SystemExit(f'--telescopes {args.telescopes}: --{_k} needs HST images (not run)')
         args.skip_psf = True; args.skip_crossmatch = True
         print(f'  telescopes: Gaia + {args.telescopes}: HST download / PSF / cross-match / individual fits are not run')
+    # 12-02 (user): Gaia release for every stage; DR4 is the default.  Set in the environment before any worker pool exists.
+    from bp3m import gaia_release as _gr
+    _REL = _gr.set_current(getattr(args, 'gaia_release', None) or os.environ.get(_gr.ENV) or _gr.DEFAULT)
+    args.gaia_release = _REL.name
+    if args.source_table is None:
+        args.source_table = _REL.source_table
+    if _REL.name == 'dr4':
+        # no DR3 correction, model, table or file on DR4 (user 12-02): every DR3-model option is refused, not ignored
+        for _k, _why in (('gaia_corrected', 'DR3 model copies (v3* / v3j2cand)'), ('gaia_model_package', 'a DR3 model package'),
+                         ('gaia_kpos', 'kpos_hst* Gaia-error tables fitted on DR3'), ('gaia_field_modes', 'DR3 kernel field modes'),
+                         ('gaia_popfit_export', 'a DR3 pop-fit export'), ('gaia_popfit_prior', 'a DR3 pop-fit prior'),
+                         ('gaia_uwu_mag', 'Fabricius+21 DR3 multipliers'), ('only_5p', 'DR3 5p solutions (DR4 has none)'),
+                         ('gaia_csv_override', 'an external Gaia table (DR4 uses its own tpb copy)')):
+            if getattr(args, _k, None):
+                raise SystemExit(f'--gaia_release dr4: --{_k} selects {_why}; not allowed with Gaia DR4 (user 12-02)')
+        args.bp3m_results_suffix = (_gr.results_name(args.bp3m_results_suffix) if args.bp3m_results_suffix else 'dr4')
+        args.indv_results_name = _gr.results_name(args.indv_results_name or 'BP3M_indv_results')
+        print(f'  Gaia release: DR4 ({_REL.source_table} AGIS, quality_flag=0; <field>/{_REL.subdir}/); results -> '
+              f'BP3M_results_{args.bp3m_results_suffix}, {args.indv_results_name}; PROVISIONAL: {"; ".join(_REL.provisional)}')
+    else:
+        print('  Gaia release: DR3')
     if getattr(args, 'euclid_anchor', False):                 # 11-17 src_1117_eanchor: the switch is the env (read by every layer)
         os.environ['BP3M_EUCLID_ANCHOR'] = '1'
         if getattr(args, 'euclid_anchor_pmtol', None) is not None:
@@ -1213,7 +1239,8 @@ def main():
 
     # ── Gaia directory and per-pointing CSV paths ─────────────────────────────
     from bp3m.pipeline.download_gaia import _cache_stem
-    _gaia_dir = output_dir / field / 'Gaia'
+    from bp3m.gaia_release import gaia_dir as _gr_gaia_dir
+    _gaia_dir = _gr_gaia_dir(output_dir, field)          # <field>/Gaia (DR3) or <field>/Gaia_dr4 (DR4)
 
     def _gaia_csv_path_for(ra_i, dec_i, sw_i, sh_i):
         stem = _cache_stem(field, ra_i, dec_i, sw_i, sh_i,
@@ -1269,6 +1296,7 @@ def main():
                 force_redownload=args.force_redownload_gaia,
                 quiet=args.quiet,
                 gaia_tap_server=args.gaia_tap_server,
+                gaia_release=args.gaia_release,
             )
             _p_i = _gaia_csv_path_for(_ra_i, _dec_i, _sw_i, _sh_i)
             if _p_i is not None:
@@ -1319,6 +1347,13 @@ def main():
             raise SystemExit("Gaia model zp=l21 (default) needs the gaiadr3-zeropoint package, a bp3m dependency: "
                              "pip install gaiadr3-zeropoint (--gaia_model ...;zp=none reproduces legacy runs)")
         _gm_set_files(_copies)
+    if _gm_cur().zp == 'tpb' and not _gaia_override():
+        # 12-02 (user): Gaia DR4 parallax = published - tentative_parallax_bias, through the same corrected-copy override as L21
+        from bp3m.gaia_zp import build_copy_tpb as _tpb_build
+        for p in gaia_csv_paths:
+            from bp3m.gaia_release import check_stamp as _gr_chk
+            _gr_chk(p, 'field Gaia table')
+        _gm_set_files([_tpb_build(p) for p in gaia_csv_paths])
     _gm_check_zp()
     if _gaia_override():
         gaia_csv_paths = [Path(p) for p in _gaia_override()]
@@ -1908,7 +1943,7 @@ def main():
         if epoch_data:
             # Load the Gaia summary catalog to extract AGIS PM+parallax values.
             # Prefer the gaia_files.json sidecar (multi-pointing aware) over glob.
-            _gaia_files_json_ep = output_dir / field / "Gaia" / f"{field}_gaia_files.json"
+            _gaia_files_json_ep = _gaia_dir / f"{field}_gaia_files.json"
             if _gaia_files_json_ep.exists():
                 try:
                     import json as _json_ep
@@ -1917,7 +1952,7 @@ def main():
                     _gaia_csvs_ep = []
             else:
                 _gaia_csvs_ep = sorted(_glob.glob(
-                    str(output_dir / field / "Gaia" / "*_gaia.csv")))
+                    str(_gaia_dir / "*_gaia.csv")))
             if _gaia_csvs_ep:
                 _gdf_parts = [_pd.read_csv(p) for p in _gaia_csvs_ep]
                 _gdf = (_pd.concat(_gdf_parts, ignore_index=True)

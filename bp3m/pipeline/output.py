@@ -7,6 +7,7 @@ writing supplementary products (e.g. FITS tables, region files).
 
 from __future__ import annotations
 
+from bp3m.gaia_release import subdir as _gaia_subdir   # 12-02: <field>/Gaia (DR3) or <field>/Gaia_dr4 (DR4)
 from pathlib import Path
 
 import numpy as np
@@ -21,7 +22,7 @@ def print_field_summary(output_dir: Path, field_name: str) -> None:
     """
     root = Path(output_dir) / field_name
     bp3m_dir = root / "BP3M_results"
-    gaia_csv = root / "Gaia" / f"{field_name}_gaia.csv"
+    gaia_csv = root / _gaia_subdir() / f"{field_name}_gaia.csv"
 
     print(f"\n{'='*55}")
     print(f"Field: {field_name}")

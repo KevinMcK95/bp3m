@@ -109,6 +109,11 @@ def use_recorded(run_config_path, stage: str = 'stage', required: bool = False) 
         cfg = json.loads(p.read_text())
     except Exception as e:
         raise SystemExit(f'{stage}: cannot read {p}: {e}')
+    from bp3m import gaia_release as _gr
+    _rec_rel = cfg.get('gaia_release', 'dr3')         # run_configs before 12-02 are DR3
+    if _rec_rel != _gr.current().name:
+        raise SystemExit(f"{stage}: {p} is a Gaia {_rec_rel.upper()} alignment but this process uses Gaia "
+                         f"{_gr.current().name.upper()}; its match files are never reused across releases")
     if not cfg.get('match_files'):
         if required:
             raise SystemExit(f'{stage}: {p} records no match_files')
@@ -197,11 +202,22 @@ def _read_json(p):
         return None
 
 
+def _refuse_unkeyed_on_dr4(what: str):
+    """12-02: the unkeyed (legacy) match files are DR3 products; a DR4 process reads only keyed files of its own key (which
+    carries gaia_release) or the files recorded by a DR4 alignment."""
+    from bp3m import gaia_release as _gr
+    if _gr.current().name != 'dr3':
+        raise SystemExit(f"Gaia {_gr.current().name.upper()}: no cross-match selection (or --legacy_match_files) would read the "
+                         f"unkeyed DR3 {what} files; DR4 uses keyed files of its own key or a DR4 alignment's record")
+
+
 def path(img_dir, what: str = 'matched') -> Path:
     """The file `what` (matched / transformation / status / source_quality) of this HST image under the process selection.
     A file that does not exist for the selection is returned as a non-existent path (callers test .exists() as before)."""
     img_dir = Path(img_dir)
     m = mode()
+    if m in (None, 'legacy'):
+        _refuse_unkeyed_on_dr4(what)
     if m == 'recorded':
         rec = (recorded().get('images') or {}).get(img_dir.name)
         if rec is None or not rec.get(what):
@@ -223,6 +239,8 @@ def field_path(field_dir, base: str) -> Path:
     """Field-level validation product (cross_match_catalog / magnitude_zp_offsets) under the process selection."""
     field_dir = Path(field_dir)
     m = mode()
+    if m in (None, 'legacy') or (m == 'params' and os.environ.get(ENV_PARAMS + '_FIELD') == 'legacy'):
+        _refuse_unkeyed_on_dr4(base)
     if m == 'recorded':
         f = (recorded().get('field_files') or {}).get(base)
         return Path(f) if f else field_dir / f'.no_recorded_{base}'

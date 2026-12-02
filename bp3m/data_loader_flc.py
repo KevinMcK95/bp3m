@@ -30,6 +30,7 @@ by load_image_data() so the existing loader can read it if needed.
 
 from __future__ import annotations
 
+from bp3m.gaia_release import subdir as _gaia_subdir   # 12-02: <field>/Gaia (DR3) or <field>/Gaia_dr4 (DR4)
 import glob
 import json
 import os
@@ -128,18 +129,28 @@ def resolve_gaia_csvs(field_path):
         missing = [p for p in _ov if not Path(p).exists()]
         if missing:
             raise FileNotFoundError(f"Gaia override file(s) missing: {missing}")
+        from .gaia_release import check_stamp as _gr_check
+        for p in _ov:
+            _gr_check(p, 'Gaia override table')       # 12-02: never a DR3 table in a DR4 run (or the reverse)
         return [Path(p) for p in _ov], False
+    from .gaia_release import current as _gr_current, check_stamp as _gr_check
+    _dr4 = _gr_current().name == 'dr4'
     field_path = Path(field_path)
-    gaia_dir = field_path / "Gaia"
+    gaia_dir = field_path / _gaia_subdir()
     sidecar = gaia_dir / f"{field_path.name}_gaia_files.json"
     if sidecar.exists():
         try:
             paths = [Path(p) for p in json.loads(sidecar.read_text())]
             paths = [p for p in paths if p.exists()]
             if paths:
+                for p in paths:
+                    _gr_check(p, 'field Gaia table')
                 return paths, True
         except (json.JSONDecodeError, OSError):
             pass
+    if _dr4:
+        # 12-02: DR4 reads exactly the run's list, never a directory glob (no fallback data)
+        raise FileNotFoundError(f"Gaia DR4: no usable file list {sidecar} (run the Gaia download step)")
     return ([Path(f) for f in sorted(glob.glob(str(gaia_dir / "*_gaia.csv")))],
             False)
 
@@ -793,7 +804,7 @@ def load_image_data_flc(data_root, field_name: str,
     data_root  = Path(data_root)
     field_path = data_root / field_name
     hst_root   = field_path / "HST" / "mastDownload" / "HST"
-    gaia_dir   = field_path / "Gaia"
+    gaia_dir   = field_path / _gaia_subdir()
 
     if not hst_root.exists():
         raise FileNotFoundError(f"HST image directory not found: {hst_root}")

@@ -15,6 +15,7 @@ of the pipeline.
 
 from __future__ import annotations
 
+from bp3m.gaia_release import subdir as _gaia_subdir   # 12-02: <field>/Gaia (DR3) or <field>/Gaia_dr4 (DR4)
 import sys
 from pathlib import Path
 from typing import Optional
@@ -480,7 +481,7 @@ def run_alignment(  # noqa: C901
             _gm_check_anchors(_anchor_paths)      # explicit files must exist (and be the model copy's own): no silent drop
         else:
             from .qso_vetting import find_qso_anchors
-            _p = find_qso_anchors(Path(output_dir) / field_name / 'Gaia', field_name)
+            _p = find_qso_anchors(Path(output_dir) / field_name / _gaia_subdir(), field_name)
             _anchor_paths = [_p] if _p is not None and _p.exists() else []
         _anchor_paths_used = list(_anchor_paths)
         if _anchor_paths:
