@@ -77,7 +77,10 @@ RELEASES = {
                    required_model='release=dr4;zp=tpb;inflate=1.165',
                    provisional=('error inflation x1.165 uniform (interim, user 12-02; DR4 systematics model pending)',
                                 'quality rule quality_flag=0 & ruwe<=1.4 (D4 fraction-matching thresholds pending)',
-                                'no colour-excess (C*) cut (DR4 C colour trend not yet calibrated)')),
+                                'no colour-excess (C*) cut (DR4 C colour trend not yet calibrated)',
+                                'telescope calibrations (HST GDC / noise model / floors, Euclid camera / error model) are the DR3 '
+                                'v3j2cand-era ones (user 12-02: good enough for initial DR4 tests; rebuilt after the DR4 tables and '
+                                'DR4 Gaia systematics models)')),
 }
 
 # DR4 quality / selection rule (PROVISIONAL until the D4 fraction-matching study)
