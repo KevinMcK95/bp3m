@@ -913,17 +913,26 @@ def download_gaia(
     # Renumber for display now that total count is known.
     n_total = len(args)
     area = search_width * search_height * abs(np.cos(np.deg2rad(dec)))
-    print(f"  Total query bins: {n_total}  (full area {area:.4f} deg²)")
     args = [(*a[:6], i+1, n_total, *a[8:]) for i, a in enumerate(args)]
-
-    if n_total > 1 and n_processes > 1:
-        workers = min(n_total, 20, n_processes * 2)
-        with Pool(workers) as pool:
-            chunks = pool.map(_query_mag_bin, args)
+    from . import download_gaia_dr4_local as _lq
+    _access = {'gaia_access': 'tap', 'gaia_tap_server': gaia_tap_server or 'heidelberg (default)'}
+    if is_dr4 and _lq.enabled():
+        # 12-02: the local Parquet copy, the SAME rows / columns as the TAP bins' union (validated on Leo I: every cell identical)
+        print(f"  Access:  LOCAL Parquet copy {os.environ[_lq.ENV]} (no TAP; one read of the box, G bins' union applied)")
+        _access = _lq.provenance()
+        df = _lq.query_box(ra, dec, search_width, search_height, min_gmag, _max_gmag,
+                           f"{_DR4_ASTROMETRY_COLS}, {_DR4_PHOTOMETRY_COLS}, {_DR4_FLAGS_COLS}, {_DR4_DSC_COLS}",
+                           mag_col=_DR4_MAG_COL.split('.', 1)[1])
     else:
-        chunks = [_query_mag_bin(a) for a in args]
+        print(f"  Total query bins: {n_total}  (full area {area:.4f} deg²)")
+        if n_total > 1 and n_processes > 1:
+            workers = min(n_total, 20, n_processes * 2)
+            with Pool(workers) as pool:
+                chunks = pool.map(_query_mag_bin, args)
+        else:
+            chunks = [_query_mag_bin(a) for a in args]
 
-    df = pd.concat(chunks, ignore_index=True)
+        df = pd.concat(chunks, ignore_index=True)
     df = df.drop_duplicates(subset=['source_id'])
     print(f"  Raw stars before quality filter: {len(df)}")
 
@@ -936,7 +945,7 @@ def download_gaia(
             raw_meta.unlink()
         raw.to_csv(raw_path, index=False)
         raw_meta.write_text(json.dumps(_gr.stamp(dict(current_meta, n_rows=int(len(raw)), content='raw all_source_astrometry '
-                                                      'rows in the box (all pipelines and quality flags)'), rel), indent=2))
+                                                      'rows in the box (all pipelines and quality flags)', **_access), rel), indent=2))
         df, dr4_stats = dr4_select(raw)
         print(f"  DR4 raw rows: {dr4_stats['n_raw']:,}; dropped not-AGIS {dr4_stats['dropped_not_agis']:,}, "
               f"AGIS quality_flag!=0 {dr4_stats['dropped_agis_quality_flag_nonzero']:,}, no G {dr4_stats['dropped_agis_q0_no_g']:,}; "
@@ -956,7 +965,7 @@ def download_gaia(
 
     df.to_csv(out_path, index=False)
     # every query of this download passed _check_not_truncated (row-limit guard, 2026-10-05)
-    _final_meta = dict(current_meta, row_limit_verified=True, n_rows=int(len(df)))
+    _final_meta = dict(current_meta, row_limit_verified=True, n_rows=int(len(df)), **(_access if is_dr4 else {}))
     if dr4_stats is not None:
         _final_meta.update(dr4_selection=dr4_stats, raw_table=raw_path.name)
     meta_path.write_text(json.dumps(_final_meta, indent=2))
@@ -1095,6 +1104,12 @@ def _download_candidates_dr4(kind, ra, dec, search_width, search_height, output_
             return pd.read_csv(out_path, dtype={'source_id': 'int64'})
         print(f"[Gaia] Cached DR4 {kind}_candidates sidecar differs -- re-downloading")
     print(f"\n[Gaia] Downloading DR4 {kind}_candidates for {field_name}...")
+    from . import download_gaia_dr4_local as _lq
+    if _lq.enabled():
+        # 12-02: local Parquet copy, the same rows / columns as the TAP join (validated on Leo I: 252 QSO / 153 galaxy, identical)
+        result = _lq.query_candidates_box(kind, ra, dec, search_width, search_height, cols)
+        _acc = _lq.provenance(('all_source_astrometry', f'{kind}_candidates'))
+        return _finish_candidates_dr4(result, kind, out_path, meta_path, meta, _acc)
     import time as _time
     last = None
     for attempt in range(_QUERY_RETRIES):        # transient archive errors (Heidelberg 502 proxy errors on 12-02)
@@ -1108,13 +1123,18 @@ def _download_candidates_dr4(kind, ra, dec, search_width, search_height, output_
                 _time.sleep(30 * (attempt + 1))
     else:
         raise RuntimeError(f"DR4 {kind}_candidates download failed for {field_name}: {last}") from last
+    return _finish_candidates_dr4(result, kind, out_path, meta_path, meta,
+                                  {'gaia_access': 'tap', 'gaia_tap_server': gaia_tap_server or 'heidelberg (default)'})
+
+
+def _finish_candidates_dr4(result, kind, out_path, meta_path, meta, access):
     result = _add_secular_aberration(result, release='dr4')
     result['gaia_release'] = 'dr4'
     result = result.sort_values('source_id', kind='mergesort').reset_index(drop=True)
     if meta_path.exists():
         meta_path.unlink()
     result.to_csv(out_path, index=False)
-    meta_path.write_text(json.dumps(dict(meta, n_rows=int(len(result)), row_limit_verified=True), indent=2))
+    meta_path.write_text(json.dumps(dict(meta, n_rows=int(len(result)), row_limit_verified=True, **access), indent=2))
     print(f"  DR4 {kind}_candidates: {len(result)} sources → {out_path}")
     return result
 

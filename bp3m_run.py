@@ -133,6 +133,10 @@ def _parse_args():
                         '12-02): gaiadr4.all_source_astrometry AGIS rows (quality_flag=0; 2p + 6p) + photometry / flags, in '
                         '<field>/Gaia_dr4/, interim model release=dr4;zp=tpb;inflate=1.165, results in BP3M_results_dr4 / '
                         '<suffix>_dr4.  dr3 reproduces the DR3 pipeline bit for bit (<field>/Gaia/, BP3M_results).')
+    g.add_argument('--gaia_dr4_local', type=str, default=None, metavar='ROOT',
+                   help='Read Gaia DR4 from the LOCAL Parquet copy at ROOT instead of a TAP server (env GAIA_DR4_ROOT; ours: '
+                        '/bootes_raid6/users/kmckinnon/gaia_dr4).  Same rows and columns as the TAP download (validated on Leo I, '
+                        '12-02); never falls back to TAP.  DR4 only: a hard error with --gaia_release dr3.')
     g.add_argument('--source_table', type=str, default=None,
                    help='Gaia TAP source table (default: the release\'s, gaiadr3.gaia_source for DR3; DR4 accepts only its own)')
     g.add_argument('--sigma_flux_excess', type=float, default=3.0,
@@ -1023,6 +1027,13 @@ def main():
     from bp3m import gaia_release as _gr
     _REL = _gr.set_current(getattr(args, 'gaia_release', None) or os.environ.get(_gr.ENV) or _gr.DEFAULT)
     args.gaia_release = _REL.name
+    if getattr(args, 'gaia_dr4_local', None):
+        # 12-02: local DR4 Parquet copy instead of TAP (bp3m.pipeline.download_gaia_dr4_local); before any worker pool exists
+        if _REL.name != 'dr4':
+            raise SystemExit('--gaia_dr4_local is a Gaia DR4 option; the run uses Gaia DR3')
+        if not Path(args.gaia_dr4_local).is_dir():
+            raise SystemExit(f'--gaia_dr4_local {args.gaia_dr4_local}: not a directory')
+        os.environ['GAIA_DR4_ROOT'] = str(Path(args.gaia_dr4_local).resolve())
     if args.source_table is None:
         args.source_table = _REL.source_table
     if _REL.name == 'dr4':

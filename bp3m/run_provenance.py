@@ -44,6 +44,7 @@ MANAGED_ENV = frozenset((
     'BP3M_HST_NOISE_UNCOVERED_FLOOR', 'BP3M_HST_PRIOR_MODEL', 'BP3M_HST_SIBLING_PRIOR', 'BP3M_TELESCOPES',
     'BP3M_GAIA_ONLY_STARS', 'BP3M_GAIA_ONLY_CENTRE', 'BP3M_GAIA_ONLY_RADIUS_DEG', 'BP3M_GAIA_ONLY_VETO_MISSING',
     'BP3M_ACK_LEGACY_REFERENCE_DOMAIN',
+    'GAIA_DR4_ROOT',                # 12-02: local Gaia DR4 Parquet copy instead of TAP (bp3m_run --gaia_dr4_local)
     'BP3M_GAIA_RELEASE',            # 12-02: recorded as run_config gaia_release; downstream stages adopt it (gaia_release.adopt_upstream)
     'BP3M_NO_GAIA_FIELD_MODES',     # 11-30: explicit opt-out of the required Gaia field modes (gaia_model.require_field_modes)
     # 11-29 (decision 9): the cross-match file selection (bp3m.match_files; recorded as run_config 'match_files')
