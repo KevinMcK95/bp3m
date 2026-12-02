@@ -451,7 +451,7 @@ def _load_all_detections(field_dir: Path,
     # measures only small residual ZPs rather than large spurious offsets that
     # arise when matching across long time baselines using all faint sources.
     # Convention: mag_norm = mag_st_gdc + cross_image_zp  →  add (not subtract).
-    zp_df = _load_zp_offsets(field_dir)
+    zp_df, zp_path = _load_zp_offsets(field_dir, with_path=True)
     zp_legacy: dict[str, float] = {}
     _apply_pre_zp = False
     if zp_df is not None and 'cross_image_zp' in zp_df.columns:
@@ -462,7 +462,7 @@ def _load_all_detections(field_dir: Path,
         if zp_legacy:
             _apply_pre_zp = True
             n_zp = sum(1 for v in zp_legacy.values() if abs(v) > 0.2)
-            print(f"  Pre-ZP from magnitude_zp_offsets.csv: {len(zp_legacy)} images, "
+            print(f"  Pre-ZP from {zp_path.name}: {len(zp_legacy)} images, "     # 12-02: the file actually read (keyed per run)
                   f"{n_zp} with |ZP| > 0.2 mag")
 
     # Load alpha (chi2 inflation) factors per sub-image from image_transformations.csv
@@ -1029,12 +1029,12 @@ def _infer_poly_order(n_r: int) -> int:
     raise ValueError(f"Cannot infer poly_order from N_R={n_r}")
 
 
-def _load_zp_offsets(field_dir: Path) -> Optional[pd.DataFrame]:
-    """Load magnitude_zp_offsets.csv if present."""
+def _load_zp_offsets(field_dir: Path, with_path: bool = False):
+    """Load the run's magnitude_zp_offsets file if present (keyed by the run key, or the one recorded by the alignment;
+    11-29).  with_path=True -> (df or None, path)."""
     path = __import__('bp3m.match_files', fromlist=['path']).field_path(field_dir, 'magnitude_zp_offsets')      # 11-29: keyed by the run key
-    if path.exists():
-        return pd.read_csv(path)
-    return None
+    df = pd.read_csv(path) if path.exists() else None
+    return (df, path) if with_path else df
 
 
 def _compute_gaia_zp_per_image(hst_root: Path, image_names: list[str]) -> dict[str, float]:

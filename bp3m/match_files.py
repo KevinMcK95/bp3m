@@ -243,7 +243,14 @@ def field_path(field_dir, base: str) -> Path:
         _refuse_unkeyed_on_dr4(base)
     if m == 'recorded':
         f = (recorded().get('field_files') or {}).get(base)
-        return Path(f) if f else field_dir / f'.no_recorded_{base}'
+        if not f:
+            return field_dir / f'.no_recorded_{base}'
+        f = Path(f)
+        if not f.is_absolute():         # recorded relative to the data root (the alignment's cwd), whatever this process's cwd
+            f = field_dir.parent / f
+        if not f.exists():              # 12-02: a recorded field product that vanished is an error, never a silent "no ZPs"
+            raise SystemExit(f'recorded {base} file {f} (alignment {os.environ.get(ENV_RECORD)}) is missing')
+        return f
     if m == 'params':
         rk = os.environ.get(ENV_PARAMS + '_FIELD')
         if rk == 'legacy':
