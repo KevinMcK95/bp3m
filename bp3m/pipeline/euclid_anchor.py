@@ -167,7 +167,7 @@ def frame_difference(t1, t2, x, y, x1=None, y1=None):
 _G_COLS = ('source_id', 'SOURCE_ID', 'ra', 'dec', 'ra_error', 'dec_error', 'parallax', 'parallax_error', 'pmra', 'pmra_error',
            'pmdec', 'pmdec_error', 'ra_dec_corr', 'ra_parallax_corr', 'ra_pmra_corr', 'ra_pmdec_corr', 'dec_parallax_corr',
            'dec_pmra_corr', 'dec_pmdec_corr', 'parallax_pmra_corr', 'parallax_pmdec_corr', 'pmra_pmdec_corr', 'gmag', 'ref_epoch',
-           'astrometric_params_solved')
+           'astrometric_params_solved', 'gaia_release')
 
 
 def load_gaia(paths) -> pd.DataFrame:
@@ -206,8 +206,18 @@ def gaia_at_epoch(G: pd.DataFrame, t_jyear: float, tele_xyz):
         C[:, i, j] = C[:, j, i] = v
     U = np.zeros((n, 2, 5))
     U[:, 0, 0] = 1; U[:, 1, 1] = 1; U[:, 0, 2] = dt; U[:, 1, 3] = dt; U[:, 0, 4] = p_ra; U[:, 1, 4] = p_de
+    if _gr_table(G) == 'dr4':
+        # 12-02 (user: DR4 corrections everywhere): the DR4 interim model (x 1.165 on every error; the parallax is already the tpb
+        # copy's).  DR3 runs are unchanged (their production model copies carry the corrected errors in the table).
+        from bp3m.gaia_model import inflate as _inflate, DR4_INTERIM
+        _inflate(C, np.zeros(n, bool), np.zeros(n, bool), model=DR4_INTERIM)
     Ct = np.einsum('nij,njk,nlk->nil', U, C, U)
     return ra, de, Ct
+
+
+def _gr_table(G):
+    from bp3m.gaia_release import table_release
+    return table_release(G)
 
 
 # ── Euclid reference sources ──────────────────────────────────────────────────

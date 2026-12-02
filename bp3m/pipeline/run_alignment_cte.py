@@ -36,6 +36,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from bp3m.pipeline import result_dirs as _RD   # 12-02: v1 / v2 / cross-match names of the release's (or named) chain
 
 import numpy as np
 from tqdm import tqdm as _tqdm
@@ -590,7 +591,7 @@ def _load_full_catalog_df_all_filters(data_root, field_name: str):
     import pandas as pd
     from pathlib import Path as _Path
 
-    xmatch_dir = _Path(data_root) / field_name / 'hst_xmatch'
+    xmatch_dir = _Path(data_root) / field_name / _RD.xmatch()
     mcat_path  = xmatch_dir / 'master_combined_v2.csv'
     det_files  = sorted(xmatch_dir.glob('detections_*.csv'))
 
@@ -1869,7 +1870,7 @@ def _compute_warmstart_field_pm(
     Returns (pmra_mean, pmdec_mean) in mas/yr, or None if insufficient data.
     """
     import pandas as _pd
-    mcat_path = (Path(data_root) / field_name / 'hst_xmatch'
+    mcat_path = (Path(data_root) / field_name / _RD.xmatch()
                  / 'master_combined_v2.csv')
     if not mcat_path.exists():
         return None
@@ -2803,7 +2804,7 @@ def _warm_start_cte_residuals(
     # including HST-only stars that lack Gaia priors.  Key: rounded PM pair.
     sigma_lookup: dict[str, float] = {}
     if data_root is not None and field_name is not None:
-        mcat_path = (Path(data_root) / field_name / 'hst_xmatch'
+        mcat_path = (Path(data_root) / field_name / _RD.xmatch()
                      / 'master_combined_v2.csv')
         if mcat_path.exists():
             _mc = _pd.read_csv(mcat_path,
@@ -3490,7 +3491,7 @@ def _plot_cte_diagnostics(output_dir: Path, cte_params: dict,
 
         field_dir  = output_dir.parent
         hst_root   = field_dir / 'HST' / 'mastDownload' / 'HST'
-        master_csv = field_dir / 'hst_xmatch' / 'master_combined_v2.csv'
+        master_csv = field_dir / _RD.xmatch() / 'master_combined_v2.csv'
         if astrom_csv is None:
             astrom_csv = output_dir / 'stellar_astrometry.csv'
         if not master_csv.exists():
@@ -4653,7 +4654,8 @@ def run_alignment_cte(
     from .run_alignment import _save_results
 
     data_root  = Path(output_dir)
-    output_cte = data_root / field_name / "BP3M_cte_results"
+    _RD.ensure_for_field(data_root / field_name)   # 12-02: the release's (or the caller's) v1 / v2 / cross-match chain
+    output_cte = data_root / field_name / ("BP3M_cte_results" + _RD.suffix_of(_RD.v1()))   # 12-02: DR4 / suffixed chain -> own dir
     output_cte.mkdir(parents=True, exist_ok=True)
 
     # Remove stale convergence CSV so each run starts fresh
@@ -4669,7 +4671,7 @@ def run_alignment_cte(
 
     # 11-28 (A7): every setting of the alignment this run warm-starts from (BP3M_results): GDC correction + table, floor,
     # prior widths, 8p layout, Gaia model / files, HST noise / prior / sibling, environment + model files
-    _inh = inherit_alignment_settings(data_root / field_name / "BP3M_results", 'bp3m-cte', pos_err_floor=pos_err_floor,
+    _inh = inherit_alignment_settings(data_root / field_name / _RD.v1(), 'bp3m-cte', pos_err_floor=pos_err_floor,
                                       legacy_floor=0.05)
     pos_err_floor = _inh['pos_err_floor']
 
@@ -4716,7 +4718,7 @@ def run_alignment_cte(
     print(f"  t_launch = {t_launch_yr:.4f} yr (ACS launch 2002-03-01)")
 
     # ── Inject v1/v2 BP3M transformation as warm start ────────────────────────
-    v1_bp3m_dir   = data_root / field_name / "BP3M_results"
+    v1_bp3m_dir   = data_root / field_name / _RD.v1()
     v1_xform_path = v1_bp3m_dir / "image_transformations.csv"
     v1_abcd: dict[str, np.ndarray] = {}
     if v1_xform_path.exists():
@@ -5028,7 +5030,7 @@ def run_alignment_cte(
             print(f"  WARNING: standard plots failed — {exc}")
 
         # ── CTE-specific diagnostic plots ─────────────────────────────────────
-        before_npz = data_root / field_name / "BP3M_v2_results" / "detections_catalog.npz"
+        before_npz = data_root / field_name / _RD.v2() / "detections_catalog.npz"
         after_npz  = output_cte / "detections_catalog_cte.npz"
         try:
             _plot_cte_diagnostics(
@@ -5156,7 +5158,8 @@ def run_alignment_joint_cte(
     from .run_alignment import _save_results
 
     data_root  = Path(output_dir)
-    output_dir_joint = data_root / field_name / "BP3M_joint_cte_results"
+    _RD.ensure_for_field(data_root / field_name)   # 12-02: the release's (or the caller's) v1 / v2 / cross-match chain
+    output_dir_joint = data_root / field_name / ("BP3M_joint_cte_results" + _RD.suffix_of(_RD.v1()))   # 12-02: own dir per chain
     output_dir_joint.mkdir(parents=True, exist_ok=True)
 
     print("\n" + "─" * 60)
@@ -5168,8 +5171,8 @@ def run_alignment_joint_cte(
 
     # 11-28: the HST noise / prior model / sibling prior of the alignment this run warm-starts from (the same v2-then-v1
     # choice as the warm start below)
-    _ws_dir = next((d for d in (data_root / field_name / "BP3M_v2_results", data_root / field_name / "BP3M_results")
-                    if (d / "image_transformations.csv").exists()), data_root / field_name / "BP3M_results")
+    _ws_dir = next((d for d in (data_root / field_name / _RD.v2(), data_root / field_name / _RD.v1())
+                    if (d / "image_transformations.csv").exists()), data_root / field_name / _RD.v1())
     # 11-28 (A7): every alignment setting of the warm-start run (see inherit_alignment_settings)
     _inh = inherit_alignment_settings(_ws_dir, 'bp3m-joint-cte', pos_err_floor=pos_err_floor, legacy_floor=5e-3)
     pos_err_floor = _inh['pos_err_floor']
@@ -5227,8 +5230,8 @@ def run_alignment_joint_cte(
     # starting from them gives Δr ≈ 0 in Phase [2/4] and suppresses the (r, μ_pop)
     # Schur coupling that corrupts μ_pop when starting from the coarser v1 solution.
     _init_sources = [
-        (data_root / field_name / "BP3M_v2_results" / "image_transformations.csv", "v2"),
-        (data_root / field_name / "BP3M_results"    / "image_transformations.csv", "v1"),
+        (data_root / field_name / _RD.v2() / "image_transformations.csv", "v2"),
+        (data_root / field_name / _RD.v1()    / "image_transformations.csv", "v1"),
     ]
     v1_abcd: dict[str, np.ndarray] = {}
     for _xform_path, _label in _init_sources:
@@ -5357,7 +5360,7 @@ def run_alignment_joint_cte(
     # Gaia rows: read pmra_xmatch from master CSV (NaN in gaia_catalog in memory).
     # HST-only rows: pmra_xmatch is already in gaia_catalog; read sigma_pmdec_xmatch
     # from master CSV via rounded-PM key lookup for the quality cut.
-    _mcat_path   = data_root / field_name / 'hst_xmatch' / 'master_combined_v2.csv'
+    _mcat_path   = data_root / field_name / _RD.xmatch() / 'master_combined_v2.csv'
     _init_radius = member_sigma_clip * max(sigma_pm, pm_sys_floor)
     _mu_ra, _mu_dec = float(mu_pop_prior[0]), float(mu_pop_prior[1])
     if _mcat_path.exists():
@@ -5436,10 +5439,10 @@ def run_alignment_joint_cte(
     #   stars in its Schur complement, not just alignment stars).  Without this,
     #   Lambda_r in Phase [2/4] differs from v2's and sub-solve A gives Δr≈1.2
     #   instead of ≈0.
-    _v2_uff_path = data_root / field_name / "BP3M_v2_results" / "use_for_fit.npz"
-    _v2_ufa_path = data_root / field_name / "BP3M_v2_results" / "use_for_astrom.npz"
-    _v2_si_path  = data_root / field_name / "BP3M_v2_results" / "star_indices.npz"
-    _v2_sa_path  = data_root / field_name / "BP3M_v2_results" / "stellar_astrometry.csv"
+    _v2_uff_path = data_root / field_name / _RD.v2() / "use_for_fit.npz"
+    _v2_ufa_path = data_root / field_name / _RD.v2() / "use_for_astrom.npz"
+    _v2_si_path  = data_root / field_name / _RD.v2() / "star_indices.npz"
+    _v2_sa_path  = data_root / field_name / _RD.v2() / "stellar_astrometry.csv"
     if all(p.exists() for p in [_v2_uff_path, _v2_si_path, _v2_sa_path]):
         _v2_uff = np.load(_v2_uff_path)
         _v2_ufa = np.load(_v2_ufa_path) if _v2_ufa_path.exists() else None

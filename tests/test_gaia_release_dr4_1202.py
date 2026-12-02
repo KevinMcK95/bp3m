@@ -242,7 +242,8 @@ def test_hst_gaia_cross_match_reads_release_folder(monkeypatch, tmp_path):
     for sub, sid, rel in (('Gaia', 1 << 7, 'dr3'), ('Gaia_dr4', 2 << 7, 'dr4')):
         d = tmp_path / 'F' / sub; d.mkdir(parents=True)
         p = d / 'F_box_G0.0_gaia.csv'
-        pd.DataFrame(dict(source_id=[sid], ref_epoch=[GR.get(rel).ref_epoch], **cols)).to_csv(p, index=False)
+        extra = dict(tentative_parallax_bias=[0.02]) if rel == 'dr4' else {}
+        pd.DataFrame(dict(source_id=[sid], ref_epoch=[GR.get(rel).ref_epoch], **cols, **extra)).to_csv(p, index=False)
         if rel == 'dr4':
             p.with_suffix('.query.json').write_text(json.dumps(GR.stamp({'adql': 'x'}, 'dr4')))
     for rel, sid in (('dr3', 1 << 7), ('dr4', 2 << 7)):

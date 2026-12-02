@@ -120,6 +120,62 @@ def results_name(base: str, rel: "str | Release | None" = None) -> str:
     return base if (not tag or base.endswith(tag)) else base + tag
 
 
+def recorded(cfg: "dict | None") -> str:
+    """Release recorded by an alignment's run_config.json; a run_config without the key predates 12-02 and is DR3."""
+    return str((cfg or {}).get(STAMP_KEY) or 'dr3').strip().lower()
+
+
+def adopt_upstream(cfg: "dict | None", stage: str, upstream: str) -> Release:
+    """12-02 (user): a downstream stage (bp3m-v2, pop fits v1 / v2 / rotation, CTE, egsf, ...) runs on the Gaia release of the
+    alignment it reads -- the one recorded in that run_config.json -- unless the user explicitly asked for one
+    (BP3M_GAIA_RELEASE / --gaia_release), which must then agree (a release change needs its own alignment: hard error).
+    Sets the process-wide release (environment: workers inherit it; call before any worker pool) and returns it.
+    cfg None (no upstream alignment) leaves the release as it is."""
+    if cfg is None:
+        return current()
+    rec = get(recorded(cfg))
+    exp = os.environ.get(ENV)
+    if exp and get(exp).name != rec.name:
+        raise SystemExit(f"{stage}: Gaia release {get(exp).name.upper()} was requested ({ENV} / --gaia_release) but the {upstream} "
+                         f"alignment ran on Gaia {rec.name.upper()}; DR3 and DR4 products are never mixed -- use that "
+                         f"release, or point at an alignment of the release you want")
+    if not exp:
+        print(f"  {stage}: Gaia {rec.name.upper()} (the release recorded by the {upstream} alignment)")
+    set_current(rec.name)
+    return rec
+
+
+def default_upstream(field_dir, base: str = 'BP3M_results') -> str:
+    """Upstream results directory when the user names none.  An explicitly requested release picks its own name
+    (BP3M_results / BP3M_results_dr4); otherwise the default release's directory if it exists, else the other release's;
+    neither exists -> the default release's name (the caller reports it missing).  Printed whenever it is not obvious."""
+    from pathlib import Path as _P
+    exp = os.environ.get(ENV)
+    if exp:
+        return results_name(base, exp)
+    names = [results_name(base, DEFAULT)] + [results_name(base, r) for r in sorted(RELEASES) if r != DEFAULT]
+    names = list(dict.fromkeys(names))
+    hits = [n for n in names if (_P(field_dir) / n).is_dir()]
+    if hits and hits[0] != names[0]:
+        print(f"  no {names[0]} in {_P(field_dir).name}: using {hits[0]} (no release requested; its run_config sets the release)")
+    elif len(hits) > 1:
+        print(f"  {_P(field_dir).name}: {', '.join(hits)} exist; using {hits[0]} (default release {DEFAULT.upper()}); "
+              f"pass the directory name or --gaia_release to choose")
+    return hits[0] if hits else names[0]
+
+
+def table_release(df, default: "str | None" = None) -> str:
+    """12-02: the release of a Gaia TABLE from its stamp column (download_gaia writes gaia_release on every DR4 row; DR3 tables have
+    none).  A table without the column -> `default` (None: the process release).  Mixed releases are a hard error."""
+    if df is not None and 'gaia_release' in getattr(df, 'columns', ()):
+        v = set(df['gaia_release'].dropna().astype(str).str.strip().str.lower())
+        if len(v) > 1:
+            raise ValueError(f'Gaia table mixes releases {sorted(v)}')
+        if v:
+            return get(v.pop()).name
+    return get(default).name if default is not None else current().name
+
+
 def stamp(meta: dict, rel: "str | Release | None" = None) -> dict:
     """Return meta with the release stamp and tables added.  DR3 sidecars stay UNSTAMPED (unchanged keys, so every existing DR3
     cache still validates and DR3 runs stay bit-identical); unstamped = DR3 by definition."""

@@ -297,6 +297,7 @@ def _export_one(args):
     d = Path(indv_dir)
     try:
         rc = json.loads((d / 'run_config.json').read_text())
+        __import__('bp3m.gaia_release', fromlist=['adopt_upstream']).adopt_upstream(rc, 'residual_export', d.name)   # 12-02
         n = export_gdc_labels(d, field_name, data_root, d.name,
                               pos_corr_model=rc.get('pos_corr_model'), pos_corr_table=rc.get('pos_corr_table'))
         return d.name, n, None

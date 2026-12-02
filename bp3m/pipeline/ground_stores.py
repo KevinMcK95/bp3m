@@ -39,6 +39,7 @@ class CFHTStore:
     half_deg = 0.75               # MegaCam mosaic half-size: per-HST-image exposure gate (gaia-model MEGACAM_HALF_DEG)
 
     def __init__(self, cfht_dir):
+        _refuse_dr3_ground_on_dr4('cfht', cfht_dir)
         self.root = Path(cfht_dir)
 
     def inventory(self, ra, dec, radius_deg):
@@ -100,6 +101,7 @@ class LSSTStore:
     pos_floor_mas = 5.0           # added in quadrature to the catalogue covariance
 
     def __init__(self, field_root):
+        _refuse_dr3_ground_on_dr4('lsst', field_root)
         from ground_to_gaia_xmatch.instruments.lsst import LSSTInstrument
         self.root = Path(field_root)
         self.inst = LSSTInstrument(self.root)
@@ -219,6 +221,16 @@ class LSSTStore:
 
     def image_meta(self, unit, det):
         return dict(instrument='LSST', detector='LSSTCAM', filter=self.band(unit))
+
+
+def _refuse_dr3_ground_on_dr4(label, root):
+    """12-02 (user: no DR3 systematics on DR4): the CFHT / LSST stores hold ground_to_gaia_xmatch alignments made on <field>/Gaia
+    (DR3) with the DR3 Fabricius + VB21 error model; their bulk posteriors are image priors in the joint solve.  A DR4 run refuses
+    them until the ground cross-match is rerun on DR4 (the ground matching itself is left alone, user 10-01)."""
+    from bp3m.gaia_release import is_dr4
+    if is_dr4():
+        raise SystemExit(f'{label} store {root}: aligned on Gaia DR3 (ground_to_gaia_xmatch reads <field>/Gaia); a Gaia DR4 run '
+                         f'cannot use it -- run without --use_{label} or set BP3M_GAIA_RELEASE=dr3')
 
 
 def _is_num(v) -> bool:

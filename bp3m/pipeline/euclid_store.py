@@ -124,6 +124,10 @@ def _propagate(G, mjd_mid, pos_km):
     # propagated position error (diagonal approximation; the init only needs weights)
     sg = np.sqrt(G.ra_error.to_numpy(float) ** 2 + (G.pmra_error.to_numpy(float) * dt) ** 2
                  + (G.parallax_error.to_numpy(float) * np.hypot(Pa, Pd)) ** 2)
+    from bp3m.gaia_release import table_release as _trel
+    if _trel(G) == 'dr4':                       # 12-02: DR4 interim x 1.165 (init weights only)
+        from bp3m.gaia_model import GaiaModel, DR4_INTERIM
+        sg = sg * GaiaModel.parse(DR4_INTERIM).inflate_factor
     return gra, gde, sg
 
 
@@ -363,6 +367,9 @@ def resolve_euclid_gaia_model(cli_value, root):
     pj = Path(root) / 'prep.json'
     if pj.exists():
         rec = json.loads(pj.read_text()).get('gaia_model')
+        from bp3m.gaia_release import is_dr4 as _is_dr4
+        if _is_dr4() and str(rec) != str(gm):    # 12-02: a DR4 run never adopts a prep that does not record the DR4 tpb tables
+            raise SystemExit(f'Euclid store {root}: prep.json gaia_model {rec} is not the DR4 run\'s {gm} (a DR3 prep; re-prep on DR4)')
         if rec is not None and str(rec) != str(gm):
             raise SystemExit(f'Euclid store {root}: prep.json gaia_model {rec} differs from {gm}')
     return gm
@@ -375,6 +382,10 @@ def check_store_provenance(root, label='euclid'):
     f = calibration_file(root)
     if f is None:
         if is_calibrated_store(root):
+            from bp3m.gaia_release import is_dr4 as _is_dr4
+            if _is_dr4():                        # 12-02 (user): no DR3-calibrated product on a DR4 run, never only a warning
+                raise SystemExit(f'Euclid store {root} (version {store_version(root)}): no calibration_<version>.json, so its '
+                                 f'Gaia model cannot be verified; a DR4 run needs a store calibrated on Gaia DR4')
             print(f'  WARNING: Euclid store {root} (version {store_version(root)}) has no calibration_<version>.json: its '
                   f'calibration provenance (camera / error model / '
                   f'NEP-only training / Gaia model) can NOT be verified')

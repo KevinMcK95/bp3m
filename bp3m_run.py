@@ -2202,6 +2202,8 @@ def main():
                     _cfg = _json.loads((_d / 'run_config.json').read_text())
                 except Exception:
                     return False
+                if __import__('bp3m.gaia_release', fromlist=['recorded']).recorded(_cfg) != __import__('bp3m.gaia_release', fromlist=['recorded']).current().name:
+                    return False                # 12-02: an indv fit on another Gaia release is never reused
                 _md5 = _cfg_map[_img].get('matched_gaia_md5')
                 if _md5 is None or _cfg.get('matched_gaia_md5') != _md5:
                     return False

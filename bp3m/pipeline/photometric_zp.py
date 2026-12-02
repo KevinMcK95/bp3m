@@ -32,6 +32,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from bp3m.pipeline import result_dirs as _RD   # 12-02: the release's (or named) v1 / v2 / cross-match chain
+
 MAG_ERR_MAX = 0.05      # detections used in the solve
 N_ITER = 30
 CLIP = 4.0
@@ -50,7 +52,7 @@ def _band_of(flc: Path) -> tuple[str, str]:
 def load_detections(field_dir: Path) -> pd.DataFrame:
     """One row per (source_index, image, catalogue row) from master_combined_v2 hst_indices_*."""
     from astropy.io import fits
-    mc = pd.read_csv(field_dir / 'hst_xmatch' / 'master_combined_v2.csv', low_memory=False,
+    mc = pd.read_csv(field_dir / _RD.xmatch() / 'master_combined_v2.csv', low_memory=False,
                      usecols=lambda c: c.startswith('hst_indices_'))
     rows = []
     for c in mc.columns:
@@ -162,10 +164,10 @@ def solve_band(d: pd.DataFrame, min_link: int = 5):
 
 def gaia_bridge(field_dir: Path, band: str, st: pd.DataFrame) -> pd.DataFrame | None:
     """Offset of each component relative to component 0 from (G - M) at matched BP-RP (same band)."""
-    mc = pd.read_csv(field_dir / 'hst_xmatch' / 'master_combined_v2.csv', low_memory=False, usecols=['gaia_source_id'])
-    sa_p = field_dir / 'BP3M_v2_results' / 'stellar_astrometry.csv'
+    mc = pd.read_csv(field_dir / _RD.xmatch() / 'master_combined_v2.csv', low_memory=False, usecols=['gaia_source_id'])
+    sa_p = field_dir / _RD.v2() / 'stellar_astrometry.csv'
     if not sa_p.exists():
-        sa_p = field_dir / 'BP3M_results' / 'stellar_astrometry.csv'
+        sa_p = field_dir / _RD.v1() / 'stellar_astrometry.csv'
     if not sa_p.exists():
         return None
     sa = pd.read_csv(sa_p, usecols=['Gaia_id', 'gmag', 'bp_rp'], dtype={'Gaia_id': np.int64}).drop_duplicates('Gaia_id')
@@ -185,6 +187,7 @@ def gaia_bridge(field_dir: Path, band: str, st: pd.DataFrame) -> pd.DataFrame | 
 
 
 def run(output_dir, field, min_link=5, apply_gaia_bridge=False):
+    _RD.ensure_for_field(Path(output_dir) / field)     # 12-02
     field_dir = Path(output_dir).expanduser().resolve() / field
     d = load_detections(field_dir)
     old = {}
@@ -210,7 +213,7 @@ def run(output_dir, field, min_link=5, apply_gaia_bridge=False):
         tag = band.replace('/', '_')
         mags.append(st[['mag', 'magerr', 'n']].rename(columns={'mag': f'mag_{tag}', 'magerr': f'magerr_{tag}', 'n': f'n_{tag}'}))
     zt = pd.concat(zts, ignore_index=True)
-    out = field_dir / 'hst_xmatch'
+    out = field_dir / _RD.xmatch()
     zt[['band', 'image', 'zp', 'zp_err', 'n_stars', 'rms', 'component', 'old_cross_image_zp']].to_csv(out / 'photometric_zp.csv', index=False)
     pm = pd.concat(mags, axis=1); pm.index.name = 'source_index'; pm.reset_index().to_csv(out / 'photometric_mags.csv', index=False)
     summ = zt.groupby('band').agg(images=('image', 'size'), components=('component', 'nunique'),

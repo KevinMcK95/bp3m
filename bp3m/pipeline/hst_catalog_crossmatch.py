@@ -359,7 +359,7 @@ def _load_all_detections(field_dir: Path,
                      (see load_v1_good_pairs); kept regardless of the quality cuts
     """
     v1_good_pairs = v1_good_pairs or set()
-    bp3m_dir = Path(bp3m_results_dir) if bp3m_results_dir is not None else field_dir / 'BP3M_results'
+    bp3m_dir = Path(bp3m_results_dir) if bp3m_results_dir is not None else field_dir / __import__('bp3m.pipeline.result_dirs', fromlist=['v1']).v1()   # 12-02: the chain's v1
     hst_root = field_dir / 'HST' / 'mastDownload' / 'HST'
 
     if not bp3m_dir.exists():
@@ -951,7 +951,7 @@ def indv_context(field_dir: Path, run_cfg: dict) -> dict:
         if 'prior_hyperparams_cli' not in cfg:
             want.pop('prior_hyperparams_cli')
     from bp3m.hst_prior import HST_KEYS
-    return {'name': cfg.get('indv_results_name') or 'BP3M_indv_results', 'want': want,
+    return {'name': cfg.get('indv_results_name') or __import__('bp3m.gaia_release', fromlist=['recorded']).results_name('BP3M_indv_results'), 'want': want,
             'hst': {k: cfg[k] for k in HST_KEYS if k in cfg}, 'n_rejected': {}}
 
 
@@ -961,9 +961,11 @@ def _indv_solution(field_dir: Path, hst_root: Path, sub_name: str, n_r: int, ctx
     other settings than the alignment whose demoted image it stands in for."""
     import json as _js, hashlib as _hl
     base = sub_name.replace('_hi', '').replace('_lo', '')
-    d = field_dir / ((ctx or {}).get('name') or 'BP3M_indv_results') / base
+    d = field_dir / ((ctx or {}).get('name') or __import__('bp3m.gaia_release', fromlist=['recorded']).results_name('BP3M_indv_results')) / base
     try:
         cfg = _js.load(open(d / 'run_config.json'))
+        if __import__('bp3m.gaia_release', fromlist=['recorded']).recorded(cfg) != __import__('bp3m.gaia_release', fromlist=['recorded']).current().name:     # 12-02: never another Gaia release's indv fit
+            return None
         md5 = cfg.get('matched_gaia_md5')
         mg = __import__('bp3m.match_files', fromlist=['path']).path(hst_root / base, 'matched')
         if md5 and (not mg.exists() or _hl.md5(mg.read_bytes()).hexdigest() != md5):
@@ -6425,7 +6427,18 @@ def main():
                         help='Skip saving per-filter detection catalogs (saves disk space)')
     parser.add_argument('--plots_only', action='store_true',
                         help='Skip all computation; reload master_combined.csv and regenerate plots only')
+    parser.add_argument('--bp3m_results_name', default=None,
+                        help="v1 alignment to cross-match from (BP3M_results_<sfx> -> hst_xmatch_<sfx>); default: the release's "
+                             "v1 (BP3M_results_dr4 for DR4, BP3M_results for DR3).  Its run_config sets the Gaia release.")
     args = parser.parse_args()
+    # 12-02 (user): the v1 chain and its recorded Gaia release, before any Gaia table is read
+    import json as _js_m
+    from bp3m import gaia_release as _gr_m
+    from bp3m.pipeline import result_dirs as _rd_m
+    _rd_m.set_from_v1(args.bp3m_results_name or _gr_m.default_upstream(Path(args.field_dir), 'BP3M_results'))
+    _cfg_m = Path(args.field_dir) / _rd_m.v1() / 'run_config.json'
+    if _cfg_m.exists():
+        _gr_m.adopt_upstream(_js_m.loads(_cfg_m.read_text()), 'hst_catalog_crossmatch', _rd_m.v1())
 
     if args.plots_only:
         _regen_plots(

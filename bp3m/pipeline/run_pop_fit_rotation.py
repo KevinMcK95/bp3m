@@ -1205,7 +1205,10 @@ def run_pop_fit_rotation(
     data_root  = Path(output_dir)
     # Same convention as run_pop_fit: a suffixed source directory writes a suffixed output, so
     # comparison runs (e.g. BP3M_results_gdcnew) do not overwrite one another.
-    bp3m_dir   = data_root / field_name / (bp3m_results_name or 'BP3M_results')
+    if not bp3m_results_name:            # 12-02 (user): no v1 named -> the release's (BP3M_results / BP3M_results_dr4)
+        bp3m_results_name = __import__('bp3m.gaia_release', fromlist=['default_upstream']).default_upstream(
+            data_root / field_name, 'BP3M_results')
+    bp3m_dir   = data_root / field_name / bp3m_results_name
     _sfx = ''
     if bp3m_results_name and bp3m_results_name != 'BP3M_results':
         _sfx = '_' + str(bp3m_results_name).replace('BP3M_results_', '')
@@ -1220,6 +1223,7 @@ def run_pop_fit_rotation(
         )
     with open(_cfg_path) as _f:
         v1_cfg = json.load(_f)
+    __import__('bp3m.gaia_release', fromlist=['adopt_upstream']).adopt_upstream(v1_cfg, 'bp3m-pop-fit-rotation', bp3m_dir.name)
     # 11-28 (audit A8 / F7): as run_pop_fit -- the alignment's result-affecting environment and model files, and its Gaia
     # model + files (resolve_inherited_files, then resolve_inherited, which runs check_zp_consistency)
     from bp3m import run_provenance as _prov

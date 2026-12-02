@@ -43,7 +43,36 @@ def load_gaia_data(target, data_dir):
         df['bp_rp'] = df['phot_bp_mean_mag'] - df['phot_rp_mean_mag']
     mask = np.isfinite(df['ra']) & np.isfinite(df['dec']) & np.isfinite(df['gmag'])
     if 'bp_rp' in df.columns: mask &= np.isfinite(df['bp_rp'])
-    return df[mask]
+    df = df[mask]
+    if _gr.is_dr4():
+        df = _dr4_tpb(df)
+    return df
+
+
+def _dr4_tpb(df):
+    """12-02 (user: DR4 corrections everywhere): the DR4 interim parallax correction in the cross-match too, parallax =
+    parallax_orig - tentative_parallax_bias, exactly as bp3m.gaia_zp.build_copy_tpb (the table the alignment uses).  A row with a
+    parallax but no tentative_parallax_bias is a hard error (as there)."""
+    if 'zp_tpb' in df.columns:                  # already a tpb copy
+        return df
+    plx = df['parallax'].to_numpy(float); z = df['tentative_parallax_bias'].to_numpy(float)
+    has = np.isfinite(plx)
+    if (has & ~np.isfinite(z)).any():
+        raise ValueError(f'Gaia DR4 cross-match table: {int((has & ~np.isfinite(z)).sum())} rows with a parallax but no '
+                         f'tentative_parallax_bias')
+    df = df.copy()
+    df['parallax_orig'] = plx
+    df['zp_tpb'] = np.where(has, z, np.nan)
+    df['parallax'] = np.where(has, plx - np.where(has, z, 0.0), np.nan)
+    return df
+
+
+def gaia_table_release(df) -> str:
+    """Release of a cross-match Gaia table, keyed on the TABLE (its gaia_release stamp column), not the process release, so callers
+    outside BP3M's release chain (ground_to_gaia_xmatch on <field>/Gaia DR3 tables) keep the DR3 inflation whatever
+    BP3M_GAIA_RELEASE is.  No column -> dr3."""
+    from bp3m import gaia_release as _gr
+    return _gr.table_release(df, default='dr3')
 
 def find_hst_image_folders(target, data_dir):
     hst_root = os.path.join(data_dir, target, "HST")
@@ -271,6 +300,13 @@ def construct_gaia_cov(df, zero_pm=False, fill_pm_plx=None):
     gaia_6p = np.isfinite(df['pseudocolour'])
     gaia_5p = np.isfinite(df['pmra']) & ~gaia_6p
     gaia_2p = np.isfinite(df['ra']) & ~gaia_5p & ~gaia_6p
+
+    if gaia_table_release(df) == 'dr4':
+        # 12-02 (user): DR4 interim model only -- every published (co)variance x 1.165^2, no Fabricius multiplier, no VB21 floor
+        # (bp3m.gaia_model.inflate with the DR4 interim model; correlations unchanged).  Before this fix a DR4 cross-match
+        # applied the DR3 Fabricius x1.22 / x1.05 multipliers and the VB21 0.026 / 0.011 floors.
+        from bp3m.gaia_model import inflate as _inflate, DR4_INTERIM
+        return _inflate(covs, gaia_6p.to_numpy(bool), gaia_5p.to_numpy(bool), idx=(0, 1, 3, 4, 2), model=DR4_INTERIM)
 
     #inflate Gaia covs according to literature (mult_* are sigma multipliers)
     covs[gaia_6p] *= GAIA_SYS_DICT['mult_6p']**2

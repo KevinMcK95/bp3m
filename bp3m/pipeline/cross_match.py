@@ -566,6 +566,11 @@ def xmatch_params(hst_pix_floor=0.5, min_matches=3, zero_pm=False, max_mag_diff=
         # 12-02 fix: until then gaia_cross_match read <field>/Gaia (DR3) even on DR4, so files keyed with gaia_release=dr4 alone
         # (Leo I key 3b33aaaf5561417b) hold DR3 matches.  The catalogue folder in the key keeps them from ever being reused.
         params_meta['gaia_catalog_dir'] = _gr.subdir()
+        # 12-02 second fix (user: DR4 systematics everywhere): gaia_cross_match applied the DR3 Fabricius multipliers + VB21 floors
+        # and the raw parallax to DR4 tables; it now uses the DR4 interim model (parallax - tpb, errors x 1.165).  Matches made
+        # before (Leo I key 77da3c348e61b03c) are never reused.
+        from bp3m.gaia_model import DR4_INTERIM as _DR4M
+        params_meta['gaia_xmatch_model'] = _DR4M
     # With a learned GDC correction the catalog frame is the corrected one, so the plate
     # priors are the (tight, data-driven) solver priors; without it the raw header frame
     # keeps the loose XMATCH_* widths (uncorrected ACS TDD skew etc.).  CLI values win.

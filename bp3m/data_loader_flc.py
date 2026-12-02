@@ -801,6 +801,11 @@ def load_image_data_flc(data_root, field_name: str,
     gaia_catalog : pd.DataFrame
         Same types and column conventions as load_image_data().
     """
+    if use_delve:
+        from bp3m.gaia_release import is_dr4 as _is_dr4
+        if _is_dr4():      # 12-02 (user: nothing DR3 on a DR4 run): the DELVE match + frame are tied to Gaia DR3 (<field>/Gaia)
+            raise SystemExit('use_delve: the DELVE cross-match and its frame are tied to Gaia DR3; a Gaia DR4 run cannot use them '
+                             '(rerun the DELVE match on DR4 first, or set BP3M_GAIA_RELEASE=dr3)')
     data_root  = Path(data_root)
     field_path = data_root / field_name
     hst_root   = field_path / "HST" / "mastDownload" / "HST"

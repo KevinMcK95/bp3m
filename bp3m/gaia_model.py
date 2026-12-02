@@ -240,6 +240,8 @@ def resolve_inherited_package(upstream_cfg: "dict | None", stage: str, upstream:
 def resolve_inherited_files(cli_files, upstream_cfg: "dict | None", stage: str, upstream: str) -> "list | None":
     """Gaia file override for a downstream stage: the upstream alignment's recorded override (md5 must still match), or
     the CLI value, which must then equal the upstream one.  No override anywhere = the canonical files (unchanged)."""
+    from . import gaia_release as _gr
+    _gr.adopt_upstream(upstream_cfg, stage, upstream)     # 12-02 (user): the upstream alignment's Gaia release, first
     rec = (upstream_cfg or {}).get('gaia_csv_override') or None
     rec_md5 = (upstream_cfg or {}).get('gaia_csv_override_md5')
     if cli_files:
@@ -355,6 +357,8 @@ def resolve_inherited(cli_spec, upstream_cfg: "dict | None", stage: str, upstrea
     alignment input: re-align from indv instead).  An upstream run_config without the key predates the recording
     (2026-10-28) and used the default unless run with --gaia_uwu_mag, which was not recorded either -> default + a warning.
     Sets the process-wide model (call before any worker pool exists) and returns it."""
+    from . import gaia_release as _gr
+    _gr.adopt_upstream(upstream_cfg, stage, upstream)     # 12-02 (user): the release before the model (a DR4 model needs DR4)
     rec = (upstream_cfg or {}).get('gaia_model')
     up = parse_recorded(rec) if upstream_cfg is not None else None
     if cli_spec is not None:

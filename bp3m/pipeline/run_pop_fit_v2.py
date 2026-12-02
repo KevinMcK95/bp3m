@@ -38,14 +38,26 @@ from bp3m.pipeline.run_pop_fit import _lookup_lvd, _estimate_mu_pop_v1
 
 # ── data assembly ─────────────────────────────────────────────────────────────
 
-def _load_catalog(field_dir: Path, gaia_source: str = 'v2') -> pd.DataFrame:
+def _v2_names(field_dir: Path, v1_name=None) -> dict:
+    """12-02: directory names of the v2 chain of the named v1 (default: the release's v1, gaia_release.default_upstream), via
+    result_dirs -- BP3M_v2_results<sfx> / hst_xmatch<sfx> (they were hard-coded, so a DR4 / suffixed chain read the default DR3
+    v2 products)."""
+    from bp3m import gaia_release as _gr
+    from bp3m.pipeline import result_dirs as _rd
+    v1n = v1_name or _gr.default_upstream(field_dir, 'BP3M_results')
+    _rd.set_from_v1(v1n)
+    return dict(v1=_rd.v1(), v2=_rd.v2(), xmatch=_rd.xmatch(), sfx=_rd.suffix_of(v1n))
+
+
+def _load_catalog(field_dir: Path, gaia_source: str = 'v2', v2_name: str = 'BP3M_v2_results',
+                  xmatch_name: str = 'hst_xmatch') -> pd.DataFrame:
     """master_combined_v2 + (optionally) v2 posterior PMs for Gaia stars.
 
     Returns a DataFrame with columns pm_ra, pm_dec, sig_ra, sig_dec, corr,
     pm_origin ('xmatch' or 'v2'), source_index (stable row id into
     master_combined_v2.csv) plus the photometry/id columns.
     """
-    mc_path = field_dir / 'hst_xmatch' / 'master_combined_v2.csv'
+    mc_path = field_dir / xmatch_name / 'master_combined_v2.csv'
     if not mc_path.exists():
         raise FileNotFoundError(f"{mc_path} not found — run bp3m-v2 first")
     mc = pd.read_csv(mc_path, low_memory=False)
@@ -75,7 +87,9 @@ def _load_catalog(field_dir: Path, gaia_source: str = 'v2') -> pd.DataFrame:
     _gfiles = None
     try:
         import json as _json_v2
-        _v2c = _json_v2.loads((field_dir / 'BP3M_v2_results' / 'run_config.json').read_text())
+        _v2c = _json_v2.loads((field_dir / v2_name / 'run_config.json').read_text())
+        # 12-02 (user): the v2 alignment's Gaia release before any Gaia table is read
+        __import__('bp3m.gaia_release', fromlist=['adopt_upstream']).adopt_upstream(_v2c, 'bp3m-pop-fit-v2 --catalog_only', v2_name)
         _gfiles = _v2c.get('gaia_csv_override') or None
     except FileNotFoundError:
         _v2c = None
@@ -99,7 +113,7 @@ def _load_catalog(field_dir: Path, gaia_source: str = 'v2') -> pd.DataFrame:
 
     mc.attrs['gaia_tables'] = [str(f) for f in (_gfiles or [])]
     if gaia_source == 'v2':
-        sa_path = field_dir / 'BP3M_v2_results' / 'stellar_astrometry.csv'
+        sa_path = field_dir / v2_name / 'stellar_astrometry.csv'
         if sa_path.exists():
             sa = pd.read_csv(sa_path, dtype={'Gaia_id': np.int64})
             sa = sa[np.isfinite(sa['pmra_bp3m'])
@@ -116,7 +130,7 @@ def _load_catalog(field_dir: Path, gaia_source: str = 'v2') -> pd.DataFrame:
             mc.loc[hit, 'pm_origin'] = 'v2'
             print(f"  Gaia-matched sources using v2 posterior PMs: {hit.sum()}")
         else:
-            print("  WARNING: BP3M_v2_results/stellar_astrometry.csv not found "
+            print(f"  WARNING: {v2_name}/stellar_astrometry.csv not found "
                   "— all sources use xmatch PMs")
     return mc
 
@@ -319,11 +333,15 @@ def _catalog_main(argv=None):
                    help='TEST: let stars failing the solver trust rule (RUWE > 1.4, excess sig > 2) be '
                         'members; by default they are ineligible whatever the seed says')
     p.add_argument('--no_plots', action='store_true')
+    p.add_argument('--bp3m_results_name', type=str, default=None,
+                   help='v1 alignment whose v2 chain is fitted (BP3M_results_<sfx> -> BP3M_v2_results_<sfx>, hst_xmatch_<sfx>); '
+                        'default: the release\'s v1 (BP3M_results_dr4 for DR4, BP3M_results for DR3)')
     args = p.parse_args(argv)
 
     field_dir = Path(args.output_dir).resolve() / args.name
+    _nm = _v2_names(field_dir, args.bp3m_results_name)
     # 11-28 (audit F11): the catalogue-level fit has its own directory (it wrote into the JOINT pop-fit-v2 directory)
-    out_dir = field_dir / 'BP3M_pop_fit_v2_results_catalog'
+    out_dir = field_dir / ('BP3M_pop_fit_v2_results_catalog' + _nm['sfx'])
     out_dir.mkdir(parents=True, exist_ok=True)
 
     print("=" * 60)
@@ -345,7 +363,7 @@ def _catalog_main(argv=None):
         raise SystemExit("--sigma_pm required (no LVD value available)")
     print(f"  sigma_pm = {sigma_pm:.5f} mas/yr")
 
-    df = _load_catalog(field_dir, gaia_source=args.gaia_source)
+    df = _load_catalog(field_dir, gaia_source=args.gaia_source, v2_name=_nm['v2'], xmatch_name=_nm['xmatch'])
     _gfiles_used = df.attrs.get('gaia_tables')
     C = _build_cov(df, args.pm_sys_floor)
 
@@ -582,7 +600,8 @@ def _v2_hst_align(argv) -> bool:
         return False
     # 11-28 (audit F16): an unreadable v2 run_config no longer means "no hst_align" (that silently fitted another alignment
     # model than the v2 solution); a missing one is left to bp3m-pop-fit, which requires it
-    p = Path(out).resolve() / name.replace(' ', '_') / 'BP3M_v2_results' / 'run_config.json'
+    _fd = Path(out).resolve() / name.replace(' ', '_')
+    p = _fd / _v2_names(_fd, _arg('--bp3m_results_name'))['v2'] / 'run_config.json'      # 12-02: the release's / named v2
     if not p.exists():
         return False
     try:

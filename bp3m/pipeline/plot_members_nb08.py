@@ -41,11 +41,13 @@ def _wl(band):
 
 def build_master(field_dir: Path) -> pd.DataFrame:
     """Notebook-08 cell 1: master catalogue shown in the selection UI."""
-    from bp3m.pipeline.run_pop_fit_v2 import _load_catalog
-    mc = _load_catalog(field_dir, gaia_source=GAIA_SOURCE)
-    _sa_path = field_dir / 'BP3M_v2_results' / 'stellar_astrometry.csv'
+    from bp3m.pipeline.run_pop_fit_v2 import _load_catalog, _v2_names
+    from bp3m.pipeline import result_dirs as _rd_nb
+    _nm = _v2_names(field_dir, _rd_nb.v1() if _rd_nb._STATE['set'] else None)    # 12-02: the release's (or set) chain
+    mc = _load_catalog(field_dir, gaia_source=GAIA_SOURCE, v2_name=_nm['v2'], xmatch_name=_nm['xmatch'])
+    _sa_path = field_dir / _nm['v2'] / 'stellar_astrometry.csv'
     if not _sa_path.exists():
-        _sa_path = field_dir / 'BP3M_results' / 'stellar_astrometry.csv'
+        _sa_path = field_dir / _nm['v1'] / 'stellar_astrometry.csv'
     if _sa_path.exists():
         _sa = pd.read_csv(_sa_path, dtype={'Gaia_id': np.int64},
                           usecols=lambda c: c in ('Gaia_id', 'gmag', 'rpmag', 'bp_rp', 'parallax_bp3m'))

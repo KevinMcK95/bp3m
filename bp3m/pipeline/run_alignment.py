@@ -613,7 +613,7 @@ def run_alignment(  # noqa: C901
             'use_qso_anchors': bool(use_qso_anchors),
             'qso_anchors_files': [str(p) for p in _anchor_paths_used],
             'qso_anchors_injected': len(_injected_qso_ids),
-            'indv_results_name': (indv_results_name or 'BP3M_indv_results') if use_indv_outputs else None,
+            'indv_results_name': (indv_results_name or __import__('bp3m.gaia_release', fromlist=['recorded']).results_name('BP3M_indv_results')) if use_indv_outputs else None,
             'restrict_filters': (sorted(restrict_filters) if restrict_filters else None),
             'restrict_instdet': (sorted(restrict_instdet) if restrict_instdet else None),
             'images': (sorted(images) if images is not None else None),
@@ -985,7 +985,7 @@ def _apply_indv_init(solver, image_names, data_root, field_name, indv_results_na
 
     # 11-28 (audit A1): the folder named by --indv_results_name (it was always BP3M_indv_results: every r4c_* / Leo I arm with
     # a named indv folder started cold while its run_config said use_indv_outputs: true)
-    indv_name = indv_results_name or 'BP3M_indv_results'
+    indv_name = indv_results_name or __import__('bp3m.gaia_release', fromlist=['recorded']).results_name('BP3M_indv_results')   # 12-02: the release's indv dir
     indv_root = Path(data_root) / field_name / indv_name
     if not indv_root.is_dir():
         raise SystemExit(f"--use_indv_outputs: indv folder {indv_root} does not exist (--indv_results_name {indv_results_name!r})")
@@ -1031,6 +1031,8 @@ def _apply_indv_init(solver, image_names, data_root, field_name, indv_results_na
             _cfg = _json.load(open(d_indv / 'run_config.json'))
         except Exception:
             _fb('unreadable indv run_config', len(subs)); continue
+        if __import__('bp3m.gaia_release', fromlist=['recorded']).recorded(_cfg) != __import__('bp3m.gaia_release', fromlist=['recorded']).current().name:       # 12-02: never seed from another Gaia release's indv fit
+            _fb('indv fit on another Gaia release', len(subs)); continue
         _md5_rec = _cfg.get('matched_gaia_md5')
         if _md5_rec is not None:
             if hashlib.md5(matched.read_bytes()).hexdigest() != _md5_rec:

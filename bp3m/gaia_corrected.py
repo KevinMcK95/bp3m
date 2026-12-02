@@ -575,6 +575,10 @@ def build(field_csv, anchors_csv, sample_csv, out_dir=None, models=None, sample_
     for every 5p/6p row with a PM.  1.1 manifest quasar_flag (gaia_crf3): the QSO rows (QSO preparation, quasar rule, anchors) are the
     catalog-matched rows that are Gaia-CRF3 members; catalog-matched rows outside CRF3 are STARS (star preparation, stellar noise terms;
     listed in the sidecar).  A build holds either only package models or none (the QSO row set differs)."""
+    from bp3m.gaia_release import table_release as _trel     # keyed on the TABLE (DR3 model builds run with any env)
+    if _trel(pd.read_csv(field_csv, nrows=5), default='dr3') == 'dr4':
+        raise SystemExit(f'gaia_corrected.build: the v3 / package model copies are DR3 models (Fabricius / k_pos / VB21 / L21); '
+                         f'never built on Gaia DR4 (user 12-02) -- {field_csv}')
     check_inputs()
     field_csv, anchors_csv, sample_csv = Path(field_csv), Path(anchors_csv), Path(sample_csv)
     out_dir = Path(out_dir) if out_dir else field_csv.parent / OUT_DIR

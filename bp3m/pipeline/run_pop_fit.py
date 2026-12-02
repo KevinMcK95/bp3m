@@ -2540,11 +2540,21 @@ def run_pop_fit(
         # Joint pop-fit over the v2 master catalog (incl. HST-only stars):
         # warm start, alpha, and use flags come from BP3M_v2_results, which
         # shares the v1 output file contract.
-        bp3m_dir   = data_root / field_name / 'BP3M_v2_results'
-        output_pfr = data_root / field_name / 'BP3M_pop_fit_v2_results'
+        # 12-02: the v2 of the named (or the release's default) v1: BP3M_v2_results<sfx> (was hard-coded BP3M_v2_results,
+        # so a suffixed / DR4 v1 chain read the field's default DR3 v2); data_loader_master reads the same chain via result_dirs
+        from bp3m import gaia_release as _gr_pf
+        from bp3m.pipeline import result_dirs as _rd_pf
+        _v1n = bp3m_results_name or _gr_pf.default_upstream(data_root / field_name, 'BP3M_results')
+        _rd_pf.set_from_v1(_v1n)
+        bp3m_dir   = data_root / field_name / _rd_pf.v2()
+        output_pfr = data_root / field_name / ('BP3M_pop_fit_v2_results' + _rd_pf.suffix_of(_v1n))
     else:
-        bp3m_dir   = data_root / field_name / (bp3m_results_name
-                                               or 'BP3M_results')
+        if not bp3m_results_name:        # 12-02 (user): no v1 named -> the release's (BP3M_results / BP3M_results_dr4)
+            from bp3m import gaia_release as _gr_pf
+            bp3m_results_name = _gr_pf.default_upstream(data_root / field_name, 'BP3M_results')
+        bp3m_dir   = data_root / field_name / bp3m_results_name
+        if str(bp3m_results_name).startswith('BP3M_results'):   # the CTE phase after the fit reads the same chain (result_dirs)
+            __import__('bp3m.pipeline.result_dirs', fromlist=['set_from_v1']).set_from_v1(bp3m_results_name)
         _sfx = ''
         if bp3m_results_name and bp3m_results_name != 'BP3M_results':
             _sfx = '_' + bp3m_results_name.replace('BP3M_results_', '')
@@ -2560,6 +2570,9 @@ def run_pop_fit(
         )
     with open(_cfg_path) as _f:
         v1_cfg = json.load(_f)
+    # 12-02 (user): the source alignment's Gaia release (run_config gaia_release; none = DR3), before anything reads Gaia
+    __import__('bp3m.gaia_release', fromlist=['adopt_upstream']).adopt_upstream(
+        v1_cfg, 'bp3m-pop-fit' + ('-v2' if data_source == 'master_v2' else ''), bp3m_dir.name)
     # 11-28 (fix 3): the source alignment's result-affecting BP3M_* environment and model files must be this run's (the pop
     # fit re-reads the environment and the model files itself: a difference used to change its results silently)
     from bp3m import run_provenance as _prov
@@ -2984,7 +2997,7 @@ def run_pop_fit(
 
     if _GALAXY_ANCHOR_SI:
         from .secular_aberration import secular_aberration_pm
-        _mc_g = pd.read_csv(data_root / field_name / 'hst_xmatch' / 'master_combined_v2.csv', usecols=['ra0', 'dec0'], low_memory=False)
+        _mc_g = pd.read_csv(data_root / field_name / __import__('bp3m.pipeline.result_dirs', fromlist=['xmatch']).xmatch() / 'master_combined_v2.csv', usecols=['ra0', 'dec0'], low_memory=False)
         _gi, _gra, _gde = [], [], []
         from bp3m.pipeline.data_loader_master import BAND_SPLIT_IDS
         for _si in sorted(_GALAXY_ANCHOR_SI):

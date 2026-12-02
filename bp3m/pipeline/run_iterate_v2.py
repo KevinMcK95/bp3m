@@ -277,6 +277,9 @@ def main():
 
     # 11-28 (audit A12): a suffixed v1 (--bp3m_results_name) -> suffixed v2 / cross-match directories
     from bp3m.pipeline import result_dirs as _rd
+    if not args.bp3m_results_name:     # 12-02 (user): no v1 named -> the release's v1 (BP3M_results / BP3M_results_dr4)
+        from bp3m import gaia_release as _gr_v2
+        args.bp3m_results_name = _gr_v2.default_upstream(field_dir, 'BP3M_results')
     _rd.set_from_v1(args.bp3m_results_name, args.v2_suffix)
     bp3m_v1_dir = field_dir / _rd.v1()
     bp3m_v2_dir = field_dir / _rd.v2()
@@ -299,6 +302,7 @@ def main():
     if _v1_cfg_path.exists():
         import json as _json
         _v1_cfg = _json.load(open(_v1_cfg_path))
+        __import__('bp3m.gaia_release', fromlist=['adopt_upstream']).adopt_upstream(_v1_cfg, 'bp3m-v2', f'v1 ({bp3m_v1_dir.name})')
     # 11-28 (fix 3): the v1 alignment's result-affecting BP3M_* environment and model files must be this run's
     from bp3m import run_provenance as _prov
     _prov.announce_gaia_env('bp3m-v2')
@@ -309,8 +313,8 @@ def main():
         if _mfv.use_recorded(_v1_cfg_path, 'bp3m-v2'):
             _mfv.check_recorded_sha('bp3m-v2')
     from bp3m.gaia_model import resolve_inherited, resolve_inherited_files
-    resolve_inherited_files(args.gaia_csv_override, _v1_cfg if _v1_cfg_path.exists() else None, 'bp3m-v2', 'v1 (BP3M_results)')
-    resolve_inherited(args.gaia_model, _v1_cfg if _v1_cfg_path.exists() else None, 'bp3m-v2', 'v1 (BP3M_results)')
+    resolve_inherited_files(args.gaia_csv_override, _v1_cfg if _v1_cfg_path.exists() else None, 'bp3m-v2', f'v1 ({bp3m_v1_dir.name})')
+    resolve_inherited(args.gaia_model, _v1_cfg if _v1_cfg_path.exists() else None, 'bp3m-v2', f'v1 ({bp3m_v1_dir.name})')
     # 11-28: HST noise model / prior model / sibling prior = exactly the v1 alignment's (recorded in its run_config);
     # an explicit --hst_noise_model (or environment value) that differs is a hard error.  v1 run_configs from before
     # 11-28 do not record them: pre-11-28 behaviour (noise: --hst_noise_model else none; prior model: none; sibling:

@@ -8,7 +8,7 @@ names from here; unset = the historical names (behaviour unchanged).  Process-le
 from __future__ import annotations
 
 V1_DEFAULT, V2_DEFAULT, XMATCH_DEFAULT = 'BP3M_results', 'BP3M_v2_results', 'hst_xmatch'
-_STATE = {'v1': V1_DEFAULT, 'v2': V2_DEFAULT, 'xmatch': XMATCH_DEFAULT}
+_STATE = {'v1': V1_DEFAULT, 'v2': V2_DEFAULT, 'xmatch': XMATCH_DEFAULT, 'set': False}
 
 
 def suffix_of(v1_name) -> str:
@@ -30,12 +30,25 @@ def set_from_v1(v1_name, out_suffix=None) -> dict:
         if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_]*', str(out_suffix)):
             raise SystemExit(f'--v2_suffix {out_suffix!r}: letters, digits and _ only')
         osfx = '_' + str(out_suffix)
-    _STATE.update(v1=V1_DEFAULT + sfx, v2=V2_DEFAULT + osfx, xmatch=XMATCH_DEFAULT + osfx)
-    return dict(_STATE)
+    _STATE.update(v1=V1_DEFAULT + sfx, v2=V2_DEFAULT + osfx, xmatch=XMATCH_DEFAULT + osfx, set=True)
+    return _names()
+
+
+def ensure_for_field(field_dir) -> dict:
+    """12-02: a stage that did not set the chain (standalone CTE tools) gets the chain of the release's v1 alignment
+    (gaia_release.default_upstream: BP3M_results_dr4 -> BP3M_v2_results_dr4 / hst_xmatch_dr4; DR3 names unchanged)."""
+    if not _STATE['set']:
+        from bp3m import gaia_release as _gr
+        set_from_v1(_gr.default_upstream(field_dir, V1_DEFAULT))
+    return _names()
+
+
+def _names() -> dict:
+    return {k: _STATE[k] for k in ('v1', 'v2', 'xmatch')}
 
 
 def reset():
-    _STATE.update(v1=V1_DEFAULT, v2=V2_DEFAULT, xmatch=XMATCH_DEFAULT)
+    _STATE.update(v1=V1_DEFAULT, v2=V2_DEFAULT, xmatch=XMATCH_DEFAULT, set=False)
 
 
 def v1() -> str:

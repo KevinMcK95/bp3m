@@ -2096,6 +2096,8 @@ def run_egsf(
     # ── 2. Gaia-matched source indices ────────────────────────────────────────
     print("\nStep 2 — loading Gaia cross-match catalogue")
     if (output_dir / bp3m_results_subdir / 'run_config.json').exists():      # 11-29: the alignment's recorded files
+        __import__('bp3m.gaia_release', fromlist=['adopt_upstream']).adopt_upstream(      # 12-02: and its Gaia release
+            __import__('json').loads((output_dir / bp3m_results_subdir / 'run_config.json').read_text()), 'egsf', bp3m_results_subdir)
         __import__('bp3m.match_files', fromlist=['use_recorded']).use_recorded(
             output_dir / bp3m_results_subdir / 'run_config.json', 'egsf')
     cc_path = __import__('bp3m.match_files', fromlist=['path']).field_path(output_dir, 'cross_match_catalog')   # 11-29: keyed / recorded
@@ -2243,8 +2245,9 @@ def _cli():
         description='Run eGSF background galaxy candidate identification')
     parser.add_argument('field_name', help='Field name (e.g. Leo_I)')
     parser.add_argument('output_dir', help='Field root directory')
-    parser.add_argument('--bp3m_results', default='BP3M_results',
-                        help='BP3M v1 results subdirectory (default: BP3M_results)')
+    parser.add_argument('--bp3m_results', default=None,
+                        help="BP3M v1 results subdirectory (default: the release's: BP3M_results_dr4 for DR4, BP3M_results "
+                             "for DR3; its run_config sets the Gaia release)")
     parser.add_argument('--pa_tol', type=float, default=5.0,
                         help='PA_V3 grouping tolerance in degrees (default: 5.0)')
     parser.add_argument('--chi2_nsigma', type=float, default=3.0,
@@ -2279,6 +2282,9 @@ def _cli():
     parser.add_argument('--diag_n', type=int, default=24,
                         help='Number of sources in diagnostic PDF (default: 24)')
     args = parser.parse_args()
+    if not args.bp3m_results:              # 12-02 (user): the release's v1 when none is named
+        args.bp3m_results = __import__('bp3m.gaia_release', fromlist=['default_upstream']).default_upstream(
+            Path(args.output_dir), 'BP3M_results')
     global USE_PSF_DELTA
     USE_PSF_DELTA = bool(args.use_psf_delta)
 
