@@ -39,11 +39,12 @@ def _wl(band):
     return _WAVELENGTHS.get(band.split('/')[0].upper(), 9999)
 
 
-def build_master(field_dir: Path) -> pd.DataFrame:
-    """Notebook-08 cell 1: master catalogue shown in the selection UI."""
+def build_master(field_dir: Path, v1_name=None) -> pd.DataFrame:
+    """Notebook-08 cell 1: master catalogue shown in the selection UI.  v1_name: the v1 alignment whose v2 chain is read
+    (default: the chain already set in result_dirs, else the release's default v1)."""
     from bp3m.pipeline.run_pop_fit_v2 import _load_catalog, _v2_names
     from bp3m.pipeline import result_dirs as _rd_nb
-    _nm = _v2_names(field_dir, _rd_nb.v1() if _rd_nb._STATE['set'] else None)    # 12-02: the release's (or set) chain
+    _nm = _v2_names(field_dir, v1_name or (_rd_nb.v1() if _rd_nb._STATE['set'] else None))    # 12-02: the release's (or set) chain
     mc = _load_catalog(field_dir, gaia_source=GAIA_SOURCE, v2_name=_nm['v2'], xmatch_name=_nm['xmatch'])
     _sa_path = field_dir / _nm['v2'] / 'stellar_astrometry.csv'
     if not _sa_path.exists():
@@ -200,12 +201,17 @@ def draw(master, panels, sel_mask, field_name, title_tag, out_png, stamp):
     return out_png
 
 
-def plot_popfit_members(output_dir, field_name, popfit_dir='BP3M_pop_fit_v2_results'):
+def plot_popfit_members(output_dir, field_name, popfit_dir=None, v1_name=None):
+    """popfit_dir None: the pop-fit v2 output of the v1 chain (BP3M_pop_fit_v2_results<suffix of v1_name>; 12-02: it was
+    hard-coded to the bare DR3 directory, so a DR4 / suffixed pop fit re-drew -- overwrote -- the DR3 run's plot)."""
     field_dir = Path(output_dir).expanduser().resolve() / field_name
+    if popfit_dir is None:
+        from bp3m.pipeline.run_pop_fit_v2 import _v2_names
+        popfit_dir = 'BP3M_pop_fit_v2_results' + _v2_names(field_dir, v1_name)['sfx']
     pf = Path(popfit_dir) if Path(popfit_dir).is_absolute() else field_dir / popfit_dir
     sa = pd.read_csv(pf / 'stellar_astrometry.csv', usecols=lambda c: c in ('source_index', 'is_member'))
     members = set(sa.loc[sa['is_member'].astype(bool), 'source_index'].astype(int))
-    master = build_master(field_dir)
+    master = build_master(field_dir, v1_name)
     panels = build_panels(master)
     sel_mask = master['source_index'].astype(int).isin(members).to_numpy()
     out = pf / 'plots' / 'member_selection_nb08style.png'
@@ -218,10 +224,12 @@ def plot_popfit_members(output_dir, field_name, popfit_dir='BP3M_pop_fit_v2_resu
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('field'); ap.add_argument('--popfit_dir', default='BP3M_pop_fit_v2_results')
+    ap.add_argument('field'); ap.add_argument('--popfit_dir', default=None,
+                                            help='default: BP3M_pop_fit_v2_results<suffix of --bp3m_results_name>')
+    ap.add_argument('--bp3m_results_name', default=None, help='the v1 alignment of the chain (default: the release\'s v1)')
     ap.add_argument('--output_dir', default='.')
     a = ap.parse_args(argv)
-    plot_popfit_members(a.output_dir, a.field, a.popfit_dir)
+    plot_popfit_members(a.output_dir, a.field, a.popfit_dir, a.bp3m_results_name)
 
 
 if __name__ == '__main__':

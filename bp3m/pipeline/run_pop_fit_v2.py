@@ -503,7 +503,7 @@ def _catalog_main(argv=None):
         'keep_untrusted_members': bool(args.keep_untrusted_members),
         'min_detections': int(args.min_detections),
         'gaia_source': args.gaia_source,
-        'input': 'hst_xmatch/master_combined_v2.csv',
+        'input': f"{_nm['xmatch']}/master_combined_v2.csv",      # 12-02: the chain actually read (was the bare DR3 name)
         'gaia_tables': [str(f) for f in (_gfiles_used or [])],
         'member_seed_csv': (str(seed_path) if seed_path is not None else None),
         'lvd_key': args.lvd_key,
@@ -579,7 +579,7 @@ def main(argv=None):
             return default
         if _arg('--name'):
             from bp3m.pipeline.plot_members_nb08 import plot_popfit_members
-            plot_popfit_members(_arg('--output_dir', '.'), _arg('--name'))
+            plot_popfit_members(_arg('--output_dir', '.'), _arg('--name'), v1_name=_arg('--bp3m_results_name'))   # 12-02: own chain
     except Exception as _e:
         print(f'  member_selection_nb08style.png failed: {_e}')
     return rc
