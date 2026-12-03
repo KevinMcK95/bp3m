@@ -149,11 +149,12 @@ def vet_qso_candidates(
     output_dir = Path(output_dir)
     gaia_dir   = output_dir / field_name / _gaia_subdir()
     from bp3m import gaia_release as _gr
+    if _gr.current().name == 'dr4':
+        # 12-03 (user): the DR4 quasar rule (bp3m.gaia_quality.qso_mask_dr4, spec q0 §4) -- Gaia-CRF4 ids, no RUWE.
+        return _vet_qso_dr4(field_name, output_dir, gaia_dir, ra, dec, search_width, search_height, lib_dir,
+                            search_radius_arcsec, sigma_cut, force_rerun)
     if _gr.current().name != 'dr3':
-        # 12-02: Quaia is matched BY DR3 source_id; DR4 AGIS ids differ, so the match must go through gaiadr4.dr3_neighbourhood
-        # (DR4 design P3).  Until that exists the DR4 QSO vetting is a hard error, never a silent zero-match.
-        raise SystemExit(f"QSO vetting on Gaia {_gr.current().name.upper()} is not implemented yet (Quaia is keyed by DR3 "
-                         f"source_id; the DR4 mapping via dr3_neighbourhood is DR4 design phase P3)")
+        raise SystemExit(f"QSO vetting on Gaia {_gr.current().name.upper()} is not implemented")
 
     _have_coords = all(v is not None for v in [ra, dec, search_width, search_height])
     if _have_coords:
@@ -235,6 +236,77 @@ def vet_qso_candidates(
 
 
 # ── Internal helpers ──────────────────────────────────────────────────────────
+
+def _vet_qso_dr4(field_name, output_dir, gaia_dir, ra, dec, search_width, search_height, lib_dir, search_radius_arcsec,
+                 sigma_cut, force_rerun):
+    """Gaia DR4 QSO anchors (user 12-03: "If we have a DR4 quasar rule, then we should use it").
+    Quasars = the Gaia-CRF4 sources of the field's DR4 cone (QsoCandidates.gaia_crf_source = true, DR4 sidecar), read through the
+    one DR4 reader (bp3m.gaia_quality.read_gaia_csv: q0 annotation with is_qso).  catalog_match = CRF4 membership (spec q0 §4:
+    is_qso = Gaia-CRF4 ids; Quaia is keyed by DR3 source_id and is NOT used on DR4 -- quaia_match False; MILLIQUAS is matched by
+    position for information only).  Anchor = q0 quasar rule (qso_mask_dr4: full row, ipd_gof_harmonic_amplitude < 0.2,
+    astrometric_gof_al < 3; no RUWE, no Eq. 44, no stellar C*) AND the same 3-sigma astrometric consistency cut as DR3 (secular
+    aberration, zero parallax on the release's corrected parallax, BP3M Gaia error model of the run).  Hard errors: no DR4 cone /
+    sidecar for the box."""
+    from bp3m import gaia_quality as GQ
+    from ..gaia_model import override_files as _gaia_override
+    if all(v is not None for v in [ra, dec, search_width, search_height]):
+        out_path = qso_anchors_path(gaia_dir, field_name, ra, dec, search_width, search_height)
+        stem = f"{field_name}_ra{ra:.4f}_dec{dec:+.4f}_w{search_width:.4f}_h{search_height:.4f}_G"
+    else:
+        out_path = gaia_dir / f"{field_name}_qso_anchors{anchors_tag()}.csv"; stem = None
+    if not force_rerun and out_path.exists():
+        print(f"[QSO vetting DR4] Loading cached: {out_path.name}")
+        return pd.read_csv(out_path, dtype={'source_id': 'int64'})
+    if _gaia_override():           # the run's Gaia-model copies (e.g. the DR4 tpb parallax copy): vet on the values every stage uses
+        paths = [Path(p) for p in _gaia_override()]
+    else:
+        paths = [p for p in sorted(gaia_dir.glob("*_G*_gaia.csv")) if 'qso' not in p.name and 'galaxy' not in p.name
+                 and (stem is None or p.name.startswith(stem))]
+    if not paths:
+        raise FileNotFoundError(f"[QSO vetting DR4] no DR4 Gaia cone for {field_name} in {gaia_dir}" + (f" (box {stem}*)" if stem else ''))
+    G = pd.concat([GQ.read_gaia_csv(p, dtype={'source_id': np.int64}, what='QSO vetting DR4') for p in paths], ignore_index=True)
+    G = G.drop_duplicates('source_id').reset_index(drop=True)
+    if 'zp_tpb' not in G.columns:       # raw cone: the DR4 interim parallax correction (parallax - tentative_parallax_bias), as the
+        plx = G['parallax'].to_numpy(float); z = G['tentative_parallax_bias'].to_numpy(float)   # cross-match / alignment
+        if (np.isfinite(plx) & ~np.isfinite(z)).any():
+            raise SystemExit(f"[QSO vetting DR4] {int((np.isfinite(plx) & ~np.isfinite(z)).sum())} rows with a parallax but no "
+                             f"tentative_parallax_bias")
+        G['parallax'] = plx - np.where(np.isfinite(z), z, 0.0)
+    crf = GQ.is_qso_dr4(G, 'QSO vetting DR4')
+    q = G[crf].reset_index(drop=True)
+    print(f"\n[QSO vetting DR4] {len(q)} Gaia-CRF4 quasars in {', '.join(p.name for p in paths)}")
+    if len(q) == 0:
+        print("[QSO vetting DR4] No CRF4 quasars in the field -- skipping.")
+        return None
+    rule = GQ.qso_mask_dr4(q, 'QSO vetting DR4')
+    print(f"  q0 quasar rule (full row, ipd_gof < 0.2, gof_al < 3): {int(rule.sum())} / {len(q)}"
+          + (f"  (fails: {q.loc[~rule, 'q0_reason'].value_counts().to_dict()})" if (~rule).any() else ''))
+    keep = ['source_id', 'ra', 'dec', 'gmag', 'bp_rp', 'ref_epoch', 'gaia_crf_source', 'q0_sol', 'q0_astrom_ok', 'q0_reason',
+            'phot_class', 'z_cstar', 'q0_phot_class', 'q0_z_cstar', 'n10', 'n10_56', 'beta', 'ipd_gof_harmonic_amplitude',
+            'astrometric_gof_al', 'classprob_dsc_combmod_quasar']
+    qso_df = q[[c for c in keep if c in q.columns]].copy()
+    qso_df['gaia_crf_source'] = True
+    qso_df['q0_qso_rule'] = rule
+    qso_df['quaia_match'] = False                 # Quaia is keyed by DR3 source_id: not used on DR4
+    qso_df['quaia_z'] = np.nan
+    lib = _resolve_lib_dir(lib_dir)
+    qso_df = _match_milliquas(qso_df, lib / 'qso_catalogs' / 'milliquas.fits', search_radius_arcsec)
+    print(f"  MILLIQUAS (information only) <= {search_radius_arcsec:.1f}\": {int(qso_df['milliquas_match'].sum())} / {len(qso_df)}")
+    qso_df['catalog_match'] = True                # spec q0 §4: is_qso = Gaia-CRF4
+    astro = q[rule].copy()
+    astro['astrometric_params_solved'] = 95       # every q0 'full' DR4 row is a 6p-type solution (the DR4 error model branch)
+    qso_df = _astrometric_cut(qso_df, astro, sigma_cut)
+    qso_df['has_5p_solution'] = qso_df['has_5p_solution'].astype(bool) & qso_df['q0_qso_rule'].astype(bool)
+    qso_df['astrometric_pass'] = qso_df['astrometric_pass'].astype(bool) & qso_df['has_5p_solution']
+    qso_df['is_qso_anchor'] = qso_df['q0_qso_rule'] & qso_df['astrometric_pass']
+    qso_df['gaia_release'] = 'dr4'
+    qso_df['gaia_quality_rule'] = GQ.RULE_ID
+    print(f"  Astrometric pass (Mahal < {sigma_cut} sigma): {int(qso_df['astrometric_pass'].sum())} / {int(qso_df['has_5p_solution'].sum())}")
+    print(f"  QSO anchors (CRF4 & q0 quasar rule & astrom pass): {int(qso_df['is_qso_anchor'].sum())} / {len(qso_df)}")
+    qso_df.to_csv(out_path, index=False)
+    print(f"  Saved: {out_path.name}")
+    return qso_df
+
 
 def _resolve_lib_dir(lib_dir: "Path | str | None") -> Path:
     """lib_dir, else the lib_dir of $BP3M_HOME/config.toml; Quaia and MILLIQUAS must both be in its qso_catalogs/."""

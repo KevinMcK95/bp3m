@@ -57,7 +57,12 @@ INPUT_MAP = {
 }   # all of them listed (required_by q0) in bp3m/data/gaia_dr4_inputs.json (test_gaia_quality_q0)
 INPUT_COLS = sorted(set(INPUT_MAP.values()) - {'phot_proc_flag'}) + ['in_gaia_source']
 CARRY_COLS = ('n10', 'n10_56')        # crowding counts carried with every DR4 read (planned error-model inputs; no BP3M use yet)
-OUTPUT_COLS = ['q0_sol', 'q0_astrom_ok', 'q0_ref_ok', 'q0_clean', 'q0_colour_ok', 'q0_reason', 'phot_class', 'z_cstar']
+OUTPUT_COLS = ['q0_sol', 'q0_astrom_ok', 'q0_ref_ok', 'q0_clean', 'q0_colour_ok', 'q0_reason', 'phot_class', 'z_cstar',
+               'q0_phot_class', 'q0_z_cstar']
+# 12-03 (user): the per-star DR4 quality / crowding columns carried into every per-image matched Gaia table (matched_gaia*.csv of the
+# HST / ground / Euclid cross-matches) and on into v1 stellar_astrometry / v2 master (planned inputs of the DR4 Gaia error model;
+# no BP3M-side use).  q0_phot_class / q0_z_cstar are the q0 names of phot_class / z_cstar; beta = blended-transit fraction (cone).
+MATCH_CARRY_COLS = ['q0_sol', 'q0_ref_ok', 'q0_clean', 'q0_colour_ok', 'q0_phot_class', 'q0_z_cstar', 'n10', 'n10_56', 'beta']
 
 _MOD = None
 
@@ -148,6 +153,8 @@ def annotate(df, is_qso=None, what: str = 'Gaia DR4 table'):
         df[f'q0_{k}'] = o[k]
     df['phot_class'] = o['phot_class']
     df['z_cstar'] = o['z_cstar']
+    df['q0_phot_class'] = o['phot_class']        # q0 names carried into the matched tables (MATCH_CARRY_COLS)
+    df['q0_z_cstar'] = o['z_cstar']
     df['clean_label'] = df['q0_clean'].to_numpy(bool)
     return df
 
@@ -190,7 +197,8 @@ def read_gaia_csv(path, usecols=None, dtype=None, what: str = 'Gaia table', with
     else:
         keep = [c for c in hdr if c in set(usecols)]
     sid = 'SOURCE_ID' if 'SOURCE_ID' in hdr and 'source_id' not in hdr else 'source_id'
-    read = list(dict.fromkeys(keep + [sid] + ['gaia_release'] * ('gaia_release' in hdr) + [c for c in INPUT_COLS if c in hdr]))
+    read = list(dict.fromkeys(keep + [sid] + ['gaia_release'] * ('gaia_release' in hdr) + [c for c in INPUT_COLS if c in hdr]
+                              + ['beta'] * ('beta' in hdr)))      # beta: carried (MATCH_CARRY_COLS)
     dt = dict(dtype or {}); dt[sid] = np.int64
     df = pd.read_csv(path, usecols=read, dtype={k: v for k, v in dt.items() if k in read})
     if sid != 'source_id':
@@ -219,7 +227,8 @@ def read_gaia_csv(path, usecols=None, dtype=None, what: str = 'Gaia table', with
                                                    or (not callable(usecols) and c in set(usecols)) or c in CARRY_COLS]
     if sid != 'source_id':
         out = ['source_id' if c == sid else c for c in out]
-    out = list(dict.fromkeys(out + ['gaia_release'] * ('gaia_release' in keep) + OUTPUT_COLS + ['clean_label'] * ('clean_label' in keep)))
+    out = list(dict.fromkeys(out + ['gaia_release'] * ('gaia_release' in keep) + OUTPUT_COLS + ['clean_label'] * ('clean_label' in keep)
+                           + ['beta'] * ('beta' in df.columns)))
     return df[out].reset_index(drop=True)
 
 
@@ -267,6 +276,53 @@ def calibrator_mask(df, what: str = 'Gaia DR4 calibrators') -> np.ndarray:
             raise SystemExit(f'{what}: column {c} missing')
         ok = ok & np.isfinite(pd.to_numeric(df[c], errors='coerce').to_numpy(float))
     return ok
+
+
+def is_qso_dr4(df, what: str = 'Gaia DR4 table') -> np.ndarray:
+    """Spec q0 §4 is_qso on DR4: the Gaia-CRF4 sources (QsoCandidates.gaia_crf_source = true; DR4 sidecar column
+    gaia_crf_source).  Missing column = hard error (the sidecar is required on DR4)."""
+    if 'gaia_crf_source' not in df.columns:
+        raise SystemExit(f'{what}: no gaia_crf_source column (DR4 sidecar missing; read DR4 tables with read_gaia_csv)')
+    v = df['gaia_crf_source']
+    return np.array([x is True or (isinstance(x, (bool, np.bool_)) and bool(x)) or (isinstance(x, str) and x.strip().lower() == 'true')
+                     for x in v.to_numpy(object)], bool)
+
+
+def qso_mask_dr4(df, what: str = 'Gaia DR4 quasars') -> np.ndarray:
+    """THE DR4 quasar rule (user 12-03; spec q0 §4): is_qso (Gaia-CRF4) & full main-AGIS row & ipd_gof_harmonic_amplitude < 0.2 &
+    astrometric_gof_al < 3 -- i.e. q0_astrom_ok of a row annotated with is_qso (read_gaia_csv does that from gaia_crf_source).
+    No Eq. 44, no stellar C*, no RUWE; quasars are never q0_clean.  Used by every DR4 QSO selection (QSO anchors / vetting)."""
+    for c in ('q0_astrom_ok', 'q0_sol', 'q0_clean'):
+        if c not in df.columns:
+            raise SystemExit(f'{what}: no {c} column (read DR4 tables with bp3m.gaia_quality.read_gaia_csv)')
+    q = is_qso_dr4(df, what)
+    if (q & df['q0_clean'].fillna(False).to_numpy(bool)).any():
+        raise SystemExit(f'{what}: a Gaia-CRF4 quasar is q0_clean (the table was annotated without is_qso)')
+    return q & (df['q0_sol'].astype(str).to_numpy() == 'full') & df['q0_astrom_ok'].fillna(False).to_numpy(bool)
+
+
+def keep_cols(base, columns) -> list:
+    """Column selection of a Gaia catalogue kept downstream (v1 stellar_astrometry / v2 master): the `base` columns present, plus on
+    a q0-annotated DR4 table (q0_sol present) every MATCH_CARRY_COLS column (beta is a DR3 cone column too: carried on DR4 only, so
+    DR3 outputs are unchanged)."""
+    cols = list(columns)
+    out = [c for c in base if c in cols]
+    if 'q0_sol' in cols:
+        out += [c for c in MATCH_CARRY_COLS if c in cols and c not in out]
+    return out
+
+
+def match_carry(gdf, idx=None, what: str = 'matched Gaia table') -> dict:
+    """MATCH_CARRY_COLS of a q0-annotated DR4 Gaia table (rows idx, positional) for a matched-Gaia output; {} on DR3 tables
+    (DR3 outputs unchanged).  A DR4 table missing any of them is a hard error (read it with read_gaia_csv; beta is a cone column,
+    n10 / n10_56 come from the sidecar)."""
+    if 'q0_ref_ok' not in getattr(gdf, 'columns', ()) and not df_is_dr4(gdf):
+        return {}
+    miss = [c for c in MATCH_CARRY_COLS if c not in gdf.columns]
+    if miss:
+        raise SystemExit(f'{what}: DR4 Gaia table lacks {miss} (read DR4 tables with bp3m.gaia_quality.read_gaia_csv)')
+    sub = gdf if idx is None else gdf.iloc[idx]
+    return {c: sub[c].to_numpy() for c in MATCH_CARRY_COLS}
 
 
 def ensure_sidecar(cone, verbose: bool = True):

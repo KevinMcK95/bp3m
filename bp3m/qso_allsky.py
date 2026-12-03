@@ -34,6 +34,7 @@ def table_path(lib_dir) -> Path:
 
 
 def build(lib_dir, n_chunks: int = N_CHUNKS, gaia_tap_server=None, verbose: bool = True, workers: int = N_WORKERS) -> Path:
+    from .gaia_modes import _dr3_only_qso; _dr3_only_qso('bp3m.qso_allsky.build')
     from .gaia_modes import QSO_QUERY_COLS, QSO_GMAX, MQ_MATCH_ARCSEC
     from .gaia_sys import qso_prep as QP
     from .pipeline.download_gaia import _submit_gaia_async, find_qso_catalogs
@@ -96,6 +97,7 @@ def build(lib_dir, n_chunks: int = N_CHUNKS, gaia_tap_server=None, verbose: bool
 
 def ensure_table(lib_dir, gaia_tap_server=None) -> Path:
     """The verified all-sky table (built on first use; a table whose sidecar does not verify is an error, never used)."""
+    from .gaia_modes import _dr3_only_qso; _dr3_only_qso('bp3m.qso_allsky.ensure_table')
     from .gaia_modes import QSO_QUERY_COLS
     out = table_path(lib_dir); side = Path(str(out) + '.json')
     if out.exists() and side.exists():

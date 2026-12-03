@@ -97,9 +97,10 @@ def test_crossmatch_key_carries_dr4_model(monkeypatch):
     _rel(monkeypatch, 'dr4')
     k4 = xmatch_params(verbose=False)[0]
     assert k4['gaia_xmatch_model'] == 'release=dr4;zp=tpb;inflate=1.165' and k4['gaia_catalog_dir'] == 'Gaia_dr4'
+    assert k4['gaia_quality_rule'].startswith('dr4_q0:q0') and 'q0_z_cstar' in k4['gaia_quality_rule']   # 12-03: no pre-q0 reuse
     _rel(monkeypatch, 'dr3')
     k3 = xmatch_params(verbose=False)[0]
-    assert not {'gaia_xmatch_model', 'gaia_release', 'gaia_catalog_dir'} & set(k3)          # DR3 keys unchanged
+    assert not {'gaia_xmatch_model', 'gaia_release', 'gaia_catalog_dir', 'gaia_quality_rule'} & set(k3)          # DR3 keys unchanged
 
 
 def test_euclid_gaia_at_epoch_dr4_inflated(monkeypatch):

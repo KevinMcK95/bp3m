@@ -431,7 +431,7 @@ def load_master_v2(
     ).drop_duplicates("source_id")
 
     gaia_real = (
-        gaia_raw[[c for c in _GAIA_COLS if c in gaia_raw.columns]]
+        gaia_raw[__import__('bp3m.gaia_quality', fromlist=['keep_cols']).keep_cols(_GAIA_COLS, gaia_raw.columns)]   # 12-03: + DR4 carry
         .dropna(subset=["ra", "dec"])
         .sort_values("source_id")
         .drop_duplicates("source_id", keep="first")

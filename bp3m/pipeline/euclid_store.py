@@ -291,6 +291,10 @@ def prepare_field(output_dir, field, euclid_dir=DEFAULT_ROOT, gaia_model=None, f
         Q.drop(columns=['err_a', 'err_b', 'err_th']).to_parquet(root / 'quads' / f'{unit}.parquet')
         mg = pd.DataFrame({'det': Q.det.to_numpy()[C.i][keep], 'src_index': Q.src_index.to_numpy()[C.i][keep],
                            'gaia_source_id': G.source_id.to_numpy()[C.gi][keep].astype(str)})
+        # 12-03 (user): DR4 matched tables carry q0 class / C* / crowding of each Gaia star ({} on DR3: unchanged)
+        for _c, _v in __import__('bp3m.gaia_quality', fromlist=['match_carry']).match_carry(
+                G.reset_index(drop=True), C.gi.to_numpy()[keep], what=f'Euclid unit {unit} matched_gaia').items():
+            mg[_c] = _v
         mg.to_parquet(root / 'matched_gaia' / f'{unit}.parquet')
         row = dict(unit=unit, obs=meta['obs'], dith=meta['dith'], expn=meta['expn'], exptime=meta['exptime'],
                    mjd=meta['mjd'], ra0=meta['ra0'], dec0=meta['dec0'], pa=meta['pa'],

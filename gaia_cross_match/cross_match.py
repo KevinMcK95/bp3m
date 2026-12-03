@@ -1529,6 +1529,11 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
         output['residual_y']     = final_matches['dy'].values
         output['residual_sigma'] = final_matches['sigma'].values
         output['hst_is_star']    = is_star[final_matches['h_idx'].values]
+        # 12-03 (user): DR4 matched tables carry the q0 quality / blending class / C* / crowding of each Gaia star ({} on DR3)
+        _gi = np.flatnonzero(np.asarray(in_field))[final_matches['g_idx'].values]
+        for _c, _v in __import__('bp3m.gaia_quality', fromlist=['match_carry']).match_carry(
+                gaia_df, _gi, what=f'{image_name} matched_gaia').items():
+            output[_c] = _v
         output.write(os.path.join(hst['root'], "matched_gaia.csv"), format='ascii.csv', overwrite=True)
 
         ratio, rot = np.sqrt(A*D - B*C), np.degrees(np.arctan2(B-C, A+D))

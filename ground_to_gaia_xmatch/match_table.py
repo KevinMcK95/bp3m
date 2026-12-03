@@ -94,7 +94,10 @@ def build_match_table(cat, gaia, rows, zp) -> pd.DataFrame:
         'residual_mag': rows['md'].values - zp,
         'zp': zp,
     })
-    return df[MATCH_COLUMNS]
+    df = df[MATCH_COLUMNS]
+    for _c, _v in (gaia.extra.get('q0_carry') or {}).items():     # 12-03: DR4 q0 / crowding columns (none on DR3)
+        df[_c] = _v[g]
+    return df
 
 
 def check_one_to_one(df: pd.DataFrame, label: str = '') -> None:

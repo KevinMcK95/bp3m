@@ -571,6 +571,11 @@ def xmatch_params(hst_pix_floor=0.5, min_matches=3, zero_pm=False, max_mag_diff=
         # before (Leo I key 77da3c348e61b03c) are never reused.
         from bp3m.gaia_model import DR4_INTERIM as _DR4M
         params_meta['gaia_xmatch_model'] = _DR4M
+        # 12-03: the q0 quality rule picks the seed / calibrator stars and the matched tables carry its columns
+        # (gaia_quality.MATCH_CARRY_COLS), so DR4 matches made before q0 (RUWE clean_label seeds, no q0 columns) or under another
+        # q0 package version are never reused.
+        from bp3m import gaia_quality as _gq
+        params_meta['gaia_quality_rule'] = f"{_gq.RULE_ID}:{_gq.rule_record()['gaia_quality_version']}:carry=" + ','.join(_gq.MATCH_CARRY_COLS)
     # With a learned GDC correction the catalog frame is the corrected one, so the plate
     # priors are the (tight, data-driven) solver priors; without it the raw header frame
     # keeps the loose XMATCH_* widths (uncorrected ACS TDD skew etc.).  CLI values win.

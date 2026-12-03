@@ -99,6 +99,9 @@ def build_gaia_field(gaia_df: pd.DataFrame, meta: ImageMeta,
             'ra_prop': ra_prop[keep], 'dec_prop': dec_prop[keep],
             'pmra': col('pmra'), 'pmdec': col('pmdec'), 'bp_rp': col('bp_rp'),
             'index': np.where(keep)[0],
+            # 12-03 (user): DR4 per-star q0 class / C* / crowding carried into the matched tables ({} on DR3: unchanged)
+            'q0_carry': __import__('bp3m.gaia_quality', fromlist=['match_carry']).match_carry(
+                gaia_df.reset_index(drop=True), np.where(keep)[0], what='ground Gaia field'),
         },
     )
 

@@ -124,7 +124,7 @@ def seed_gaia_catalog(data_root, field_name, gaia_csv=None):
     from bp3m.gaia_quality import read_gaia_csv as _rgc      # 12-03: one DR4 reader (sidecar + q0); DR3 = pd.read_csv
     raw = pd.concat([_rgc(p, usecols=lambda c: c in _GAIA_USECOLS, dtype={'source_id': np.int64, 'SOURCE_ID': np.int64}, what='Gaia table')
                      .rename(columns={'SOURCE_ID': 'source_id'}) for p in files], ignore_index=True)
-    cat = (raw[[c for c in _GAIA_COLS if c in raw.columns]].dropna(subset=['ra', 'dec']).sort_values('source_id')
+    cat = (raw[__import__('bp3m.gaia_quality', fromlist=['keep_cols']).keep_cols(_GAIA_COLS, raw.columns)].dropna(subset=['ra', 'dec']).sort_values('source_id')
            .drop_duplicates('source_id', keep='first').reset_index(drop=True)
            .rename(columns={'source_id': 'Gaia_id', 'ref_epoch': 'Gaia_time'}))
     assert cat.Gaia_id.dtype == np.int64

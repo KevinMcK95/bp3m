@@ -36,6 +36,16 @@ QSO_QUERY_COLS = ('g.source_id, g.ra, g.dec, g.pmra, g.pmdec, g.pmra_error, g.pm
 MODES_VERSION = 3       # 2: sources inside the image footprints + padding; 3: pruned grid, QSOs near the sources (10-29)
 
 
+
+def _dr3_only_qso(what):
+    """12-03 (user: DR4 QSO selection = the DR4 quasar rule).  These QSO samples are the DR3 kernel-v3 conditioning recipe (DR3
+    qso_candidates, RUWE < 1.4); on Gaia DR4 they are a hard error: DR4 quasars are selected with bp3m.gaia_quality.qso_mask_dr4
+    (spec q0 §4, Gaia-CRF4), and DR4 field modes need the DR4 Gaia model package (not delivered yet)."""
+    from . import gaia_release as _gr
+    if _gr.current().name != 'dr3':
+        raise SystemExit(f"{what}: DR3-only QSO sample (kernel-v3 recipe, RUWE < 1.4); on Gaia {_gr.current().name.upper()} quasars "
+                         f"come from bp3m.gaia_quality.qso_mask_dr4 and field modes need the DR4 Gaia model package")
+
 def qso_sample_path(gaia_dir, stem, radius_deg=QSO_RADIUS_DEG):
     return Path(gaia_dir) / f'{stem}_qsocond_r{radius_deg:.1f}_G{QSO_GMAX:.1f}.csv'
 
@@ -48,6 +58,7 @@ def download_qso_sample(gaia_dir, stem, ra, dec, gaia_tap_server=None, radius_de
     cones failed: the archive dropped the async result after > 1 h).  Without it: the original cone query.
     With qso_table (bp3m.qso_allsky, 10-29; preferred): a LOCAL cone selection from the verified all-sky table built with the same
     cuts - no archive call per field (the upload join also failed for the 31 deg LMC cone).  Identical rows to the cone query."""
+    _dr3_only_qso('bp3m.gaia_modes.download_qso_sample')
     from .pipeline.download_gaia import _submit_gaia_async
     mode = 'allsky_table' if qso_table is not None else ('milliquas_upload' if milliquas_path is not None else 'cone')
     out = qso_sample_path(gaia_dir, stem, radius_deg)
@@ -433,6 +444,7 @@ def ensure_modes(field_csvs, model_copies, centre, half_diag_deg, model, lib_dir
                  pad_arcsec=20.0) -> Path:
     """The field-mode npz for this field and model (built or reused: inputs sha256, code, MODES_VERSION must match), next to
     the model copies in Gaia/corrected_bp3m/.  Anchors = the model copies' own anchors files (all their ids are excluded)."""
+    _dr3_only_qso('bp3m.gaia_modes.ensure_modes')
     from .gaia_model import _sidecar
     from .pipeline.download_gaia import find_qso_catalogs
     field_csvs = [Path(f) for f in field_csvs]; model_copies = [Path(p) for p in model_copies]

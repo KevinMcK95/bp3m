@@ -882,7 +882,7 @@ def load_image_data_flc(data_root, field_name: str,
         "q0_sol", "q0_astrom_ok", "q0_ref_ok", "q0_clean", "q0_colour_ok", "q0_reason", "phot_class", "z_cstar", "n10", "n10_56",
     ]
     gaia_catalog = (
-        gaia_raw[[c for c in gaia_cols if c in gaia_raw.columns]]
+        gaia_raw[__import__('bp3m.gaia_quality', fromlist=['keep_cols']).keep_cols(gaia_cols, gaia_raw.columns)]   # 12-03: + DR4 carry
         .dropna(subset=["ra", "dec"])
         .sort_values("source_id")
         .drop_duplicates("source_id", keep="first")
