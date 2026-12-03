@@ -406,7 +406,8 @@ def resolve_euclid_gaia_model(cli_value, root):
         P = json.loads(pj.read_text())
         rec = P.get('gaia_model')
         from bp3m.gaia_release import is_dr4 as _is_dr4, current as _gr_cur
-        prel = str(P.get('gaia_release') or 'dr3').lower()
+        # unstamped preps: DR3 by convention, except a prep on the DR4 tpb tables (dr4-1202 preps carry gaia_model tpb only)
+        prel = str(P.get('gaia_release') or ('dr4' if str(rec) == 'tpb' else 'dr3')).lower()
         if prel != _gr_cur().name:
             raise SystemExit(f'Euclid store {root}: prep.json is Gaia {prel.upper()} but this run uses Gaia {_gr_cur().name.upper()} '
                              f'(DR3 and DR4 stores are never mixed; build the store on the run\'s release)')

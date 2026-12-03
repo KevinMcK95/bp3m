@@ -216,11 +216,17 @@ def test_prep_release_must_match(monkeypatch, tmp_path):
     _rel(monkeypatch, 'dr4')
     monkeypatch.setenv('BP3M_GAIA_FILES', str(tmp_path / 'F' / 'Gaia_dr4' / 'corrected' / 'F_box_G0.0_gaiacorr_tpb.csv'))
     r = tmp_path / 'prep'; r.mkdir()
-    (r / 'prep.json').write_text(json.dumps({'gaia_model': 'tpb'}))           # unstamped = a DR3 prep
+    (r / 'prep.json').write_text(json.dumps({'gaia_model': 'tpb', 'gaia_release': 'dr3'}))
     with raises(SystemExit):
         ES.resolve_euclid_gaia_model(None, r)
     (r / 'prep.json').write_text(json.dumps({'gaia_model': 'tpb', 'gaia_release': 'dr4'}))
     assert ES.resolve_euclid_gaia_model(None, r) == 'tpb'
+    (r / 'prep.json').write_text(json.dumps({'gaia_model': 'tpb'}))           # a dr4-1202 prep (tpb tables, unstamped): DR4
+    assert ES.resolve_euclid_gaia_model(None, r) == 'tpb'
+    _rel(monkeypatch, 'dr3')                                                  # ... and never adopted by a DR3 run
+    monkeypatch.setenv('BP3M_GAIA_FILES', str(tmp_path / 'F' / 'Gaia' / 'corrected_bp3m' / 'F_box_G0.0_gaia_gaiacorr_v3x.csv'))
+    with raises(SystemExit):
+        ES.resolve_euclid_gaia_model(None, r)
 
 
 # ── plain-python runner (pytest is not installed in bp3m-test) ───────────────────────────────────────────────────────────────
