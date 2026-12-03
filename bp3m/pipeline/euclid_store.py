@@ -89,23 +89,54 @@ def _psf_cov_mas2(a_deg, b_deg, theta_deg):
     return cxx, cyy, cxy
 
 
-def _field_gaia(field_dir: Path, model: str) -> pd.DataFrame:
+def field_gaia_list_path(field_dir: Path) -> Path:
+    """The Euclid prep's Gaia list: <field>/<release subdir>/<F>_gaia_files_euclid.json if present, else <F>_gaia_files.json."""
+    field_dir = Path(field_dir)
+    _eu = field_dir / _gaia_subdir() / f'{field_dir.name}_gaia_files_euclid.json'
+    return _eu if _eu.exists() else field_dir / _gaia_subdir() / f'{field_dir.name}_gaia_files.json'
+
+
+def calibrator_rule(rel=None) -> str:
+    """12-03: the Euclid calibrator (matched_gaia) rule of the release.  DR3: v3_domain & 5p/6p (11-11 reference-domain rule).
+    DR4: 6p & ruwe <= DR4_RUWE_MAX (the provisional DR4 quality rule of bp3m.gaia_release = the DR4 NEP calibration's cal rule;
+    DR4 has no 5p and no v3 kernel domain)."""
+    from bp3m import gaia_release as GR
+    r = GR.get(rel)
+    if r.name == 'dr4':
+        return f'astrometric_params_solved in {list(GR.astrometric_codes(r))} & ruwe <= {GR.DR4_RUWE_MAX} & finite PM / parallax (DR4, PROVISIONAL)'
+    return f'v3_domain & astrometric_params_solved in {list(GR.astrometric_codes(r))} & finite PM / parallax'
+
+
+def _field_gaia(field_dir: Path, model: str, gaia_list=None) -> pd.DataFrame:
+    """Gaia calibrators of the Euclid prep: the run's corrected tables of the Gaia list (gaia_list, else field_gaia_list_path).
+    12-03 (DR4 audit): release-aware -- each list entry must be a raw table of the run's release folder; its corrected copy is
+    bp3m.gaia_release.model_copy_path (DR4: Gaia_dr4/corrected/<stem>_gaiacorr_tpb.csv; DR3: Gaia/corrected_bp3m/...); the stamp
+    of every table is checked; the calibrator rule is calibrator_rule() (DR3 behaviour unchanged)."""
+    from bp3m import gaia_release as GR
+    field_dir = Path(field_dir)
     # 11-15: an Euclid-only Gaia list (<field>_gaia_files_euclid.json = the field's own list + the full-focal-plane boxes, written by
     # runs_1115/census_xmatch/gaia_fp_main.py) takes precedence, so the Euclid prep sees Gaia over the whole focal plane while the
     # field's HST list (<field>_gaia_files.json, read by every HST-only run) is never touched (user 11-15: no copies, nothing overwritten)
-    _eu = field_dir / _gaia_subdir() / f'{field_dir.name}_gaia_files_euclid.json'
-    gl = json.loads((_eu if _eu.exists() else field_dir / _gaia_subdir() / f'{field_dir.name}_gaia_files.json').read_text())
+    gl = json.loads(Path(gaia_list or field_gaia_list_path(field_dir)).read_text())
+    rel = GR.current()
     parts = []
     for p in gl:
         p = Path(p) if Path(p).is_absolute() else field_dir.parent / p
-        c = p.parent / 'corrected_bp3m' / f'{p.name[:-4]}_gaiacorr_{model}.csv'
+        c = GR.ensure_model_copy(p, model, rel) if rel.name == 'dr4' else GR.model_copy_path(p, model, rel)
         if not c.exists():
             raise FileNotFoundError(f'{field_dir.name}: corrected Gaia table missing: {c.name} (build the {model} tables first)')
-        parts.append(pd.read_csv(c, dtype={'source_id': np.int64}, low_memory=False))
+        df = pd.read_csv(c, dtype={'source_id': np.int64}, low_memory=False)
+        GR.check_stamp(c, 'Euclid prep Gaia table', rel, df)
+        parts.append(df)
     G = pd.concat(parts, ignore_index=True).drop_duplicates('source_id')
-    dom = G.v3_domain.astype(str).str.strip().str.lower().eq('true')
-    G = G[dom & G.astrometric_params_solved.isin([31, 95]) & G.pmra.notna() & G.parallax.notna()].reset_index(drop=True)
-    return G
+    ok = G.astrometric_params_solved.isin(GR.astrometric_codes(rel)) & G.pmra.notna() & G.parallax.notna()
+    if rel.name == 'dr4':
+        if 'v3_domain' in G.columns:
+            raise SystemExit(f'{field_dir.name}: a DR4 Gaia table carries v3_domain (a DR3 kernel column): DR3 corrections never apply to DR4')
+        ok &= G.ruwe.to_numpy(float) <= GR.DR4_RUWE_MAX
+    else:
+        ok &= G.v3_domain.astype(str).str.strip().str.lower().eq('true')
+    return G[ok].reset_index(drop=True)
 
 
 def _propagate(G, mjd_mid, pos_km):
@@ -114,7 +145,8 @@ def _propagate(G, mjd_mid, pos_km):
     import astropy.units as u
     t = Time(mjd_mid, format='mjd', scale='utc')
     b = get_body_barycentric('earth', t.tcb).xyz.to_value(u.AU) + np.asarray(pos_km, float) / AU_KM
-    dt = t.tcb.jyear - G.ref_epoch.to_numpy(float) if 'ref_epoch' in G else t.tcb.jyear - 2016.0
+    from bp3m.gaia_release import ref_epochs as _ref_epochs
+    dt = t.tcb.jyear - _ref_epochs(G)            # 12-03: the table's own ref_epoch (DR4 2017.5); never a hard-coded 2016.0
     ra = np.radians(G.ra.to_numpy(float)); de = np.radians(G.dec.to_numpy(float))
     Pa = b[0] * np.sin(ra) - b[1] * np.cos(ra)
     Pd = b[0] * np.sin(de) * np.cos(ra) + b[1] * np.sin(de) * np.sin(ra) - b[2] * np.cos(de)
@@ -172,7 +204,7 @@ def _no_link(p):
         raise RuntimeError(f'euclid prepare_field: {p} is a symlink: refusing to write through it')
 
 
-def prepare_field(output_dir, field, euclid_dir=DEFAULT_ROOT, gaia_model=None, force=False, verbose=True):
+def prepare_field(output_dir, field, euclid_dir=DEFAULT_ROOT, gaia_model=None, force=False, verbose=True, gaia_list=None):
     """Build <euclid_dir>/bp3m/<field>/ from the downloaded catalogues of the field manifest.  Returns the field root.
     gaia_model is required (11-28: the v3real4c default is gone); exposures reused from an existing prep must have been
     aligned with the same Gaia model (hard error otherwise -- rebuild with force=True)."""
@@ -197,7 +229,7 @@ def prepare_field(output_dir, field, euclid_dir=DEFAULT_ROOT, gaia_model=None, f
         raise RuntimeError(f'{field}: {len(bad)} manifest exposures not downloaded / valid: {bad.cat_file.tolist()[:5]}')
     root = euclid_dir / 'bp3m' / field
     (root / 'quads').mkdir(parents=True, exist_ok=True); (root / 'matched_gaia').mkdir(exist_ok=True)
-    G = _field_gaia(output_dir / field, gaia_model)
+    G = _field_gaia(output_dir / field, gaia_model, gaia_list) if gaia_list else _field_gaia(output_dir / field, gaia_model)
     U = []
     old = pd.read_csv(root / 'units.csv') if (root / 'units.csv').exists() and not force else None
     for k, r in enumerate(M.itertuples(), 1):
@@ -266,7 +298,11 @@ def prepare_field(output_dir, field, euclid_dir=DEFAULT_ROOT, gaia_model=None, f
                   f'Gaia calibrators, rms {rms:.1f} mas/axis, MAG_PSF sat cut {mag_sat:.2f}', flush=True)
     _no_link(root / 'units.csv'); _no_link(root / 'prep.json')
     pd.DataFrame(U).sort_values('unit').to_csv(root / 'units.csv', index=False)
-    (root / 'prep.json').write_text(json.dumps(dict(field=field, gaia_model=gaia_model, n_units=len(U), manifest=str(man),
+    from bp3m import gaia_release as _GR
+    _rel = ({} if _GR.current().name == 'dr3' else      # DR3 prep.json unchanged (unstamped = DR3)
+            dict(gaia_release=_GR.current().name, gaia_ref_epoch=_GR.current().ref_epoch,
+                 gaia_list=str(gaia_list or field_gaia_list_path(output_dir / field)), calibrator_rule=calibrator_rule()))
+    (root / 'prep.json').write_text(json.dumps(dict(field=field, gaia_model=gaia_model, n_units=len(U), manifest=str(man), **_rel,
                                                     distortion='pipeline TPV (ALPHAPSF/DELTAPSF); bp3m fits linear terms',
                                                     usable_G=USABLE_G, point_spread=POINT_SPREAD), indent=1))
     return root
@@ -356,7 +392,8 @@ def run_gaia_tag():
 
 def resolve_euclid_gaia_model(cli_value, root):
     """11-28 (Euclid agent, item 3): --euclid_gaia_model defaults to the RUN's corrected-Gaia model; an explicit value must
-    equal it, and an existing store prep (prep.json gaia_model) must equal it too (hard errors)."""
+    equal it, and an existing store prep (prep.json gaia_model) must equal it too (hard errors).
+    12-03: the prep's Gaia release (prep.json gaia_release; none = DR3) must be the run's, both ways."""
     run = run_gaia_tag()
     if cli_value is not None and run is not None and str(cli_value) != run:
         raise SystemExit(f'--euclid_gaia_model {cli_value} differs from the run\'s Gaia model {run}')
@@ -366,13 +403,53 @@ def resolve_euclid_gaia_model(cli_value, root):
                          'must be aligned to a named Gaia model)')
     pj = Path(root) / 'prep.json'
     if pj.exists():
-        rec = json.loads(pj.read_text()).get('gaia_model')
-        from bp3m.gaia_release import is_dr4 as _is_dr4
+        P = json.loads(pj.read_text())
+        rec = P.get('gaia_model')
+        from bp3m.gaia_release import is_dr4 as _is_dr4, current as _gr_cur
+        prel = str(P.get('gaia_release') or 'dr3').lower()
+        if prel != _gr_cur().name:
+            raise SystemExit(f'Euclid store {root}: prep.json is Gaia {prel.upper()} but this run uses Gaia {_gr_cur().name.upper()} '
+                             f'(DR3 and DR4 stores are never mixed; build the store on the run\'s release)')
         if _is_dr4() and str(rec) != str(gm):    # 12-02: a DR4 run never adopts a prep that does not record the DR4 tpb tables
             raise SystemExit(f'Euclid store {root}: prep.json gaia_model {rec} is not the DR4 run\'s {gm} (a DR3 prep; re-prep on DR4)')
         if rec is not None and str(rec) != str(gm):
             raise SystemExit(f'Euclid store {root}: prep.json gaia_model {rec} differs from {gm}')
     return gm
+
+
+# 12-03 (user: "the current imperfect Euclid calibration may be used as a STOP-GAP" while the DR4 Gaia systematics model is built):
+# a DR4 store whose calibration declares itself PROVISIONAL (calibration_<version>.json 'provisional': {'id', 'reason'}) is used by
+# a DR4 run ONLY when the run names that id (bp3m_run --euclid_provisional_calibration ID, or this variable); recorded in
+# run_config (gaia_provisional + euclid_stores[...].calibration.provisional).  Never a silent fallback.
+PROVISIONAL_ENV = 'BP3M_EUCLID_PROVISIONAL_CAL'
+
+
+def _check_dr4_calibration(root, f, c, run):
+    """DR4 run x calibrated store (12-03).  The store must have been BUILT on Gaia DR4 (calibration gaia_release dr4, store prep on
+    the run's table tag); a camera / error model trained with a Gaia model other than the run's (gaia_model_spec) must be declared
+    provisional; a provisional calibration needs the explicit opt-in (PROVISIONAL_ENV / --euclid_provisional_calibration)."""
+    import os
+    from bp3m.gaia_model import current as _gm_cur
+    if str(c.get('gaia_release') or 'dr3').lower() != 'dr4':
+        raise SystemExit(f'{f}: the store was built on Gaia {str(c.get("gaia_release") or "dr3").upper()} (no gaia_release dr4): a DR4 run '
+                         f'needs a store whose Gaia matches / exposure alignment were made on Gaia DR4')
+    if str(c.get('gaia_model_store')) != str(run):
+        raise SystemExit(f'{f}: store Gaia tables {c.get("gaia_model_store")} differ from the run\'s {run}')
+    prov = c.get('provisional') or None
+    spec_run = _gm_cur().spec
+    if c.get('gaia_model_spec') != spec_run and not prov:
+        raise SystemExit(f'{f}: the camera / error model were trained with Gaia model {c.get("gaia_model_spec")!r}, not the run\'s '
+                         f'{spec_run!r}, and the calibration is not declared provisional')
+    if prov:
+        pid = str(prov.get('id') or '')
+        if not pid:
+            raise SystemExit(f'{f}: provisional calibration without an id')
+        got = os.environ.get(PROVISIONAL_ENV, '')
+        if got != pid:
+            raise SystemExit(f'Euclid store {root}: calibration {pid} is PROVISIONAL ({prov.get("reason")}); a Gaia DR4 run uses it only '
+                             f'when asked: --euclid_provisional_calibration {pid} (env {PROVISIONAL_ENV}={pid}); now '
+                             f'{got or "unset"}')
+        print(f'  Euclid store {Path(root).name}: PROVISIONAL calibration {pid} accepted ({PROVISIONAL_ENV}): {prov.get("reason")}')
 
 
 def check_store_provenance(root, label='euclid'):
@@ -394,6 +471,12 @@ def check_store_provenance(root, label='euclid'):
     if c.get('nep_only') is not True:
         raise ValueError(f'{f}: nep_only is {c.get("nep_only")!r}: the camera / error model must be trained on NEP only')
     run = run_gaia_tag()
+    from bp3m.gaia_release import is_dr4 as _is_dr4
+    if _is_dr4():
+        _check_dr4_calibration(root, f, c, run)          # 12-03: DR4 store + explicit provisional opt-in
+        return calibration_digest(root)
+    if str(c.get('gaia_release') or 'dr3').lower() != 'dr3':
+        raise SystemExit(f'{f}: a Gaia {str(c.get("gaia_release")).upper()} store on a Gaia DR3 run')
     gm = c.get('gaia_model')
     if gm is None or run is None or str(gm) != str(run):
         raise ValueError(f'{f}: store Gaia model {gm} differs from the run\'s {run}')
@@ -410,7 +493,9 @@ def calibration_digest(root):
     return {'file': str(f.resolve()), 'store_version': store_version(root), 'name': c.get('name'), 'gaia_model': c.get('gaia_model'), 'camera_id': c.get('camera_id'),
             'error_model_id': c.get('error_model_id'), 'nep_only': c.get('nep_only'),
             'inputs': {str(i.get('role')): i.get('sha256') for i in (c.get('inputs') or [])},
-            'output_quads': c.get('output_quads')}
+            'output_quads': c.get('output_quads'),
+            # 12-03: DR4 stores only (DR3 digests unchanged): release, table tag, training model, provisional record
+            **{k: c.get(k) for k in ('gaia_release', 'gaia_model_store', 'gaia_model_spec', 'gaia_ref_epoch', 'provisional') if k in c}}
 
 
 class EuclidStore:

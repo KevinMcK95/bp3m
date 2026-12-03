@@ -473,7 +473,7 @@ def run_cross_match_ground(store, output_dir, field_name,
         paths, _ = resolve_gaia_csvs(field_dir)
     use = ('SOURCE_ID', 'source_id', 'ra', 'dec', 'pmra', 'pmdec',
            'parallax', 'bp_rp', 'gmag', 'rpmag',
-           'pmra_error', 'pmdec_error', 'parallax_error')
+           'pmra_error', 'pmdec_error', 'parallax_error', 'ref_epoch')
     gl = pd.concat([pd.read_csv(p, usecols=lambda c: c in use)
                     .rename(columns={'SOURCE_ID': 'source_id'})
                     for p in paths]).drop_duplicates('source_id')
@@ -552,7 +552,9 @@ def _plot_union_diagnostics(store, img_dir, name, diag, field, union, ht,
         if len(j2):
             from astropy.time import Time
             cosd = np.cos(np.radians(ht['dec_cen']))
-            dt = Time(j2[f'{L}_mjd'].to_numpy(), format='mjd').jyear - 2016.0
+            from bp3m.gaia_release import ref_epochs as _ref_epochs
+            # 12-03: the Gaia row's own reference epoch (DR4 2017.5), not a hard-coded 2016.0 (diagnostic 2p PM panel)
+            dt = Time(j2[f'{L}_mjd'].to_numpy(), format='mjd').jyear - _ref_epochs(j2)
             ok = np.abs(dt) > 0.5
             pm2p = pd.DataFrame({
                 'pmra': ((j2[f'{L}_ra_prop'] - j2.gaia_ra) * cosd * 3.6e6

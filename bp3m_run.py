@@ -485,6 +485,11 @@ def _parse_args():
                          'cross-match failed (euclid_recovered) or whose Gaia frame the calibrated Euclid store rejects (euclid_rescued) '
                          'get their cross-match and starting frame from Euclid and join the joint solve with the standard header prior '
                          '(bp3m.pipeline.euclid_anchor).  Equivalent to exporting BP3M_EUCLID_ANCHOR=1.  Off: unchanged behaviour')
+    eu.add_argument('--euclid_provisional_calibration', type=str, default=None,
+                    help='12-03 (Gaia DR4 stop-gap): accept the Euclid store calibration with this PROVISIONAL id (its '
+                         'calibration_<version>.json provisional.id, e.g. a camera / error model trained on the interim DR4 Gaia '
+                         'model).  Without it a DR4 run refuses a provisional calibration.  Sets BP3M_EUCLID_PROVISIONAL_CAL '
+                         '(result-affecting, recorded in run_config gaia_provisional)')
     eu.add_argument('--euclid_anchor_pmtol', type=float, default=None,
                     help='unknown-PM allowance [mas/yr] of point-like non-Gaia Euclid sources in the anchored match '
                          '(BP3M_EUCLID_ANCHOR_PMTOL; default 10)')
@@ -1051,6 +1056,14 @@ def main():
               f'BP3M_results_{args.bp3m_results_suffix}, {args.indv_results_name}; PROVISIONAL: {"; ".join(_REL.provisional)}')
     else:
         print('  Gaia release: DR3')
+    if getattr(args, 'euclid_provisional_calibration', None):   # 12-03: explicit, recorded opt-in (bp3m.pipeline.euclid_store)
+        _ep_env = os.environ.get('BP3M_EUCLID_PROVISIONAL_CAL')
+        if _ep_env and _ep_env != args.euclid_provisional_calibration:
+            raise SystemExit(f'--euclid_provisional_calibration {args.euclid_provisional_calibration} differs from '
+                             f'BP3M_EUCLID_PROVISIONAL_CAL={_ep_env}')
+        if not getattr(args, 'use_euclid', False):
+            raise SystemExit('--euclid_provisional_calibration needs --use_euclid')
+        os.environ['BP3M_EUCLID_PROVISIONAL_CAL'] = args.euclid_provisional_calibration
     if getattr(args, 'euclid_anchor', False):                 # 11-17 src_1117_eanchor: the switch is the env (read by every layer)
         os.environ['BP3M_EUCLID_ANCHOR'] = '1'
         if getattr(args, 'euclid_anchor_pmtol', None) is not None:

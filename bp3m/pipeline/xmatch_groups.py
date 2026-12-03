@@ -267,7 +267,8 @@ def project_to_member(member: Member, aff, gaia_rows: pd.DataFrame):
     """Approximate HST pixel positions (x_gdc frame) of Gaia rows in a member (PM-propagated)."""
     from gaia_cross_match import sibling_seed as ss
     yr = 2000.0 + (member.params['obs_epoch_mjd'] - 51544.5) / 365.25
-    ref = gaia_rows['ref_epoch'].fillna(2016.0).to_numpy() if 'ref_epoch' in gaia_rows else 2016.0
+    _rel_ep = __import__('bp3m.gaia_release', fromlist=['current']).current().ref_epoch     # 12-03: release epoch, not 2016.0
+    ref = gaia_rows['ref_epoch'].fillna(_rel_ep).to_numpy() if 'ref_epoch' in gaia_rows else _rel_ep
     dt = yr - ref
     dec = gaia_rows['dec'].to_numpy(); ra = gaia_rows['ra'].to_numpy()
     ra = ra + np.nan_to_num(gaia_rows['pmra'].to_numpy()) * dt / 3.6e6 / np.cos(np.radians(dec))

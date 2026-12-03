@@ -78,9 +78,10 @@ RELEASES = {
                    provisional=('error inflation x1.165 uniform (interim, user 12-02; DR4 systematics model pending)',
                                 'quality rule quality_flag=0 & ruwe<=1.4 (D4 fraction-matching thresholds pending)',
                                 'no colour-excess (C*) cut (DR4 C colour trend not yet calibrated)',
-                                'telescope calibrations (HST GDC / noise model / floors, Euclid camera / error model) are the DR3 '
+                                'telescope calibrations (HST GDC / noise model / floors) are the DR3 '
                                 'v3j2cand-era ones (user 12-02: good enough for initial DR4 tests; rebuilt after the DR4 tables and '
-                                'DR4 Gaia systematics models)')),
+                                'DR4 Gaia systematics models); Euclid: a DR4 run needs a store built on DR4, and a provisional Euclid '
+                                'calibration only with --euclid_provisional_calibration (recorded as gaia_provisional_euclid)')),
 }
 
 # DR4 quality / selection rule (PROVISIONAL until the D4 fraction-matching study)
@@ -232,6 +233,11 @@ def run_config_record(rel: "str | Release | None" = None) -> dict:
                                  f'(2p astrometric_params=3 and 6p =95)')
         rec['gaia_quality_rule'] = f'clean_label = ruwe<={DR4_RUWE_MAX} (PROVISIONAL)'
         rec['gaia_provisional'] = list(r.provisional)
+        _eu = os.environ.get('BP3M_EUCLID_PROVISIONAL_CAL')
+        if _eu:                           # 12-03: the explicit opt-in to a provisional Euclid calibration (euclid_store)
+            rec['gaia_provisional_euclid'] = (f'Euclid calibration {_eu} accepted as PROVISIONAL (--euclid_provisional_calibration / '
+                                              f'BP3M_EUCLID_PROVISIONAL_CAL); details in euclid_stores[...].calibration.provisional')
+            rec['gaia_provisional'].append(rec['gaia_provisional_euclid'])
         # user 12-02 (second round): HST-side models trained on DR3 labels are KEPT for interim DR4 runs, recorded as such
         rec['hst_models_trained_on'] = ('Gaia DR3: pos_corr_model / GDC, hst_noise_model, hst_prior, Euclid GROUP_SIGMA '
                                         '(kept for interim DR4 runs, user 12-02; retrain on DR4 in P4)')
@@ -243,3 +249,58 @@ def run_config_record(rel: "str | Release | None" = None) -> dict:
 def subdir(rel: "str | Release | None" = None) -> str:
     """The field sub-directory of the run's Gaia release ('Gaia' for DR3, 'Gaia_dr4' for DR4)."""
     return get(rel).subdir
+
+
+# ── 12-03 (Euclid DR4 audit): release-aware helpers for the Gaia + Euclid path ────────────────────────────────────────────────
+def astrometric_codes(rel: "str | Release | None" = None) -> tuple:
+    """astrometric_params_solved codes of the release's full-astrometry (PM + parallax) solutions: DR3 (31, 95), DR4 (95,)."""
+    r = get(rel)
+    return tuple(r.codes_5p) + tuple(r.codes_6p)
+
+
+def ref_epochs(df, rel: "str | Release | None" = None):
+    """Per-row Gaia reference epoch [Julian yr] of a table: its own ref_epoch (or Gaia_time) column -- a DR4 table is at 2017.5,
+    a DR3 one at 2016.0 -- never a hard-coded value.  A table WITHOUT the column takes the epoch of its release (stamp column,
+    else `rel`, else the process release); a column with missing values on rows that carry a position is a hard error."""
+    import numpy as np
+    for c in ('ref_epoch', 'Gaia_time'):
+        if c in getattr(df, 'columns', ()):
+            v = df[c].to_numpy(float)
+            if (~np.isfinite(v)).any():
+                raise ValueError(f'Gaia table: {int((~np.isfinite(v)).sum())} rows without {c} (no fallback epoch)')
+            return v
+    return np.full(len(df), get(table_release(df, rel)).ref_epoch, float)
+
+
+def model_copy_path(raw, model: str, rel: "str | Release | None" = None) -> Path:
+    """The corrected copy of a RAW field Gaia table for the run's table tag `model` (the <tag> of ..._gaiacorr_<tag>.csv):
+      DR4 'tpb'      -> Gaia_dr4/corrected/<stem>_gaiacorr_tpb.csv      (bp3m.gaia_zp.copy_path_tpb, the copy bp3m_run builds);
+      DR3 model tags -> Gaia/corrected_bp3m/<name-.csv>_gaiacorr_<tag>.csv (bp3m.gaia_corrected copies).
+    12-03: the Euclid focal-plane list / ground re-admission / Gaia-only seeds hard-coded the DR3 form for both releases (a DR4
+    run looked for Gaia_dr4/corrected_bp3m/..._gaia_gaiacorr_tpb.csv, which never exists).  The raw table must live in the
+    release's own sub-directory (hard error otherwise: never a DR3 table on a DR4 run)."""
+    r = get(rel)
+    raw = Path(raw)
+    if raw.parent.name != r.subdir:
+        raise SystemExit(f'Gaia table {raw} is not in the Gaia {r.name.upper()} folder <field>/{r.subdir}/ (DR3 and DR4 tables '
+                         f'are never mixed; point the list at the {r.subdir}/ tables)')
+    if model == 'tpb':
+        if r.name != 'dr4':
+            raise SystemExit(f'Gaia table tag tpb (DR4 tentative_parallax_bias) on a Gaia {r.name.upper()} run')
+        from .gaia_zp import copy_path_tpb
+        return copy_path_tpb(raw)
+    if r.name == 'dr4':
+        raise SystemExit(f'Gaia DR4 run: table tag {model!r} is not a DR4 table (only tpb copies exist on DR4; no DR3 model '
+                         f'copy may be used)')
+    return raw.parent / 'corrected_bp3m' / f'{raw.name[:-4]}_gaiacorr_{model}.csv'
+
+
+def ensure_model_copy(raw, model: str, rel: "str | Release | None" = None) -> Path:
+    """model_copy_path, building a missing DR4 tpb copy (deterministic, stamp-checked: bp3m.gaia_zp.build_copy_tpb -- the copy
+    bp3m_run builds for the pointing tables).  DR3 model copies are never built here (missing = hard error at the caller)."""
+    c = model_copy_path(raw, model, rel)
+    if model == 'tpb':
+        from .gaia_zp import build_copy_tpb
+        c2 = build_copy_tpb(raw)
+        assert Path(c2) == c, (c2, c)
+    return c

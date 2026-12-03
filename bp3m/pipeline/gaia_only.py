@@ -132,12 +132,28 @@ def gaia_tables(data_root, field_name) -> "tuple[list[Path], str | None]":
         have = {f.name for f in files}
         for e in json.loads(eul.read_text()):
             e = Path(e) if Path(e).is_absolute() else data_root / e
-            c = (e.parent / 'corrected_bp3m' / f'{e.name[:-4]}_gaiacorr_{model}.csv') if model else e
+            # 12-03: release-aware copy (DR4: Gaia_dr4/corrected/<stem>_gaiacorr_tpb.csv, built if missing; DR3 unchanged)
+            from bp3m.gaia_release import ensure_model_copy as _gr_copy, check_stamp as _gr_chk
+            c = _gr_copy(e, model) if model else e
+            if not model:
+                _gr_chk(e, 'Euclid Gaia list table')
             if c.name in have:
                 continue
             if not c.exists():
                 raise FileNotFoundError(f'{ENV}: Euclid Gaia list entry without its table: {c}')
             files.append(c); have.add(c.name)
+    if model == 'tpb':                          # 12-03 DR4: every table a tpb copy of its CURRENT DR4 source table (md5)
+        from bp3m.gaia_zp import _md5 as _zp_md5
+        from bp3m.gaia_release import check_stamp as _gr_chk
+        for f in files:
+            meta = _sidecar(f)
+            src = Path(str(meta.get('source', '')))
+            if meta.get('zp') != 'tpb' or meta.get('gaia_release') != 'dr4':
+                raise SystemExit(f'{ENV}: {f.name} is not a DR4 tpb copy')
+            if not src.exists() or _zp_md5(src) != meta.get('source_md5'):
+                raise SystemExit(f'{ENV}: {f.name} was not built from the current {src} (md5); rebuild it')
+            _gr_chk(f, f'{ENV} table')
+        return files, model
     if model:                                   # every table: same model + calibration, built from the current canonical CSV
         ref = _sidecar(files[0])
         for f in files:
@@ -152,7 +168,10 @@ def gaia_tables(data_root, field_name) -> "tuple[list[Path], str | None]":
 
 def _query_box(table: Path, model) -> dict:
     """The Gaia query (centre, width, height) a table was downloaded with (<canonical stem>.query.json)."""
-    canon = (table.resolve().parent.parent / _sidecar(table)['source_csv']) if model else table
+    if model == 'tpb':                          # 12-03 DR4 tpb copy: its sidecar names the source table
+        canon = Path(_sidecar(table)['source'])
+    else:
+        canon = (table.resolve().parent.parent / _sidecar(table)['source_csv']) if model else table
     q = canon.with_name(canon.name[:-4] + '.query.json')
     if not q.exists():
         raise SystemExit(f'{ENV}: no query record {q.name} for {table.name} (cannot check that the region is covered)')
@@ -181,7 +200,20 @@ def _check_coverage(boxes, cfg):
 
 def _anchor_ids(table: Path, model) -> set:
     """Vetted QSO anchors (is_qso_anchor) of one table: the model copy's own anchors file (same source CSV), else the canonical
-    <prefix>_qso_anchors*.csv next to the table.  A table without its anchors file = hard error (no fallback)."""
+    <prefix>_qso_anchors*.csv next to the table.  A table without its anchors file = hard error (no fallback).
+    12-03 DR4: QSO vetting is unavailable on DR4 until P3 (Quaia is keyed by DR3 source_id; DR4_BP3M_DESIGN: DR4 runs use
+    --no_qso_anchors), so a DR4 tpb table has no anchors file: no vetted-QSO exclusion (recorded as qso_exclusion in the info).
+    An anchors file next to the DR4 source table, if one exists, is used."""
+    if model == 'tpb':
+        src = Path(_sidecar(table)['source'])
+        m = re.match(r'^(.*)_G[0-9.]+_gaia', src.name)
+        hits = sorted(src.parent.glob(f'{m.group(1)}_qso_anchors*.csv')) if m else []
+        if not hits:
+            return set()
+        if len(hits) != 1:
+            raise SystemExit(f'{ENV}: expected at most one QSO anchors file for {src.name}, found {[h.name for h in hits]}')
+        a = pd.read_csv(hits[0], usecols=['source_id', 'is_qso_anchor'], dtype={'source_id': 'int64'})
+        return set(a.source_id[a.is_qso_anchor.fillna(False).astype(bool)].astype(np.int64).tolist())
     if model:
         meta = _sidecar(table)
         hits = [a for a in sorted(table.resolve().parent.glob(f'*_qso_anchors_{model}.csv'))
@@ -268,6 +300,8 @@ def add_gaia_only_stars(data_root, field_name, gaia_catalog: pd.DataFrame, cfg: 
             'n_already_in_star_list': n_present, 'n_added': int(len(add)), 'n_added_5p': int((~a6).sum()), 'n_added_6p': int(a6.sum()),
             'n_skipped_2p': n_2p, 'n_skipped_out_of_domain': n_dom, 'n_skipped_qso_anchor': int((full & is_qso).sum()),
             'n_skipped_same_as_faint_star': n_dup, 'match_arcsec': MATCH_ARCSEC, 'first_index': int(n0),
+            **({'qso_exclusion': 'vetted QSO anchors of the DR4 tables where an anchors file exists; none otherwise (DR4 QSO vetting '
+                                 'unavailable until P3)'} if model == 'tpb' else {}),
             'ids_sha256': hashlib.sha256(np.sort(ids).tobytes()).hexdigest()}
     print(f"  {ENV}=1: region ({cfg['centre_ra']:.5f}, {cfg['centre_dec']:+.5f}) r = {cfg['radius_deg']} deg over {len(tables)} Gaia "
           f"table(s): {n_in_reg} Gaia rows inside, {n_present} already in the star list; ADDED {len(add)} Gaia-only stars "

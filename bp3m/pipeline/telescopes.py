@@ -68,6 +68,11 @@ def gaia_tables(data_root, field_name, gaia_csv=None):
         raise FileNotFoundError(f'{field_name}: no Gaia tables')
     eul = Path(os.environ['BP3M_EUCLID_GAIA_LIST']) if os.environ.get('BP3M_EUCLID_GAIA_LIST') else data_root / field_name / _gaia_subdir() / f'{field_name}_gaia_files_euclid.json'
     if eul.exists():
+        from bp3m.gaia_release import ensure_model_copy as _gr_copy, check_stamp as _gr_chk
+
+        def _gr_raw(e):
+            _gr_chk(e, 'Euclid Gaia list table')       # 12-03: a raw list table must be of the run's release
+            return e
         mm = [re.search(r'_gaiacorr_(.+)\.csv$', str(g)) for g in files]
         model = mm[0].group(1) if mm and mm[0] else None
         if model and not all(m and m.group(1) == model for m in mm):
@@ -75,7 +80,8 @@ def gaia_tables(data_root, field_name, gaia_csv=None):
         have = {f.name for f in files}
         for e in json.loads(eul.read_text()):
             e = Path(e) if Path(e).is_absolute() else data_root / e
-            c = (e.parent / 'corrected_bp3m' / f'{e.name[:-4]}_gaiacorr_{model}.csv') if model else e
+            # 12-03: release-aware copy (DR4: Gaia_dr4/corrected/<stem>_gaiacorr_tpb.csv, built if missing; DR3 unchanged)
+            c = (_gr_copy(e, model) if model else _gr_raw(e))
             if c.name in have:
                 continue
             if not c.exists():

@@ -176,7 +176,7 @@ def load_gaia(paths) -> pd.DataFrame:
                    .rename(columns={'SOURCE_ID': 'source_id'}) for p in paths], ignore_index=True).drop_duplicates('source_id')
     ok = G.pmra.notna() & G.pmdec.notna() & G.parallax.notna() & G.ra_error.notna()
     if 'astrometric_params_solved' in G:
-        ok &= G.astrometric_params_solved.isin([31, 95])
+        ok &= G.astrometric_params_solved.isin(__import__('bp3m.gaia_release', fromlist=['astrometric_codes']).astrometric_codes())   # 12-03
     G = G[ok].reset_index(drop=True)
     G['gaia_source_id'] = G.source_id.astype(str)
     return G

@@ -190,7 +190,11 @@ def join_ground(data_root, field_name, imgs, filtered_spi, gaia_catalog, stores,
                     _have = {Path(_g).name for _g in _gfiles}
                     for _e in _json.loads(_eul.read_text()):
                         _e = Path(_e) if Path(_e).is_absolute() else data_root / _e
-                        _c = (_e.parent / 'corrected_bp3m' / f'{_e.name[:-4]}_gaiacorr_{_model}.csv') if _model else _e
+                        # 12-03: release-aware copy (DR4: Gaia_dr4/corrected/<stem>_gaiacorr_tpb.csv, built if missing; DR3 unchanged)
+                        from bp3m.gaia_release import ensure_model_copy as _gr_copy, check_stamp as _gr_chk
+                        _c = _gr_copy(_e, _model) if _model else _e
+                        if not _model:
+                            _gr_chk(_e, 'Euclid Gaia list table')
                         if _c.name in _have:
                             continue
                         if not _c.exists():
