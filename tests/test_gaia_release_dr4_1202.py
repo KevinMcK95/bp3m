@@ -246,6 +246,8 @@ def test_hst_gaia_cross_match_reads_release_folder(monkeypatch, tmp_path):
         pd.DataFrame(dict(source_id=[sid], ref_epoch=[GR.get(rel).ref_epoch], **cols, **extra)).to_csv(p, index=False)
         if rel == 'dr4':
             p.with_suffix('.query.json').write_text(json.dumps(GR.stamp({'adql': 'x'}, 'dr4')))
+            from tests.dr4_q0_testutil import q0_ready
+            q0_ready(p)                                   # 12-03: DR4 reads need the q0 inputs + sidecar
     for rel, sid in (('dr3', 1 << 7), ('dr4', 2 << 7)):
         _rel(monkeypatch, rel)
         df = load_gaia_data('F', str(tmp_path))

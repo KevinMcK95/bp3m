@@ -215,34 +215,16 @@ def _build_query(source_table, ra, dec, width, height):
 # table) are NOT emulated: the DR3 quality rule (AEN_sig, Riello C*) never runs on DR4.
 # astrometric_params (3 = 2p, 95 = 6p; no 5p in DR4) is also exported as astrometric_params_solved, whose 3 / 95 codes are the
 # same as DR3's.  ruwe / astrometric_gof_al / astrometric_excess_noise are RESCALED in DR4: DR3 thresholds do not transfer.
-_DR4_ASTROMETRY_COLS = (
-    "a.source_id, a.ref_epoch, a.ra, a.ra_error, a.dec, a.dec_error, a.parallax, a.parallax_error, "
-    "a.pmra, a.pmra_error, a.pmdec, a.pmdec_error, "
-    "a.ra_dec_corr, a.ra_parallax_corr, a.ra_pmra_corr, a.ra_pmdec_corr, a.dec_parallax_corr, a.dec_pmra_corr, "
-    "a.dec_pmdec_corr, a.parallax_pmra_corr, a.parallax_pmdec_corr, a.pmra_pmdec_corr, "
-    "a.pseudocolour, a.pseudocolour_error, a.ra_pseudocolour_corr, a.dec_pseudocolour_corr, a.parallax_pseudocolour_corr, "
-    "a.pmra_pseudocolour_corr, a.pmdec_pseudocolour_corr, a.nu_eff_used_in_astrometry, "
-    "a.l, a.b, a.ecl_lat, "
-    "a.astro_pipeline, a.quality_flag, a.astrometric_params, a.astrometric_params AS astrometric_params_solved, "
-    "a.unreliable_astrometry, a.spurious_class, a.duplicated_source, a.blended, a.astrometric_primary_flag, "
-    "a.tentative_parallax_bias, a.ruwe, a.astrometric_gof_al, a.astrometric_chi2_al, a.astrometric_excess_noise, "
-    "a.astrometric_sigma5d_max, a.astrometric_n_obs_al, a.astrometric_n_good_obs_al, a.astrometric_matched_transits, "
-    "a.visibility_periods_used, a.matched_transits, a.blended_transits, a.mean_parallax_factor_al, "
-    "a.ipd_gof_harmonic_amplitude, a.ipd_frac_multi_peak, a.ipd_frac_odd_win, a.ipd_frac_high_gof, "
-    "a.raw_g_mean_mag, a.sea_env_flag, a.in_gaia_source"
-)
-_DR4_PHOTOMETRY_COLS = (
-    "p.phot_g_mean_flux, p.phot_g_mean_flux_error, p.phot_bp_mean_flux, p.phot_bp_mean_flux_error, "
-    "p.phot_rp_mean_flux, p.phot_rp_mean_flux_error, "
-    "p.phot_g_mean_mag AS gmag, p.phot_bp_mean_mag AS bpmag, p.phot_rp_mean_mag AS rpmag, p.bp_rp, "
-    "p.phot_bp_n_blended_transits, p.phot_rp_n_blended_transits, "
-    "p.phot_bp_n_contaminated_transits, p.phot_rp_n_contaminated_transits, p.phot_g_n_obs, p.phot_bp_n_obs, p.phot_rp_n_obs, "
-    "p.unreliable_g, p.unreliable_bp, p.unreliable_rp, p.nu_eff, p.nu_eff_error"
-)
+# 12-03 (user): the DR4 cone select is built from ONE manifest (bp3m/data/gaia_dr4_inputs.json "cone"; bp3m.gaia_dr4_inputs).  Its
+# order / spelling is frozen (tests/test_dr4_inputs_q0_1203.py: identical to the 12-02 strings) so every cached cone stays valid; the
+# rest of the pop_fit input manifest (gaia_inputs_q0.json) is stored in the per-cone sidecar (ensure_sidecar below).
+from .. import gaia_dr4_inputs as _GI
+_DR4_ASTROMETRY_COLS = _GI.select_sql('astrometry')
+_DR4_PHOTOMETRY_COLS = _GI.select_sql('photometry')
 # gmag_error / bpmag_error / rpmag_error / bp_rp_error / beta are computed after download (_dr4_derived): DR4 has zero fluxes and
 # zero BP+RP n_obs on some rows, which made the server-side ratios fail with "division by zero" (Heidelberg 12-02).
-_DR4_FLAGS_COLS = "f.non_single_star, f.in_qso_candidates, f.in_galaxy_candidates, f.phot_variable_flag"
-_DR4_DSC_COLS = "g.classprob_dsc_combmod_quasar, g.classprob_dsc_combmod_galaxy, g.classprob_dsc_combmod_star"
+_DR4_FLAGS_COLS = _GI.select_sql('flags')
+_DR4_DSC_COLS = _GI.select_sql('dsc')
 _DR4_MAG_COL = 'p.phot_g_mean_mag'
 
 
@@ -284,7 +266,9 @@ def dr4_select(raw: pd.DataFrame) -> "tuple[pd.DataFrame, dict]":
     Pipelines 0 / 2 / 6 / 7 / 8 are dropped (2 = DR3-carried astrometry at 2016.0: using it would double count DR3).
     Hard errors (no fallback data): an AGIS id that is not a multiple of 128, a code other than 3 / 95, a 6p row without
     tentative_parallax_bias, a ref_epoch other than 2017.5, duplicate source_ids.
-    Adds clean_label = ruwe <= 1.4 (PROVISIONAL, DR4's own rescaled ruwe), the DR4 BP/RP flux ratio
+    Adds clean_label = ruwe <= 1.4 (LEGACY column of the cone CSV, kept so cached cones and their sidecar text stay valid; it is
+    NEVER used: every DR4 reader goes through bp3m.gaia_quality.read_gaia_csv, which sets clean_label := q0_clean -- user 12-03,
+    no RUWE on DR4), the DR4 BP/RP flux ratio
     C = (I_BP + I_RP) / I_G as phot_bp_rp_flux_ratio_dr4 (never named phot_bp_rp_excess_factor: the DR3 Riello C* must not
     run on it), and a gaia_release = 'dr4' column.  Sorted by source_id (D8)."""
     from .. import gaia_release as _gr
@@ -830,6 +814,8 @@ def download_gaia(
                 search_width * search_height * abs(np.cos(np.deg2rad(dec))), min_gmag, _max_gmag)
             if _why is None:
                 print(f"[Gaia] Loading cached catalogue: {out_path}")
+                if is_dr4:              # 12-03: the DR4 input sidecar (manifest columns, crowding, 2p_flagged rows) + quality q0
+                    return _dr4_finish(out_path)
                 return _cached
             # catalogues cached before the MAXREC fix (2026-09-28): 94 fields held a magnitude bin
             # of exactly 100,000 rows, a spatially patchy subset of the box (found 2026-10-05)
@@ -988,6 +974,20 @@ def download_gaia(
                                      force_redownload=force_redownload,
                                      gaia_tap_server=gaia_tap_server,
                                      gaia_release=gaia_release)
+    if is_dr4:
+        return _dr4_finish(out_path)
+    return df
+
+
+def _dr4_finish(out_path):
+    """12-03 (user): every DR4 cone gets its input sidecar (bp3m.gaia_dr4_inputs: all pop_fit manifest columns, n10 / n10_56,
+    margin neighbours, 2p_flagged rows) automatically; the returned table is the q0-annotated cone (bp3m.gaia_quality)."""
+    from .. import gaia_quality as _GQ
+    _GI.ensure_sidecar(out_path)
+    df = _GQ.read_gaia_csv(out_path, dtype={'source_id': np.int64}, what='Gaia DR4 cone')
+    s = _GQ.summary(df)
+    print(f"  Gaia DR4 quality {_GQ.RULE_ID}: {s['n']:,} rows ({s['full']:,} full, {s['2p']:,} 2p, {s['2p_flagged']:,} 2p_flagged); "
+          f"ref_ok {s['ref_ok']:,}, clean {s['clean']:,}")
     return df
 
 

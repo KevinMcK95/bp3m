@@ -829,10 +829,13 @@ def load_image_data_flc(data_root, field_name: str,
         "gmag", "gmag_error", "bpmag", "bpmag_error", "rpmag", "rpmag_error",
         "bp_rp", "bp_rp_error", "astrometric_excess_noise_sig",
         "v3_domain",                # 11-11: model copies only (reference domain cut)
+        "q0_sol", "q0_astrom_ok", "q0_ref_ok", "q0_clean", "q0_colour_ok", "q0_reason", "phot_class", "z_cstar", "n10", "n10_56",   # 12-03: DR4 quality q0 (bp3m.gaia_quality)
     }
 
     def _read_gaia_csv(path):
-        return pd.read_csv(path, usecols=lambda c: c in _gaia_usecols) \
+        # 12-03 (user): one DR4 Gaia reader (bp3m.gaia_quality: sidecar + q0); DR3 = the same pd.read_csv as before
+        from .gaia_quality import read_gaia_csv as _rgc
+        return _rgc(path, usecols=lambda c: c in _gaia_usecols, what='Gaia catalogue') \
                  .rename(columns={"SOURCE_ID": "source_id"})
 
     if gaia_csv is not None:
@@ -876,6 +879,7 @@ def load_image_data_flc(data_root, field_name: str,
         "ref_epoch", "ruwe", "pseudocolour", "gmag", "gmag_error",
         "bpmag", "bpmag_error", "rpmag", "rpmag_error", "bp_rp", "bp_rp_error",
         "astrometric_excess_noise_sig", "v3_domain",
+        "q0_sol", "q0_astrom_ok", "q0_ref_ok", "q0_clean", "q0_colour_ok", "q0_reason", "phot_class", "z_cstar", "n10", "n10_56",
     ]
     gaia_catalog = (
         gaia_raw[[c for c in gaia_cols if c in gaia_raw.columns]]

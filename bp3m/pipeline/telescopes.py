@@ -45,12 +45,14 @@ _GAIA_USECOLS = {
     "SOURCE_ID", "source_id", "ra", "dec", "ra_error", "dec_error", "ra_dec_corr", "ra_parallax_corr", "ra_pmra_corr", "ra_pmdec_corr",
     "dec_parallax_corr", "dec_pmra_corr", "dec_pmdec_corr", "parallax", "parallax_error", "parallax_pmra_corr", "parallax_pmdec_corr",
     "pmra", "pmra_error", "pmra_pmdec_corr", "pmdec", "pmdec_error", "ref_epoch", "ruwe", "pseudocolour", "gmag", "gmag_error",
-    "bpmag", "bpmag_error", "rpmag", "rpmag_error", "bp_rp", "bp_rp_error", "astrometric_excess_noise_sig", "v3_domain"}
+    "bpmag", "bpmag_error", "rpmag", "rpmag_error", "bp_rp", "bp_rp_error", "astrometric_excess_noise_sig", "v3_domain",
+    "q0_sol", "q0_astrom_ok", "q0_ref_ok", "q0_clean", "q0_colour_ok", "q0_reason", "phot_class", "z_cstar", "n10", "n10_56"}   # 12-03: DR4 quality q0
 _GAIA_COLS = [
     "source_id", "ra", "dec", "ra_error", "dec_error", "ra_dec_corr", "ra_parallax_corr", "ra_pmra_corr", "ra_pmdec_corr",
     "dec_parallax_corr", "dec_pmra_corr", "dec_pmdec_corr", "parallax", "parallax_error", "parallax_pmra_corr", "parallax_pmdec_corr",
     "pmra", "pmra_error", "pmra_pmdec_corr", "pmdec", "pmdec_error", "ref_epoch", "ruwe", "pseudocolour", "gmag", "gmag_error",
-    "bpmag", "bpmag_error", "rpmag", "rpmag_error", "bp_rp", "bp_rp_error", "astrometric_excess_noise_sig", "v3_domain"]
+    "bpmag", "bpmag_error", "rpmag", "rpmag_error", "bp_rp", "bp_rp_error", "astrometric_excess_noise_sig", "v3_domain",
+    "q0_sol", "q0_astrom_ok", "q0_ref_ok", "q0_clean", "q0_colour_ok", "q0_reason", "phot_class", "z_cstar", "n10", "n10_56"]
 
 
 def gaia_tables(data_root, field_name, gaia_csv=None):
@@ -119,7 +121,8 @@ def seed_gaia_catalog(data_root, field_name, gaia_csv=None):
     data_loader_flc.load_image_data_flc (Gaia_id int64, Gaia_time), the reference-domain cut on every row (11-11 rule).  The solve
     later keeps the stars observed by an image."""
     files = gaia_tables(data_root, field_name, gaia_csv)
-    raw = pd.concat([pd.read_csv(p, usecols=lambda c: c in _GAIA_USECOLS, dtype={'source_id': np.int64, 'SOURCE_ID': np.int64})
+    from bp3m.gaia_quality import read_gaia_csv as _rgc      # 12-03: one DR4 reader (sidecar + q0); DR3 = pd.read_csv
+    raw = pd.concat([_rgc(p, usecols=lambda c: c in _GAIA_USECOLS, dtype={'source_id': np.int64, 'SOURCE_ID': np.int64}, what='Gaia table')
                      .rename(columns={'SOURCE_ID': 'source_id'}) for p in files], ignore_index=True)
     cat = (raw[[c for c in _GAIA_COLS if c in raw.columns]].dropna(subset=['ra', 'dec']).sort_values('source_id')
            .drop_duplicates('source_id', keep='first').reset_index(drop=True)

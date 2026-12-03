@@ -32,7 +32,9 @@ def load_gaia_data(target, data_dir):
     # and silently corrupt Gaia source IDs through floating-point rounding).
     df_list = []
     for f in gaia_files:
-        dfi = pd.read_csv(f, dtype={'source_id': np.int64, 'SOURCE_ID': np.int64})
+        # 12-03 (user): the one DR4 reader (bp3m.gaia_quality: sidecar + 2p_flagged rows + q0); DR3 = the same pd.read_csv
+        dfi = __import__('bp3m.gaia_quality', fromlist=['read_gaia_csv']).read_gaia_csv(
+            f, dtype={'source_id': np.int64, 'SOURCE_ID': np.int64}, what='cross-match Gaia catalogue')
         _gr.check_stamp(f, 'cross-match Gaia catalogue', df=dfi)   # hard error on a release mismatch
         if 'SOURCE_ID' in dfi.columns and 'source_id' not in dfi.columns:
             dfi = dfi.rename(columns={'SOURCE_ID': 'source_id'})
@@ -42,7 +44,8 @@ def load_gaia_data(target, data_dir):
     if 'bp_rp' not in df.columns and 'phot_bp_mean_mag' in df.columns and 'phot_rp_mean_mag' in df.columns:
         df['bp_rp'] = df['phot_bp_mean_mag'] - df['phot_rp_mean_mag']
     mask = np.isfinite(df['ra']) & np.isfinite(df['dec']) & np.isfinite(df['gmag'])
-    if 'bp_rp' in df.columns: mask &= np.isfinite(df['bp_rp'])
+    # 12-03 (user: keep 2p stars): on DR4 a row without a colour (most 2p rows) is never dropped; DR3 unchanged
+    if 'bp_rp' in df.columns and not _gr.is_dr4(): mask &= np.isfinite(df['bp_rp'])
     df = df[mask]
     if _gr.is_dr4():
         df = _dr4_tpb(df)
@@ -1136,7 +1139,10 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
         in_has_pms = has_gaia_pms[in_field]
 
         # Gaia quality flag: RUWE ≤ 1.4 (precomputed as clean_label during download).
-        if 'clean_label' in gaia_df.columns:
+        # 12-03 (user): DR4 seed mask = q0 ref_ok (bp3m.gaia_quality.seed_mask; 2p included, no RUWE)
+        if 'q0_ref_ok' in gaia_df.columns:
+            in_clean = __import__('bp3m.gaia_quality', fromlist=['seed_mask']).seed_mask(gaia_df, 'cross-match Gaia')[in_field]
+        elif 'clean_label' in gaia_df.columns:
             in_clean = gaia_df['clean_label'].values[in_field].astype(bool)
         elif 'ruwe' in gaia_df.columns:
             _ruwe = gaia_df['ruwe'].values[in_field]

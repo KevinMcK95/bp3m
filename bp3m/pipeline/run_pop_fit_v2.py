@@ -97,14 +97,19 @@ def _load_catalog(field_dir: Path, gaia_source: str = 'v2', v2_name: str = 'BP3M
         from bp3m.data_loader_flc import resolve_gaia_csvs
         _gfiles, _ = resolve_gaia_csvs(field_dir)
     _want = {'source_id', 'SOURCE_ID', 'ruwe', 'astrometric_excess_noise_sig'}
+    _dr4 = __import__('bp3m.gaia_release', fromlist=['current']).current().name == 'dr4'
+    if _dr4:                 # 12-03 (user): DR4 trust = q0 ref_ok (bp3m.gaia_quality), no RUWE / excess noise
+        _want = {'source_id', 'SOURCE_ID'}
+        mc['q0_ref_ok'] = np.nan
     if _gfiles:
-        _g = (pd.concat([pd.read_csv(f, usecols=lambda c: c in _want,
-                                     dtype={'source_id': np.int64, 'SOURCE_ID': np.int64})
+        from bp3m.gaia_quality import read_gaia_csv as _rgc
+        _g = (pd.concat([_rgc(f, usecols=lambda c: c in _want, dtype={'source_id': np.int64, 'SOURCE_ID': np.int64},
+                              what='pop-fit v2 Gaia table')
                          .rename(columns={'SOURCE_ID': 'source_id'}) for f in _gfiles],
                         ignore_index=True)
               .drop_duplicates('source_id').set_index('source_id'))
         _hit = mc['gaia_source_id'].isin(_g.index) & (mc['gaia_source_id'] != 0)
-        for _c in ('ruwe', 'astrometric_excess_noise_sig'):
+        for _c in (('q0_ref_ok',) if _dr4 else ('ruwe', 'astrometric_excess_noise_sig')):
             if _c in _g.columns:
                 mc.loc[_hit, _c] = _g.loc[mc.loc[_hit, 'gaia_source_id'], _c].to_numpy(float)
     else:
@@ -330,7 +335,7 @@ def _catalog_main(argv=None):
     p.add_argument('--freeze_member_seed', action='store_true',
                    help='seed can only lose members, never gain')
     p.add_argument('--keep_untrusted_members', action='store_true',
-                   help='TEST: let stars failing the solver trust rule (RUWE > 1.4, excess sig > 2) be '
+                   help='TEST: let stars failing the solver trust rule (DR3 RUWE/excess-noise, DR4 q0 ref_ok) be '
                         'members; by default they are ineligible whatever the seed says')
     p.add_argument('--no_plots', action='store_true')
     p.add_argument('--bp3m_results_name', type=str, default=None,
@@ -378,10 +383,16 @@ def _catalog_main(argv=None):
     # trust for alignment (Gaia RUWE > 1.4 or excess sig > 2; NaN = no value) is not eligible.
     # A seed lists LIKELY members; it does not make their astrometry good (user 2026-10-12).
     if not args.keep_untrusted_members:
-        _untrusted = ((df['ruwe'].to_numpy(float) > 1.4)
-                      | (df['astrometric_excess_noise_sig'].to_numpy(float) > 2.0))
-        print(f"  member quality mask: {int((_untrusted & eligible).sum())} otherwise-eligible "
-              f"sources with RUWE > 1.4 or excess-noise sig > 2 made ineligible")
+        if 'q0_ref_ok' in df.columns:      # 12-03 (user): Gaia DR4 = q0 ref_ok; HST-only rows (NaN) are not Gaia-untrusted
+            _q = pd.to_numeric(df['q0_ref_ok'], errors='coerce').to_numpy(float)
+            _untrusted = np.isfinite(_q) & (_q == 0)
+            print(f"  member quality mask (Gaia DR4 q0): {int((_untrusted & eligible).sum())} otherwise-eligible "
+                  f"Gaia sources not q0 ref_ok made ineligible")
+        else:
+            _untrusted = ((df['ruwe'].to_numpy(float) > 1.4)
+                          | (df['astrometric_excess_noise_sig'].to_numpy(float) > 2.0))
+            print(f"  member quality mask: {int((_untrusted & eligible).sum())} otherwise-eligible "
+                  f"sources with RUWE > 1.4 or excess-noise sig > 2 made ineligible")
         eligible &= ~_untrusted
     print(f"  Sources: {len(df)} total, {eligible.sum()} eligible "
           f"(sigma_rms < {args.max_sigma_free_pm}, "

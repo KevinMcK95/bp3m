@@ -31,6 +31,10 @@ def clean_mask(gaia_df: pd.DataFrame) -> np.ndarray:
     stored clean_label — which is precisely why this must never be used as a
     filter.
     """
+    # 12-03 (user): Gaia DR4 = the one DR4 rule (bp3m.gaia_quality.seed_mask = q0 ref_ok, 2p included, no RUWE); a DR4 table
+    # without the q0 columns is a hard error (it was not read through bp3m.gaia_quality).  DR3 below unchanged.
+    if 'q0_ref_ok' in gaia_df.columns or __import__('bp3m.gaia_quality', fromlist=['df_is_dr4']).df_is_dr4(gaia_df):
+        return __import__('bp3m.gaia_quality', fromlist=['seed_mask']).seed_mask(gaia_df, 'ground Gaia field')
     if 'clean_label' in gaia_df.columns:
         return gaia_df['clean_label'].values.astype(bool)
     if 'ruwe' in gaia_df.columns:

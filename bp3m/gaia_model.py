@@ -652,6 +652,22 @@ def apply_reference_domain(df, what: str = 'Gaia reference stars'):
     kernel domain).  A model copy without v3_domain is a hard error (no fallback).  2p rows are not touched (the kernel's domain
     is defined for 5p / 6p solutions; 2p positions carry BP3M's own block_2p model)."""
     import numpy as np
+    import numpy as np
+    # 12-03 (user): Gaia DR4 = the pop_fit quality rule q0 (bp3m.gaia_quality): a row that is not q0_ref_ok (failed star rule,
+    # 2p_flagged, non-AGIS) keeps its ROW (id, ra / dec for matching, photometry) but no Gaia astrometry enters any likelihood --
+    # the same "drop" as the DR3 domain cut, now also for positions-only rows.  No RUWE.
+    from . import gaia_release as _gr_rd
+    if 'q0_ref_ok' in df.columns or _gr_rd.current().name == 'dr4':
+        from .gaia_quality import ref_ok as _q0_ref_ok
+        drop = ~_q0_ref_ok(df, what) if len(df) else np.zeros(0, bool)
+        df['gaia_astrometry_dropped'] = drop
+        if drop.any():
+            cols = [c for c in DOMAIN_BLANK_COLS if c in df.columns]
+            df.loc[drop, cols] = np.nan
+        _sol = df['q0_sol'].astype(str).to_numpy() if 'q0_sol' in df.columns else np.array([], str)
+        print(f"    Gaia DR4 quality q0 ({what}): {int(drop.sum())} of {len(df)} rows not ref_ok "
+              f"({int(((_sol == '2p_flagged') & drop).sum()) if len(_sol) else 0} 2p_flagged) -> Gaia astrometry not used (row kept for matching)")
+        return df
     if model_copy() is None:
         df['gaia_astrometry_dropped'] = False
         return df

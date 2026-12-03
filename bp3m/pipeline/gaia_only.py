@@ -62,6 +62,7 @@ _GAIA_USECOLS = {
     "pmdec", "pmdec_error", "ref_epoch", "ruwe", "pseudocolour",
     "gmag", "gmag_error", "bpmag", "bpmag_error", "rpmag", "rpmag_error",
     "bp_rp", "bp_rp_error", "astrometric_excess_noise_sig", "v3_domain",
+    "q0_sol", "q0_astrom_ok", "q0_ref_ok", "q0_clean", "q0_colour_ok", "q0_reason", "phot_class", "z_cstar", "n10", "n10_56",   # 12-03: DR4 quality q0
 }
 
 
@@ -236,7 +237,8 @@ def add_gaia_only_stars(data_root, field_name, gaia_catalog: pd.DataFrame, cfg: 
     want = (set(gaia_catalog.columns) & _GAIA_USECOLS) | {'source_id', 'SOURCE_ID', 'ref_epoch', 'v3_domain'}
     frames = []
     for t in tables:
-        d = pd.read_csv(t, usecols=lambda c: c in want, dtype={'source_id': 'int64', 'SOURCE_ID': 'int64'})
+        d = __import__('bp3m.gaia_quality', fromlist=['read_gaia_csv']).read_gaia_csv(   # 12-03: one DR4 reader
+            t, usecols=lambda c: c in want, dtype={'source_id': 'int64', 'SOURCE_ID': 'int64'}, what='Gaia-only table')
         frames.append(d.rename(columns={'SOURCE_ID': 'source_id'}))
     # precedence: the field table first, then the Euclid list in its order (the same source can carry slightly different
     # corrected values in different tables: 6p conditioning is sample dependent) -- dedup BEFORE a stable sort

@@ -593,17 +593,24 @@ class BP3MSolver:
 
     def _cache_gaia(self):
         g = self.gaia_cat
-        ruwe = g["ruwe"].to_numpy(float)
-        # NaN RUWE = 2-param stars (no 5D Gaia solution); treat as trustworthy
-        # since NaN means "not applicable", not "poor astrometry".
-        self.gaia_trustworthy = np.isnan(ruwe) | (ruwe <= 1.4)
+        from bp3m import gaia_release as _gr
+        _dr4 = _gr.current().name == 'dr4'
+        if _dr4:
+            # 12-03 (user): DR4 trust = q0 ref_ok (bp3m.gaia_quality), applied by apply_reference_domain as gaia_astrometry_dropped
+            # (rows not ref_ok carry no Gaia astrometry).  No RUWE, no excess noise.
+            if "gaia_astrometry_dropped" not in g.columns:
+                raise SystemExit("Gaia DR4 run: the Gaia catalogue has no gaia_astrometry_dropped column (the q0 cut of "
+                                 "bp3m.gaia_model.apply_reference_domain never ran)")
+            self.gaia_trustworthy = np.ones(len(g), bool)
+        else:
+            ruwe = g["ruwe"].to_numpy(float)
+            # NaN RUWE = 2-param stars (no 5D Gaia solution); treat as trustworthy
+            # since NaN means "not applicable", not "poor astrometry".
+            self.gaia_trustworthy = np.isnan(ruwe) | (ruwe <= 1.4)
         # Significant astrometric excess noise is the same kind of evidence (unmodelled
         # source motion/structure: blends, binaries) and is barred with RUWE (user
         # 2026-10-12: it also biased the NGC_55/NGC_300 rotation pop fits).  NaN = no value.
-        from bp3m import gaia_release as _gr
-        if _gr.current().name == 'dr4':
-            # 12-02: DR4 removed astrometric_excess_noise_sig; its ruwe is rescaled.  Trust = DR4 ruwe <= 1.4, PROVISIONAL until
-            # the D4 fraction-matching thresholds (recorded in run_config gaia_quality_rule).
+        if _dr4:
             if "astrometric_excess_noise_sig" in g.columns:
                 raise SystemExit("Gaia DR4 run but the Gaia catalogue carries astrometric_excess_noise_sig (a DR3 table)")
         elif "astrometric_excess_noise_sig" in g.columns:

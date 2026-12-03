@@ -87,6 +87,7 @@ _GAIA_COLS = [
     "ref_epoch", "ruwe", "pseudocolour", "gmag", "gmag_error",
     "bpmag", "bpmag_error", "rpmag", "rpmag_error", "bp_rp", "bp_rp_error",
     "astrometric_excess_noise_sig", "v3_domain",   # 11-11: v3_domain from model copies (reference domain cut)
+    "q0_sol", "q0_astrom_ok", "q0_ref_ok", "q0_clean", "q0_colour_ok", "q0_reason", "phot_class", "z_cstar", "n10", "n10_56",   # 12-03: DR4 quality q0
 ]
 
 # Correlation and error columns that solver expects; filled with NaN if absent
@@ -423,7 +424,8 @@ def load_master_v2(
     # for columns that don't exist in the file.
     _gaia_id_dtype = {"source_id": np.int64, "SOURCE_ID": np.int64}
     gaia_raw = pd.concat(
-        [pd.read_csv(f, dtype=_gaia_id_dtype).rename(columns={"SOURCE_ID": "source_id"})
+        [__import__('bp3m.gaia_quality', fromlist=['read_gaia_csv']).read_gaia_csv(f, dtype=_gaia_id_dtype, what='v2 master Gaia table')
+         .rename(columns={"SOURCE_ID": "source_id"})
          for f in gaia_files],
         ignore_index=True,
     ).drop_duplicates("source_id")

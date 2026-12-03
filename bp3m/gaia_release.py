@@ -86,7 +86,8 @@ RELEASES = {
 
 # DR4 quality / selection rule (PROVISIONAL until the D4 fraction-matching study)
 DR4_ASTRO_PIPELINE_AGIS = 3
-DR4_RUWE_MAX = 1.4
+DR4_RUWE_MAX = 1.4   # 12-03 LEGACY: only the frozen cone-cache text + the cone CSV's legacy clean_label column; never a cut
+                     # (DR4 quality = bp3m.gaia_quality q0: no RUWE; readers replace clean_label with q0_clean)
 
 
 def get(name: "str | Release | None" = None) -> Release:
@@ -231,7 +232,9 @@ def run_config_record(rel: "str | Release | None" = None) -> dict:
     if r.name == 'dr4':
         rec['gaia_selection'] = (f'{r.source_table} astro_pipeline={DR4_ASTRO_PIPELINE_AGIS} & quality_flag=0 '
                                  f'(2p astrometric_params=3 and 6p =95)')
-        rec['gaia_quality_rule'] = f'clean_label = ruwe<={DR4_RUWE_MAX} (PROVISIONAL)'
+        from . import gaia_quality as _gq, gaia_dr4_inputs as _gi   # 12-03 (user): the pop_fit q0 rule, no RUWE
+        rec.update(_gq.rule_record())
+        rec['gaia_dr4_inputs_manifest'] = {'version': _gi.manifest()['version'], 'sha256': _gi.manifest_sha256()}
         rec['gaia_provisional'] = list(r.provisional)
         _eu = os.environ.get('BP3M_EUCLID_PROVISIONAL_CAL')
         if _eu:                           # 12-03: the explicit opt-in to a provisional Euclid calibration (euclid_store)

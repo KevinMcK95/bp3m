@@ -1265,7 +1265,7 @@ def _print_all_gaia_residuals(
     if gaia_csv is not None and Path(gaia_csv).exists():
         try:
             gcol = {'source_id': np.int64, 'SOURCE_ID': np.int64}
-            gdf = pd.read_csv(gaia_csv, dtype=gcol)
+            gdf = __import__('bp3m.gaia_quality', fromlist=['read_gaia_csv']).read_gaia_csv(gaia_csv, dtype=gcol)   # 12-03: one DR4 reader
             gdf.columns = [c.lower() for c in gdf.columns]
             id_col = 'source_id' if 'source_id' in gdf.columns else None
             if id_col:
@@ -1598,7 +1598,7 @@ def _phase2_gaia_catalog_anchor(
         return det_df
 
     try:
-        gaia_df = pd.read_csv(gaia_csv,
+        gaia_df = __import__('bp3m.gaia_quality', fromlist=['read_gaia_csv']).read_gaia_csv(gaia_csv,   # 12-03: one DR4 reader
                               dtype={'source_id': np.int64, 'SOURCE_ID': np.int64})
         gaia_df.columns = [c.lower() for c in gaia_df.columns]
     except Exception:
@@ -3001,7 +3001,7 @@ def _recover_gaia_matches(
           f"(k={n_candidates} candidates, ±{color_tolerance:.1f} mag colour cut)")
 
     try:
-        gaia_df = pd.read_csv(gaia_csv,
+        gaia_df = __import__('bp3m.gaia_quality', fromlist=['read_gaia_csv']).read_gaia_csv(gaia_csv,   # 12-03: one DR4 reader
                               dtype={'source_id': np.int64, 'SOURCE_ID': np.int64})
         gaia_df.columns = [c.lower() for c in gaia_df.columns]
     except Exception as exc:
@@ -4653,10 +4653,9 @@ def run_hst_crossmatch(
     # 19-digit IDs).  Raise clearly rather than producing a silent wrong answer.
     if gaia_csv is not None and Path(gaia_csv).exists() and 'gaia_source_id' in det_df.columns:
         try:
-            _gcat_ids = pd.read_csv(gaia_csv,
+            _gcat_ids = __import__('bp3m.gaia_quality', fromlist=['read_gaia_csv']).read_gaia_csv(gaia_csv,   # 12-03: one DR4 reader
                                     usecols=lambda c: c.lower() in ('source_id',),
-                                    dtype={'source_id': np.int64},
-                                    low_memory=False)
+                                    dtype={'source_id': np.int64})
             if _gcat_ids.empty:
                 # Try uppercase column name
                 _gcat_ids = pd.read_csv(gaia_csv,
@@ -4779,7 +4778,7 @@ def run_hst_crossmatch(
     gaia_df: Optional[pd.DataFrame] = None
     if gaia_csv is not None and Path(gaia_csv).exists():
         try:
-            gaia_df = pd.read_csv(gaia_csv,
+            gaia_df = __import__('bp3m.gaia_quality', fromlist=['read_gaia_csv']).read_gaia_csv(gaia_csv,   # 12-03: one DR4 reader
                                   dtype={'source_id': np.int64, 'SOURCE_ID': np.int64})
             gaia_df.columns = [c.lower() for c in gaia_df.columns]
         except Exception:
@@ -6349,7 +6348,7 @@ def _regen_plots(field_dir: Path,
         if gaia_candidates:
             gaia_csv = sorted(gaia_candidates)[-1]
     if gaia_csv is not None and Path(gaia_csv).exists():
-        gaia_df = pd.read_csv(gaia_csv, low_memory=False,
+        gaia_df = __import__('bp3m.gaia_quality', fromlist=['read_gaia_csv']).read_gaia_csv(gaia_csv,   # 12-03: one DR4 reader
                               dtype={'source_id': np.int64, 'SOURCE_ID': np.int64})
         print(f"Loaded {len(gaia_df)} Gaia sources from {gaia_csv}")
 

@@ -113,16 +113,19 @@ def test_model_copy_path_release_aware(monkeypatch, tmp_path):
 
 
 def test_field_gaia_dr4_rule_and_copies(monkeypatch, tmp_path):
-    """_field_gaia on DR4: the list's raw Gaia_dr4 tables -> tpb copies (built), 6p & ruwe <= 1.4 only; a v3_domain column
+    """_field_gaia on DR4: the list's raw Gaia_dr4 tables -> tpb copies (built), q0 calibrators only (12-03; no RUWE); a v3_domain column
     (DR3 kernel) is refused; a list entry in Gaia/ is refused."""
     from bp3m.pipeline import euclid_store as ES
     _rel(monkeypatch, 'dr4')
     fd = tmp_path / 'F'
     ruwe = np.r_[1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 1.0, 1.0]
     p, df = _dr4_table(fd / 'Gaia_dr4', ruwe=ruwe)
+    from tests.dr4_q0_testutil import q0_ready
+    q0_ready(p)                                           # 12-03: DR4 reads need the q0 inputs + sidecar
     (fd / 'Gaia_dr4' / 'F_gaia_files.json').write_text(json.dumps([f'F/Gaia_dr4/{p.name}']))
     G = ES._field_gaia(fd, 'tpb')
-    assert len(G) == 5 and set(G.astrometric_params_solved) == {95} and (G.ruwe <= 1.4).all()
+    # 12-03 q0: calibrators = q0 clean full solutions; RUWE is not a cut (the ruwe = 2.0 row stays)
+    assert len(G) == 6 and set(G.astrometric_params_solved) == {95} and (G.ruwe > 1.4).sum() == 1
     assert (fd / 'Gaia_dr4' / 'corrected' / p.name.replace('_gaia.csv', '_gaiacorr_tpb.csv')).exists()
     assert np.allclose(G.parallax, 0.5 - 0.02)            # tpb applied, nothing else
     assert np.all(G.ref_epoch == 2017.5)
@@ -131,6 +134,7 @@ def test_field_gaia_dr4_rule_and_copies(monkeypatch, tmp_path):
         ES._field_gaia(fd, 'tpb', gl)
     fd2 = tmp_path / 'F2'
     p2, _ = _dr4_table(fd2 / 'Gaia_dr4', stem='F2_ra10.0000_dec+20.0000_w1.0000_h1.0000', extra={'v3_domain': True})
+    q0_ready(p2)
     (fd2 / 'Gaia_dr4' / 'F2_gaia_files.json').write_text(json.dumps([f'F2/Gaia_dr4/{p2.name}']))
     with raises(SystemExit):
         ES._field_gaia(fd2, 'tpb')

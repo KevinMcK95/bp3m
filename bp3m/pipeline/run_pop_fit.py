@@ -3396,7 +3396,7 @@ def run_pop_fit(
     if not keep_untrusted_members:
         _untrusted_sidx = np.where(~np.asarray(solver.gaia_trustworthy, bool))[0]
         _n_bar = len(np.intersect1d(np.asarray(member_sidx, int), _untrusted_sidx))
-        print(f"  member quality mask: {len(_untrusted_sidx)} untrusted stars (RUWE > 1.4 or excess sig > 2) "
+        print(f"  member quality mask: {len(_untrusted_sidx)} untrusted stars (solver trust rule: DR3 RUWE/excess-noise, DR4 q0 ref_ok) "
               f"barred from membership ({_n_bar} of the initial members; incl. {int(np.asarray(getattr(solver, 'gaia_domain_dropped', np.zeros(0, bool)), bool).sum())} outside the Gaia calibration domain)")
     # Optional colour window on membership (user 2026-10-23, NGC 300: Gaia analyses of the region suggest fitting the red
     # stars, BP-RP > 1, separately from the full sample).  Stars outside the window, or without a Gaia colour, are barred
@@ -5235,7 +5235,7 @@ def main(argv=None):
     parser.add_argument('--member_bp_rp_max', type=float, default=None,
                         help='Only stars with Gaia BP-RP <= this value can be members')
     parser.add_argument('--keep_untrusted_members', action='store_true',
-                        help='TEST: let stars failing the solver trust rule (RUWE > 1.4, excess sig > 2) be '
+                        help='TEST: let stars failing the solver trust rule (DR3 RUWE/excess-noise, DR4 q0 ref_ok) be '
                              'members; by default they are barred whatever the seed says')
     parser.add_argument('--members_hst_only', action='store_true',
                         help='TEST: bar Gaia-matched stars from membership; '

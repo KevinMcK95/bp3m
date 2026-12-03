@@ -1,0 +1,853 @@
+{
+ "manifest": "BP3M Gaia DR4 per-source inputs",
+ "version": "dr4_inputs_v2_1203",
+ "doc": "BP3M side of the Gaia DR4 per-source inputs (user 12-03). THE list of columns is the pop_fit manifest vendored verbatim in gaia_dr4_quality_q0/gaia_inputs_q0.json (\"upstream\", sha256-checked): every column of its \"tables\" is stored for every DR4 cone. \"cone\" = the columns of the cone CSV query (download_gaia builds its DR4 ADQL / local-Parquet select from this list; order and spelling FROZEN so cached cones stay valid). Upstream columns not in the cone go to the per-cone sidecar <cone stem>_dr4extra.parquet (local DR4 mirror, by source_id; fresh downloads build it automatically; existing cones: python -m bp3m.gaia_dr4_inputs backfill). \"extra_sidecar\" = BP3M additions (quasar CRF4 flag). \"derived\" = per-source values computed at sidecar build (crowding counts). \"margin_neighbours\" = GaiaSource rows within 15 arcsec of every stored source. \"extra_rows\" = rows kept outside the cone selection.",
+ "aliases": {
+  "a": "all_source_astrometry",
+  "p": "all_source_photometry",
+  "f": "all_source_flags",
+  "g": "gaia_source"
+ },
+ "cone": [
+  {
+   "column": "source_id",
+   "table": "all_source_astrometry",
+   "source_column": "source_id",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "ref_epoch",
+   "table": "all_source_astrometry",
+   "source_column": "ref_epoch",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "ra",
+   "table": "all_source_astrometry",
+   "source_column": "ra",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "ra_error",
+   "table": "all_source_astrometry",
+   "source_column": "ra_error",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "dec",
+   "table": "all_source_astrometry",
+   "source_column": "dec",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "dec_error",
+   "table": "all_source_astrometry",
+   "source_column": "dec_error",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "parallax",
+   "table": "all_source_astrometry",
+   "source_column": "parallax",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "parallax_error",
+   "table": "all_source_astrometry",
+   "source_column": "parallax_error",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "pmra",
+   "table": "all_source_astrometry",
+   "source_column": "pmra",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "pmra_error",
+   "table": "all_source_astrometry",
+   "source_column": "pmra_error",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "pmdec",
+   "table": "all_source_astrometry",
+   "source_column": "pmdec",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "pmdec_error",
+   "table": "all_source_astrometry",
+   "source_column": "pmdec_error",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "ra_dec_corr",
+   "table": "all_source_astrometry",
+   "source_column": "ra_dec_corr",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "ra_parallax_corr",
+   "table": "all_source_astrometry",
+   "source_column": "ra_parallax_corr",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "ra_pmra_corr",
+   "table": "all_source_astrometry",
+   "source_column": "ra_pmra_corr",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "ra_pmdec_corr",
+   "table": "all_source_astrometry",
+   "source_column": "ra_pmdec_corr",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "dec_parallax_corr",
+   "table": "all_source_astrometry",
+   "source_column": "dec_parallax_corr",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "dec_pmra_corr",
+   "table": "all_source_astrometry",
+   "source_column": "dec_pmra_corr",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "dec_pmdec_corr",
+   "table": "all_source_astrometry",
+   "source_column": "dec_pmdec_corr",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "parallax_pmra_corr",
+   "table": "all_source_astrometry",
+   "source_column": "parallax_pmra_corr",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "parallax_pmdec_corr",
+   "table": "all_source_astrometry",
+   "source_column": "parallax_pmdec_corr",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "pmra_pmdec_corr",
+   "table": "all_source_astrometry",
+   "source_column": "pmra_pmdec_corr",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "pseudocolour",
+   "table": "all_source_astrometry",
+   "source_column": "pseudocolour",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "pseudocolour_error",
+   "table": "all_source_astrometry",
+   "source_column": "pseudocolour_error",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "ra_pseudocolour_corr",
+   "table": "all_source_astrometry",
+   "source_column": "ra_pseudocolour_corr",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "dec_pseudocolour_corr",
+   "table": "all_source_astrometry",
+   "source_column": "dec_pseudocolour_corr",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "parallax_pseudocolour_corr",
+   "table": "all_source_astrometry",
+   "source_column": "parallax_pseudocolour_corr",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "pmra_pseudocolour_corr",
+   "table": "all_source_astrometry",
+   "source_column": "pmra_pseudocolour_corr",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "pmdec_pseudocolour_corr",
+   "table": "all_source_astrometry",
+   "source_column": "pmdec_pseudocolour_corr",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "nu_eff_used_in_astrometry",
+   "table": "all_source_astrometry",
+   "source_column": "nu_eff_used_in_astrometry",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "l",
+   "table": "all_source_astrometry",
+   "source_column": "l",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "b",
+   "table": "all_source_astrometry",
+   "source_column": "b",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "ecl_lat",
+   "table": "all_source_astrometry",
+   "source_column": "ecl_lat",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "astro_pipeline",
+   "table": "all_source_astrometry",
+   "source_column": "astro_pipeline",
+   "group": "astrometry",
+   "purpose": "q0 quality input (spec q0)",
+   "required_by": [
+    "q0"
+   ]
+  },
+  {
+   "column": "quality_flag",
+   "table": "all_source_astrometry",
+   "source_column": "quality_flag",
+   "group": "astrometry",
+   "purpose": "q0 quality input (spec q0)",
+   "required_by": [
+    "q0"
+   ]
+  },
+  {
+   "column": "astrometric_params",
+   "table": "all_source_astrometry",
+   "source_column": "astrometric_params",
+   "group": "astrometry",
+   "purpose": "q0 quality input (spec q0)",
+   "required_by": [
+    "q0"
+   ]
+  },
+  {
+   "column": "astrometric_params_solved",
+   "table": "all_source_astrometry",
+   "source_column": "astrometric_params",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "unreliable_astrometry",
+   "table": "all_source_astrometry",
+   "source_column": "unreliable_astrometry",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "spurious_class",
+   "table": "all_source_astrometry",
+   "source_column": "spurious_class",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "duplicated_source",
+   "table": "all_source_astrometry",
+   "source_column": "duplicated_source",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "blended",
+   "table": "all_source_astrometry",
+   "source_column": "blended",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "astrometric_primary_flag",
+   "table": "all_source_astrometry",
+   "source_column": "astrometric_primary_flag",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "tentative_parallax_bias",
+   "table": "all_source_astrometry",
+   "source_column": "tentative_parallax_bias",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "ruwe",
+   "table": "all_source_astrometry",
+   "source_column": "ruwe",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "astrometric_gof_al",
+   "table": "all_source_astrometry",
+   "source_column": "astrometric_gof_al",
+   "group": "astrometry",
+   "purpose": "q0 quality input (spec q0)",
+   "required_by": [
+    "q0"
+   ]
+  },
+  {
+   "column": "astrometric_chi2_al",
+   "table": "all_source_astrometry",
+   "source_column": "astrometric_chi2_al",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "astrometric_excess_noise",
+   "table": "all_source_astrometry",
+   "source_column": "astrometric_excess_noise",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "astrometric_sigma5d_max",
+   "table": "all_source_astrometry",
+   "source_column": "astrometric_sigma5d_max",
+   "group": "astrometry",
+   "purpose": "q0 quality input (spec q0)",
+   "required_by": [
+    "q0"
+   ]
+  },
+  {
+   "column": "astrometric_n_obs_al",
+   "table": "all_source_astrometry",
+   "source_column": "astrometric_n_obs_al",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "astrometric_n_good_obs_al",
+   "table": "all_source_astrometry",
+   "source_column": "astrometric_n_good_obs_al",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "astrometric_matched_transits",
+   "table": "all_source_astrometry",
+   "source_column": "astrometric_matched_transits",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "visibility_periods_used",
+   "table": "all_source_astrometry",
+   "source_column": "visibility_periods_used",
+   "group": "astrometry",
+   "purpose": "q0 quality input (spec q0)",
+   "required_by": [
+    "q0"
+   ]
+  },
+  {
+   "column": "matched_transits",
+   "table": "all_source_astrometry",
+   "source_column": "matched_transits",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "blended_transits",
+   "table": "all_source_astrometry",
+   "source_column": "blended_transits",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "mean_parallax_factor_al",
+   "table": "all_source_astrometry",
+   "source_column": "mean_parallax_factor_al",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "ipd_gof_harmonic_amplitude",
+   "table": "all_source_astrometry",
+   "source_column": "ipd_gof_harmonic_amplitude",
+   "group": "astrometry",
+   "purpose": "q0 quality input (spec q0)",
+   "required_by": [
+    "q0"
+   ]
+  },
+  {
+   "column": "ipd_frac_multi_peak",
+   "table": "all_source_astrometry",
+   "source_column": "ipd_frac_multi_peak",
+   "group": "astrometry",
+   "purpose": "q0 quality input (spec q0)",
+   "required_by": [
+    "q0"
+   ]
+  },
+  {
+   "column": "ipd_frac_odd_win",
+   "table": "all_source_astrometry",
+   "source_column": "ipd_frac_odd_win",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "ipd_frac_high_gof",
+   "table": "all_source_astrometry",
+   "source_column": "ipd_frac_high_gof",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "raw_g_mean_mag",
+   "table": "all_source_astrometry",
+   "source_column": "raw_g_mean_mag",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "sea_env_flag",
+   "table": "all_source_astrometry",
+   "source_column": "sea_env_flag",
+   "group": "astrometry",
+   "purpose": "Gaia DR4 astrometry / provenance (BP3M alignment, epochs, zero point)",
+   "required_by": []
+  },
+  {
+   "column": "in_gaia_source",
+   "table": "all_source_astrometry",
+   "source_column": "in_gaia_source",
+   "group": "astrometry",
+   "purpose": "q0 quality input (spec q0)",
+   "required_by": [
+    "q0"
+   ]
+  },
+  {
+   "column": "phot_g_mean_flux",
+   "table": "all_source_photometry",
+   "source_column": "phot_g_mean_flux",
+   "group": "photometry",
+   "purpose": "q0 quality input (spec q0)",
+   "required_by": [
+    "q0"
+   ]
+  },
+  {
+   "column": "phot_g_mean_flux_error",
+   "table": "all_source_photometry",
+   "source_column": "phot_g_mean_flux_error",
+   "group": "photometry",
+   "purpose": "Gaia DR4 photometry (features, colours, C*)",
+   "required_by": []
+  },
+  {
+   "column": "phot_bp_mean_flux",
+   "table": "all_source_photometry",
+   "source_column": "phot_bp_mean_flux",
+   "group": "photometry",
+   "purpose": "q0 quality input (spec q0)",
+   "required_by": [
+    "q0"
+   ]
+  },
+  {
+   "column": "phot_bp_mean_flux_error",
+   "table": "all_source_photometry",
+   "source_column": "phot_bp_mean_flux_error",
+   "group": "photometry",
+   "purpose": "Gaia DR4 photometry (features, colours, C*)",
+   "required_by": []
+  },
+  {
+   "column": "phot_rp_mean_flux",
+   "table": "all_source_photometry",
+   "source_column": "phot_rp_mean_flux",
+   "group": "photometry",
+   "purpose": "q0 quality input (spec q0)",
+   "required_by": [
+    "q0"
+   ]
+  },
+  {
+   "column": "phot_rp_mean_flux_error",
+   "table": "all_source_photometry",
+   "source_column": "phot_rp_mean_flux_error",
+   "group": "photometry",
+   "purpose": "Gaia DR4 photometry (features, colours, C*)",
+   "required_by": []
+  },
+  {
+   "column": "gmag",
+   "table": "all_source_photometry",
+   "source_column": "phot_g_mean_mag",
+   "group": "photometry",
+   "purpose": "q0 quality input (spec q0)",
+   "required_by": [
+    "q0"
+   ]
+  },
+  {
+   "column": "bpmag",
+   "table": "all_source_photometry",
+   "source_column": "phot_bp_mean_mag",
+   "group": "photometry",
+   "purpose": "Gaia DR4 photometry (features, colours, C*)",
+   "required_by": []
+  },
+  {
+   "column": "rpmag",
+   "table": "all_source_photometry",
+   "source_column": "phot_rp_mean_mag",
+   "group": "photometry",
+   "purpose": "Gaia DR4 photometry (features, colours, C*)",
+   "required_by": []
+  },
+  {
+   "column": "bp_rp",
+   "table": "all_source_photometry",
+   "source_column": "bp_rp",
+   "group": "photometry",
+   "purpose": "q0 quality input (spec q0)",
+   "required_by": [
+    "q0"
+   ]
+  },
+  {
+   "column": "phot_bp_n_blended_transits",
+   "table": "all_source_photometry",
+   "source_column": "phot_bp_n_blended_transits",
+   "group": "photometry",
+   "purpose": "Gaia DR4 photometry (features, colours, C*)",
+   "required_by": []
+  },
+  {
+   "column": "phot_rp_n_blended_transits",
+   "table": "all_source_photometry",
+   "source_column": "phot_rp_n_blended_transits",
+   "group": "photometry",
+   "purpose": "Gaia DR4 photometry (features, colours, C*)",
+   "required_by": []
+  },
+  {
+   "column": "phot_bp_n_contaminated_transits",
+   "table": "all_source_photometry",
+   "source_column": "phot_bp_n_contaminated_transits",
+   "group": "photometry",
+   "purpose": "Gaia DR4 photometry (features, colours, C*)",
+   "required_by": []
+  },
+  {
+   "column": "phot_rp_n_contaminated_transits",
+   "table": "all_source_photometry",
+   "source_column": "phot_rp_n_contaminated_transits",
+   "group": "photometry",
+   "purpose": "Gaia DR4 photometry (features, colours, C*)",
+   "required_by": []
+  },
+  {
+   "column": "phot_g_n_obs",
+   "table": "all_source_photometry",
+   "source_column": "phot_g_n_obs",
+   "group": "photometry",
+   "purpose": "Gaia DR4 photometry (features, colours, C*)",
+   "required_by": []
+  },
+  {
+   "column": "phot_bp_n_obs",
+   "table": "all_source_photometry",
+   "source_column": "phot_bp_n_obs",
+   "group": "photometry",
+   "purpose": "Gaia DR4 photometry (features, colours, C*)",
+   "required_by": []
+  },
+  {
+   "column": "phot_rp_n_obs",
+   "table": "all_source_photometry",
+   "source_column": "phot_rp_n_obs",
+   "group": "photometry",
+   "purpose": "Gaia DR4 photometry (features, colours, C*)",
+   "required_by": []
+  },
+  {
+   "column": "unreliable_g",
+   "table": "all_source_photometry",
+   "source_column": "unreliable_g",
+   "group": "photometry",
+   "purpose": "Gaia DR4 photometry (features, colours, C*)",
+   "required_by": []
+  },
+  {
+   "column": "unreliable_bp",
+   "table": "all_source_photometry",
+   "source_column": "unreliable_bp",
+   "group": "photometry",
+   "purpose": "Gaia DR4 photometry (features, colours, C*)",
+   "required_by": []
+  },
+  {
+   "column": "unreliable_rp",
+   "table": "all_source_photometry",
+   "source_column": "unreliable_rp",
+   "group": "photometry",
+   "purpose": "Gaia DR4 photometry (features, colours, C*)",
+   "required_by": []
+  },
+  {
+   "column": "nu_eff",
+   "table": "all_source_photometry",
+   "source_column": "nu_eff",
+   "group": "photometry",
+   "purpose": "Gaia DR4 photometry (features, colours, C*)",
+   "required_by": []
+  },
+  {
+   "column": "nu_eff_error",
+   "table": "all_source_photometry",
+   "source_column": "nu_eff_error",
+   "group": "photometry",
+   "purpose": "Gaia DR4 photometry (features, colours, C*)",
+   "required_by": []
+  },
+  {
+   "column": "non_single_star",
+   "table": "all_source_flags",
+   "source_column": "non_single_star",
+   "group": "flags",
+   "purpose": "q0 quality input (spec q0)",
+   "required_by": [
+    "q0"
+   ]
+  },
+  {
+   "column": "in_qso_candidates",
+   "table": "all_source_flags",
+   "source_column": "in_qso_candidates",
+   "group": "flags",
+   "purpose": "Gaia DR4 flags",
+   "required_by": []
+  },
+  {
+   "column": "in_galaxy_candidates",
+   "table": "all_source_flags",
+   "source_column": "in_galaxy_candidates",
+   "group": "flags",
+   "purpose": "Gaia DR4 flags",
+   "required_by": []
+  },
+  {
+   "column": "phot_variable_flag",
+   "table": "all_source_flags",
+   "source_column": "phot_variable_flag",
+   "group": "flags",
+   "purpose": "Gaia DR4 flags",
+   "required_by": []
+  },
+  {
+   "column": "classprob_dsc_combmod_quasar",
+   "table": "gaia_source",
+   "source_column": "classprob_dsc_combmod_quasar",
+   "group": "dsc",
+   "purpose": "DSC class probabilities",
+   "required_by": []
+  },
+  {
+   "column": "classprob_dsc_combmod_galaxy",
+   "table": "gaia_source",
+   "source_column": "classprob_dsc_combmod_galaxy",
+   "group": "dsc",
+   "purpose": "q0 quality input (spec q0)",
+   "required_by": [
+    "q0"
+   ]
+  },
+  {
+   "column": "classprob_dsc_combmod_star",
+   "table": "gaia_source",
+   "source_column": "classprob_dsc_combmod_star",
+   "group": "dsc",
+   "purpose": "DSC class probabilities",
+   "required_by": []
+  }
+ ],
+ "derived": [
+  {
+   "column": "n10",
+   "active": true,
+   "definition": "pop_fit manifest derived.n10 (OTHER GaiaSource rows within 10 arcsec, any solution type, self removed by source_id)",
+   "impl": "bp3m.gaia_dr4_crowding.counts",
+   "required_by": [
+    "crowding"
+   ]
+  },
+  {
+   "column": "n10_56",
+   "active": true,
+   "definition": "pop_fit manifest derived.n10_56 (AllSourceAstrometry astro_pipeline 3 & astrometric_params 95 & quality_flag 0 within 10 arcsec)",
+   "impl": "bp3m.gaia_dr4_crowding.counts",
+   "required_by": [
+    "crowding"
+   ]
+  },
+  {
+   "column": "beta",
+   "active": false,
+   "in_cone": true,
+   "definition": "pop_fit manifest derived.beta = (phot_bp_n_blended_transits + phot_rp_n_blended_transits) / (phot_bp_n_obs + phot_rp_n_obs), NaN when 0: already a cone column (download_gaia._dr4_derived, same formula; test)",
+   "required_by": [
+    "blending"
+   ]
+  }
+ ],
+ "extra_rows": {
+  "2p_flagged": {
+   "rule": "astro_pipeline = 3 & astrometric_params = 3 & quality_flag != 0 & finite G",
+   "source": "<cone stem>_raw_asa.csv",
+   "why": "user 12-03: 2p_flagged rows are kept in catalogues / cross-match, never references (q0 ref_ok False)",
+   "file": "<cone stem>_q02pf.parquet"
+  }
+ },
+ "upstream": {
+  "file": "gaia_dr4_quality_q0/gaia_inputs_q0.json",
+  "sha256": "b2e0ef7572d2c1e9d31df447856f4cc372ff7b90c7c5909e7ed2be2d8f985537"
+ },
+ "upstream_tables": {
+  "AllSourceAstrometry": "all_source_astrometry",
+  "AllSourcePhotometry": "all_source_photometry",
+  "AllSourceFlags": "all_source_flags",
+  "GaiaSource": "gaia_source"
+ },
+ "rows": {
+  "all_source_astrometry": "all",
+  "all_source_photometry": "all",
+  "all_source_flags": "all",
+  "gaia_source": "in_gaia_source",
+  "qso_candidates": "in_qso_candidates"
+ },
+ "extra_sidecar": [
+  {
+   "column": "gaia_crf_source",
+   "table": "qso_candidates",
+   "source_column": "gaia_crf_source",
+   "purpose": "Gaia-CRF4 quasar flag (pop_fit manifest \"quasars\": QsoCandidates.gaia_crf_source = true); NaN = not a QSO candidate",
+   "required_by": [
+    "quasars"
+   ]
+  }
+ ],
+ "margin_neighbours": {
+  "radius_arcsec": 15.0,
+  "table": "gaia_source",
+  "columns": [
+   "source_id",
+   "ra",
+   "dec",
+   "phot_g_mean_mag",
+   "phot_g_mean_flux",
+   "phot_bp_mean_flux",
+   "phot_rp_mean_flux"
+  ],
+  "file": "<cone stem>_dr4nbr.parquet",
+  "why": "pop_fit 12-03: a future 3.5 arcsec or flux-weighted count needs no new download"
+ }
+}

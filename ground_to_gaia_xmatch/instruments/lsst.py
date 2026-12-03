@@ -158,7 +158,7 @@ class LSSTInstrument:
             hits = sorted(self.field_root.glob('*_gaia.csv'))
         if not hits:
             raise FileNotFoundError(f'No *_gaia.csv in {gdir} or {self.field_root}')
-        self._gaia = pd.read_csv(hits[0])
+        self._gaia = __import__('bp3m.gaia_quality', fromlist=['read_gaia_csv']).read_gaia_csv(hits[0], what='LSST Gaia catalogue')   # 12-03: one DR4 reader; DR3 = pd.read_csv
         return self._gaia
 
     # ── Instrument protocol ──────────────────────────────────────────────────

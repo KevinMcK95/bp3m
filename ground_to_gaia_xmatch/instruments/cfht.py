@@ -192,7 +192,7 @@ class CFHTInstrument:
             raise FileNotFoundError(f'No *_gaia.csv for exposure {expnum} in {gdir}')
         # Exclude the qso/galaxy candidate side-files.
         main = [h for h in hits if 'candidates' not in h.name]
-        df = pd.read_csv(main[0] if main else hits[0])
+        df = __import__('bp3m.gaia_quality', fromlist=['read_gaia_csv']).read_gaia_csv(main[0] if main else hits[0], what='CFHT Gaia catalogue')   # 12-03: one DR4 reader; DR3 = pd.read_csv
         self._gaia_cache[expnum] = df
         return df
 

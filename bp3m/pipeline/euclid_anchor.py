@@ -172,9 +172,14 @@ _G_COLS = ('source_id', 'SOURCE_ID', 'ra', 'dec', 'ra_error', 'dec_error', 'para
 
 def load_gaia(paths) -> pd.DataFrame:
     """5p / 6p Gaia rows (finite PM and parallax) of the field's Gaia tables (the same tables the direct match reads)."""
-    G = pd.concat([pd.read_csv(p, usecols=lambda c: c in _G_COLS, dtype={'source_id': np.int64, 'SOURCE_ID': np.int64})
+    from bp3m import gaia_quality as GQ             # 12-03 (user): the one DR4 reader (sidecar + q0); DR3 = pd.read_csv
+    G = pd.concat([GQ.read_gaia_csv(p, usecols=lambda c: c in _G_COLS, dtype={'source_id': np.int64, 'SOURCE_ID': np.int64},
+                                    what='Euclid anchor Gaia table')
                    .rename(columns={'SOURCE_ID': 'source_id'}) for p in paths], ignore_index=True).drop_duplicates('source_id')
     ok = G.pmra.notna() & G.pmdec.notna() & G.parallax.notna() & G.ra_error.notna()
+    if 'q0_clean' in G.columns:                     # DR4: calibration grade q0 (no RUWE), DR4 epoch 2017.5
+        GQ.require_dr4_epoch(G, 'Euclid anchor Gaia tables')
+        ok &= GQ.calibrator_mask(G, 'Euclid anchor Gaia tables')
     if 'astrometric_params_solved' in G:
         ok &= G.astrometric_params_solved.isin(__import__('bp3m.gaia_release', fromlist=['astrometric_codes']).astrometric_codes())   # 12-03
     G = G[ok].reset_index(drop=True)

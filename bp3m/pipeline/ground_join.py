@@ -204,7 +204,8 @@ def join_ground(data_root, field_name, imgs, filtered_spi, gaia_catalog, stores,
                 _want = set(gaia_catalog.columns) | {'source_id', 'SOURCE_ID',
                                                      'ref_epoch'}
                 _gadd = _pd_c.concat(
-                    [_pd_c.read_csv(_p, usecols=lambda c: c in _want)
+                    [__import__('bp3m.gaia_quality', fromlist=['read_gaia_csv']).read_gaia_csv(   # 12-03: one DR4 reader
+                        _p, usecols=lambda c: c in _want, what='re-admission Gaia table')
                           .rename(columns={'SOURCE_ID': 'source_id'})
                      for _p in _gfiles], ignore_index=True)
                 _gadd = (_gadd[_gadd.source_id.isin(_missing)]

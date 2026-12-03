@@ -98,12 +98,13 @@ def field_gaia_list_path(field_dir: Path) -> Path:
 
 def calibrator_rule(rel=None) -> str:
     """12-03: the Euclid calibrator (matched_gaia) rule of the release.  DR3: v3_domain & 5p/6p (11-11 reference-domain rule).
-    DR4: 6p & ruwe <= DR4_RUWE_MAX (the provisional DR4 quality rule of bp3m.gaia_release = the DR4 NEP calibration's cal rule;
-    DR4 has no 5p and no v3 kernel domain)."""
+    DR4 (12-03, user): the pop_fit quality rule q0 calibration grade, bp3m.gaia_quality.calibrator_mask (q0_clean & finite PM /
+    parallax; no RUWE), the same function every DR4 calibration uses (ground x,y, Euclid NEP)."""
     from bp3m import gaia_release as GR
     r = GR.get(rel)
     if r.name == 'dr4':
-        return f'astrometric_params_solved in {list(GR.astrometric_codes(r))} & ruwe <= {GR.DR4_RUWE_MAX} & finite PM / parallax (DR4, PROVISIONAL)'
+        from bp3m.gaia_quality import RULE_ID
+        return f'{RULE_ID} clean (bp3m.gaia_quality.calibrator_mask: astrom_ok & primary & C* not failed) & finite PM / parallax (DR4)'
     return f'v3_domain & astrometric_params_solved in {list(GR.astrometric_codes(r))} & finite PM / parallax'
 
 
@@ -125,7 +126,12 @@ def _field_gaia(field_dir: Path, model: str, gaia_list=None) -> pd.DataFrame:
         c = GR.ensure_model_copy(p, model, rel) if rel.name == 'dr4' else GR.model_copy_path(p, model, rel)
         if not c.exists():
             raise FileNotFoundError(f'{field_dir.name}: corrected Gaia table missing: {c.name} (build the {model} tables first)')
-        df = pd.read_csv(c, dtype={'source_id': np.int64}, low_memory=False)
+        if rel.name == 'dr4':          # 12-03 (user): the one DR4 reader (sidecar + q0) and the DR4 epoch check
+            from bp3m import gaia_quality as GQ
+            df = GQ.load_dr4_gaia(c, dtype={'source_id': np.int64}, what='Euclid prep Gaia table')
+            GQ.require_dr4_epoch(df, f'Euclid prep Gaia table {c.name}')
+        else:
+            df = pd.read_csv(c, dtype={'source_id': np.int64}, low_memory=False)
         GR.check_stamp(c, 'Euclid prep Gaia table', rel, df)
         parts.append(df)
     G = pd.concat(parts, ignore_index=True).drop_duplicates('source_id')
@@ -133,7 +139,7 @@ def _field_gaia(field_dir: Path, model: str, gaia_list=None) -> pd.DataFrame:
     if rel.name == 'dr4':
         if 'v3_domain' in G.columns:
             raise SystemExit(f'{field_dir.name}: a DR4 Gaia table carries v3_domain (a DR3 kernel column): DR3 corrections never apply to DR4')
-        ok &= G.ruwe.to_numpy(float) <= GR.DR4_RUWE_MAX
+        ok &= __import__('bp3m.gaia_quality', fromlist=['calibrator_mask']).calibrator_mask(G, f'{field_dir.name} Euclid calibrators')
     else:
         ok &= G.v3_domain.astype(str).str.strip().str.lower().eq('true')
     return G[ok].reset_index(drop=True)

@@ -74,6 +74,8 @@ def test_crossmatch_loader_applies_tpb_dr4_only(monkeypatch, tmp_path):
         p = d / 'F_box_G0.0_gaia.csv'; t.to_csv(p, index=False)
         if rel == 'dr4':
             p.with_suffix('.query.json').write_text(json.dumps(GR.stamp({'adql': 'x'}, 'dr4')))
+            from tests.dr4_q0_testutil import q0_ready
+            q0_ready(p)                                   # 12-03: DR4 reads need the q0 inputs + sidecar
     _rel(monkeypatch, 'dr4')
     g4 = load_gaia_data('F', str(tmp_path))
     assert np.allclose(g4.parallax, g4.parallax_orig - 0.017) and np.allclose(g4.zp_tpb, 0.017)
@@ -83,6 +85,8 @@ def test_crossmatch_loader_applies_tpb_dr4_only(monkeypatch, tmp_path):
     # a DR4 row with a parallax but no tentative_parallax_bias is a hard error
     p4 = tmp_path / 'F' / 'Gaia_dr4' / 'F_box_G0.0_gaia.csv'
     t = pd.read_csv(p4); t.loc[0, 'tentative_parallax_bias'] = np.nan; t.to_csv(p4, index=False)
+    from tests.dr4_q0_testutil import q0_ready
+    q0_ready(p4)                                          # sidecar of the edited cone (else: stale-sidecar SystemExit first)
     _rel(monkeypatch, 'dr4')
     with pytest.raises(ValueError):
         load_gaia_data('F', str(tmp_path))

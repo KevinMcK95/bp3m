@@ -1,0 +1,284 @@
+"""The ONE Gaia DR4 "good star" definition of BP3M: the pop_fit session's spec q0 (user 12-03).
+
+User 12-03: DR4 quality selection comes from the Gaia pop-fit session, **no RUWE anywhere on DR4**, 2p stars always kept, the
+same definition in every BP3M stage (cross-match, alignment, pop fits, Euclid / ground calibration).  Decisions (user 12-03):
+  * implement q0 now (re-issue ~12-06/07 = swap the vendored package + rerun);
+  * 2p_flagged rows (astrometric_params 3, quality_flag != 0) are KEPT in the catalogues / cross-match but are never references;
+  * calibrators use the strict q0 `clean`;
+  * DR3 keeps its frozen definitions: every function here is a no-op / plain pandas call on DR3 tables (bit-identical).
+
+The spec package is vendored VERBATIM in bp3m/data/gaia_dr4_quality_q0/ (SPEC_BP3M_DR4_QUALITY_q0.md, gaia_dr4_quality.py,
+cstar_recentred_v4.json, test_table_q0.parquet, SHA256SUMS) and sha256-checked at import (strict: any change = hard error).
+
+Outputs added to a DR4 Gaia table (`OUTPUT_COLS`):
+  q0_sol         'full' | '2p' | '2p_flagged' | 'none'
+  q0_astrom_ok   full solution passing the q0 star rule (PM / parallax usable)
+  q0_ref_ok      Gaia reference eligibility = 2p or astrom_ok  (replaces every RUWE <= 1.4 trust rule)
+  q0_clean       calibration grade (replaces clean_label and every calibrator selection); clean_label := q0_clean
+  q0_colour_ok   Gaia colour / magnitude usable as a feature (never removes astrometry)
+  q0_reason      first failed q0 step ('' when ref_ok)
+  phot_class, z_cstar   carried through to outputs: planned inputs of the DR4 Gaia error model (no BP3M-side inflation)
+
+Inputs not in the DR4 cone CSVs (phot_proc_flag from GaiaSource) and the 2p_flagged rows come from the per-cone DR4 sidecar of
+bp3m.gaia_dr4_inputs (one manifest of every DR4 per-source input: bp3m/data/gaia_dr4_inputs.json).  The cone CSV itself is never
+rewritten.  A DR4 table read without a current sidecar is a hard error naming the backfill command (no fallback)."""
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+import os
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+RULE_ID = 'dr4_q0'
+PKG_DIR = Path(__file__).resolve().parent / 'data' / 'gaia_dr4_quality_q0'
+# sha256 of the vendored files as delivered by the pop_fit session (12-03 15:42, SHA256SUMS of the spec directory)
+PKG_SHA256 = {
+    'gaia_dr4_quality.py': 'efaff422bc804825ecb5e024b0b138de995fe4c762a91e930ae979c56358d9cf',
+    'cstar_recentred_v4.json': '41d564646150e61077641edbea41edb3e406707e90442d7e7cda1e8998c0e1c1',
+    'test_table_q0.parquet': 'b5e9674645ec0563418e04415b72b9c4fab56b029245fc03097ff1e48e26b41d',
+    'SPEC_BP3M_DR4_QUALITY_q0.md': '4579416021bfe02edecb3f84088a933cc7ee0bc150fd9acf1ae4933ee74c25cd',
+}
+CSTAR_NSIGMA = 5.0                          # spec q0 §2
+
+# q0 input name -> BP3M DR4 cone column (download_gaia._DR4_*_COLS)
+INPUT_MAP = {
+    'astro_pipeline': 'astro_pipeline', 'astrometric_params': 'astrometric_params', 'quality_flag': 'quality_flag',
+    'visibility_periods_used': 'visibility_periods_used', 'astrometric_sigma5d_max': 'astrometric_sigma5d_max',
+    'astrometric_gof_al': 'astrometric_gof_al', 'ipd_frac_multi_peak': 'ipd_frac_multi_peak',
+    'ipd_gof_harmonic_amplitude': 'ipd_gof_harmonic_amplitude', 'phot_g_mean_mag': 'gmag', 'bp_rp': 'bp_rp',
+    'phot_g_mean_flux': 'phot_g_mean_flux', 'phot_bp_mean_flux': 'phot_bp_mean_flux', 'phot_rp_mean_flux': 'phot_rp_mean_flux',
+    'non_single_star': 'non_single_star', 'classprob_dsc_combmod_galaxy': 'classprob_dsc_combmod_galaxy',
+    'phot_proc_flag': 'phot_proc_flag',
+}   # all of them listed (required_by q0) in bp3m/data/gaia_dr4_inputs.json (test_gaia_quality_q0)
+INPUT_COLS = sorted(set(INPUT_MAP.values()) - {'phot_proc_flag'}) + ['in_gaia_source']
+CARRY_COLS = ('n10', 'n10_56')        # crowding counts carried with every DR4 read (planned error-model inputs; no BP3M use yet)
+OUTPUT_COLS = ['q0_sol', 'q0_astrom_ok', 'q0_ref_ok', 'q0_clean', 'q0_colour_ok', 'q0_reason', 'phot_class', 'z_cstar']
+
+_MOD = None
+
+
+def _sha256(p) -> str:
+    h = hashlib.sha256()
+    with open(p, 'rb') as f:
+        for b in iter(lambda: f.read(1 << 20), b''):
+            h.update(b)
+    return h.hexdigest()
+
+
+def _md5(p) -> str:
+    h = hashlib.md5()
+    with open(p, 'rb') as f:
+        for b in iter(lambda: f.read(1 << 20), b''):
+            h.update(b)
+    return h.hexdigest()
+
+
+def verify_package() -> dict:
+    """sha256 of every vendored file against PKG_SHA256 and the package's own SHA256SUMS; hard error on any difference."""
+    sums = {}
+    for line in (PKG_DIR / 'SHA256SUMS').read_text().split('\n'):
+        if line.strip():
+            h, n = line.split()
+            sums[n] = h
+    for n, want in PKG_SHA256.items():
+        got = _sha256(PKG_DIR / n)
+        if got != want or sums.get(n) != want:
+            raise RuntimeError(f'Gaia DR4 quality package q0: {n} sha256 {got} != expected {want} (SHA256SUMS {sums.get(n)}); '
+                               f'the vendored spec must be byte-identical to the pop_fit delivery')
+    return dict(PKG_SHA256)
+
+
+def module():
+    """The vendored pop_fit module gaia_dr4_quality (q0), loaded from its own file after the sha256 check."""
+    global _MOD
+    if _MOD is None:
+        verify_package()
+        spec = importlib.util.spec_from_file_location('bp3m_gaia_dr4_quality_q0', PKG_DIR / 'gaia_dr4_quality.py')
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        if not str(m.VERSION).startswith('q0'):
+            raise RuntimeError(f'Gaia DR4 quality package: VERSION {m.VERSION!r} is not q0')
+        _MOD = m
+    return _MOD
+
+
+def rule_record() -> dict:
+    """run_config keys describing the DR4 quality rule."""
+    m = module()
+    return {'gaia_quality_rule': f'{RULE_ID} PROVISIONAL (preliminary pop_fit spec {m.VERSION}; no RUWE; ref_ok = 2p | astrom_ok; clean = astrom_ok & '
+                                 f'primary & C* not failed at {CSTAR_NSIGMA:g} sigma; 2p_flagged kept, never references)',
+            'gaia_quality_version': m.VERSION, 'gaia_quality_sha256': dict(PKG_SHA256), 'gaia_quality_cstar_nsigma': CSTAR_NSIGMA}
+
+
+# ── release of a table ────────────────────────────────────────────────────────────────────────────────────────────────────────
+def path_release(path) -> str:
+    from . import gaia_release as _gr
+    return _gr.sidecar_release(path)
+
+
+def df_is_dr4(df) -> bool:
+    return 'gaia_release' in getattr(df, 'columns', ()) and \
+        set(df['gaia_release'].dropna().astype(str).str.strip().str.lower()) == {'dr4'}
+
+
+# ── q0 on a DataFrame ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+def compute(df, is_qso=None) -> dict:
+    """q0 outputs for a DR4 cone-format DataFrame (BP3M column names); missing inputs = hard error."""
+    need = [c for c in INPUT_MAP.values() if c not in df.columns]
+    if need:
+        raise RuntimeError(f'Gaia DR4 quality q0: input columns missing {need} (phot_proc_flag comes from the DR4 sidecar: '
+                           f'python -m bp3m.gaia_dr4_inputs backfill <cone>)')
+    cols = {k: df[v].to_numpy() for k, v in INPUT_MAP.items()}
+    for k in ('non_single_star', 'phot_proc_flag'):
+        cols[k] = pd.to_numeric(df[INPUT_MAP[k]], errors='coerce').to_numpy(float)
+    return module().quality_dr4(cols, is_qso=is_qso, cstar_nsigma=CSTAR_NSIGMA)
+
+
+def annotate(df, is_qso=None, what: str = 'Gaia DR4 table'):
+    """Add OUTPUT_COLS (q0_* + phot_class + z_cstar) and set clean_label := q0_clean (the cone's legacy RUWE clean_label is never
+    used on DR4).  Returns a new DataFrame."""
+    o = compute(df, is_qso)
+    df = df.copy()
+    for k in ('sol', 'astrom_ok', 'ref_ok', 'clean', 'colour_ok', 'reason'):
+        df[f'q0_{k}'] = o[k]
+    df['phot_class'] = o['phot_class']
+    df['z_cstar'] = o['z_cstar']
+    df['clean_label'] = df['q0_clean'].to_numpy(bool)
+    return df
+
+
+def summary(df) -> dict:
+    s = df['q0_sol'].astype(str)
+    return {'n': int(len(df)), 'full': int((s == 'full').sum()), '2p': int((s == '2p').sum()),
+            '2p_flagged': int((s == '2p_flagged').sum()), 'none': int((s == 'none').sum()),
+            'astrom_ok': int(df['q0_astrom_ok'].sum()), 'ref_ok': int(df['q0_ref_ok'].sum()), 'clean': int(df['q0_clean'].sum())}
+
+
+def ref_ok(df, what='Gaia DR4 table') -> np.ndarray:
+    if 'q0_ref_ok' not in df.columns:
+        raise SystemExit(f'{what}: Gaia DR4 rows without the q0 quality columns (read DR4 tables with bp3m.gaia_quality.read_gaia_csv)')
+    return df['q0_ref_ok'].fillna(False).to_numpy(bool)
+
+
+def clean(df, what='Gaia DR4 table') -> np.ndarray:
+    if 'q0_clean' not in df.columns:
+        raise SystemExit(f'{what}: Gaia DR4 rows without the q0 quality columns (read DR4 tables with bp3m.gaia_quality.read_gaia_csv)')
+    return df['q0_clean'].fillna(False).to_numpy(bool)
+
+
+def read_gaia_csv(path, usecols=None, dtype=None, what: str = 'Gaia table', with_2p_flagged: bool = True):
+    """Read a field Gaia CSV.  DR3 (unstamped / dr3 sidecar): exactly pd.read_csv(path, usecols=usecols, dtype=dtype).
+    DR4: the cone (or its tpb copy) + its q0 supplement (2p_flagged rows appended unless with_2p_flagged=False, phot_proc_flag
+    merged), annotated with q0; returns the requested columns plus OUTPUT_COLS (and clean_label := q0_clean)."""
+    if path_release(path) != 'dr4':
+        return pd.read_csv(path, usecols=usecols, dtype=dtype)
+    from . import gaia_dr4_inputs as GI
+    cone, cmd5 = GI.source_cone(path)
+    if Path(path) == cone:
+        cmd5 = None
+    extra, t2, _ = GI.load_sidecar(cone, cmd5)
+    hdr = pd.read_csv(path, nrows=0).columns.tolist()
+    if usecols is None:
+        keep = hdr
+    elif callable(usecols):
+        keep = [c for c in hdr if usecols(c)]
+    else:
+        keep = [c for c in hdr if c in set(usecols)]
+    sid = 'SOURCE_ID' if 'SOURCE_ID' in hdr and 'source_id' not in hdr else 'source_id'
+    read = list(dict.fromkeys(keep + [sid] + ['gaia_release'] * ('gaia_release' in hdr) + [c for c in INPUT_COLS if c in hdr]))
+    dt = dict(dtype or {}); dt[sid] = np.int64
+    df = pd.read_csv(path, usecols=read, dtype={k: v for k, v in dt.items() if k in read})
+    if sid != 'source_id':
+        df = df.rename(columns={sid: 'source_id'})
+    if with_2p_flagged and len(t2):
+        t = t2.copy()
+        for c in df.columns:                          # tpb copies add parallax_orig / zp_tpb / gaia_model
+            if c not in t.columns:
+                t[c] = df[c].iloc[0] if (c == 'gaia_model' and len(df)) else np.nan
+        t = t[[c for c in df.columns]]
+        for c in t.columns:
+            if str(t[c].dtype) == 'string':
+                t[c] = t[c].astype(object)
+        df = pd.concat([df, t], ignore_index=True)
+    ex = extra.set_index('source_id')
+    miss = ~df['source_id'].isin(ex.index)
+    if miss.any():
+        raise SystemExit(f'{what} {path}: {int(miss.sum())} rows not in the DR4 sidecar (stale sidecar: {GI.BACKFILL_CMD} --force {cone})')
+    add = ex.reindex(df['source_id'].to_numpy()).reset_index(drop=True)    # keeps nullable Int64 ids exact
+    df = pd.concat([df.drop(columns=[c for c in ex.columns if c in df.columns]).reset_index(drop=True), add], axis=1)
+    # spec q0 §4: Gaia-CRF4 sources (QsoCandidates.gaia_crf_source, sidecar) are the quasars: quasar rule, never clean
+    is_qso = GI._bool(df['gaia_crf_source'].fillna(False), 'gaia_crf_source') if 'gaia_crf_source' in df.columns else None
+    df = annotate(df, is_qso=is_qso, what=f'{what} {Path(path).name}')
+    side = list(ex.columns)
+    out = [c for c in keep if c in df.columns] + [c for c in side if usecols is None or c in keep or (callable(usecols) and usecols(c))
+                                                   or (not callable(usecols) and c in set(usecols)) or c in CARRY_COLS]
+    if sid != 'source_id':
+        out = ['source_id' if c == sid else c for c in out]
+    out = list(dict.fromkeys(out + ['gaia_release'] * ('gaia_release' in keep) + OUTPUT_COLS + ['clean_label'] * ('clean_label' in keep)))
+    return df[out].reset_index(drop=True)
+
+
+
+
+# ── single import surface for every DR4 consumer (user 12-03: one DR4 Gaia handling for bp3m, ground and space calibration) ───
+def quality_dr4(df, is_qso=None, what: str = 'Gaia DR4 table'):
+    """q0-annotated copy of a DR4 cone-format DataFrame that already carries the sidecar columns (load_dr4_gaia does both)."""
+    return annotate(df, is_qso=is_qso, what=what)
+
+
+def load_dr4_gaia(path, usecols=None, dtype=None, what: str = 'Gaia DR4 table', with_2p_flagged: bool = True):
+    """Read a DR4 cone (or its tpb copy) + its sidecar, q0-annotated (hard error on a DR3 table: use read_gaia_csv for either)."""
+    if path_release(path) != 'dr4':
+        raise SystemExit(f'{what} {path}: not a Gaia DR4 table')
+    return read_gaia_csv(path, usecols=usecols, dtype=dtype, what=what, with_2p_flagged=with_2p_flagged)
+
+
+DR4_REF_EPOCH = 2017.5
+
+
+def require_dr4_epoch(df, what: str = 'Gaia DR4 table'):
+    """User 12-03: DR4 keeps its own epoch.  Hard error when a DR4 table's ref_epoch is not 2017.5 (e.g. re-epoched to 2016.0)."""
+    col = 'ref_epoch' if 'ref_epoch' in df.columns else ('Gaia_time' if 'Gaia_time' in df.columns else None)
+    if col is None:
+        raise SystemExit(f'{what}: no ref_epoch column (cannot verify the DR4 epoch 2017.5)')
+    ep = pd.to_numeric(df[col], errors='coerce').to_numpy(float)
+    bad = np.isfinite(ep) & (np.abs(ep - DR4_REF_EPOCH) > 1e-6)
+    if bad.any() or not np.isfinite(ep).any():
+        raise SystemExit(f'{what}: {int(bad.sum())} rows with ref_epoch != {DR4_REF_EPOCH} (values {sorted(set(np.round(ep[bad], 4)))[:5]}); '
+                         f'DR4 tables are never re-epoched (user 12-03)')
+    return df
+
+
+def seed_mask(df, what: str = 'Gaia table') -> np.ndarray:
+    """Cross-match seed mask: DR4 = q0_ref_ok (2p included); DR3 tables = the frozen clean_label / RUWE rule of each caller."""
+    return ref_ok(df, what)
+
+
+def calibrator_mask(df, what: str = 'Gaia DR4 calibrators') -> np.ndarray:
+    """Calibration grade on DR4 (Euclid / ground / HST calibrators): q0_clean & finite PM and parallax."""
+    ok = clean(df, what)
+    for c in ('pmra', 'pmdec', 'parallax'):
+        if c not in df.columns:
+            raise SystemExit(f'{what}: column {c} missing')
+        ok = ok & np.isfinite(pd.to_numeric(df[c], errors='coerce').to_numpy(float))
+    return ok
+
+
+def ensure_sidecar(cone, verbose: bool = True):
+    from .gaia_dr4_inputs import ensure_sidecar as _e
+    return _e(cone, verbose=verbose)
+
+
+def crowding_counts(source_id, ra, dec):
+    from .gaia_dr4_crowding import counts as _c
+    return _c(source_id, ra, dec)
+
+
+if __name__ == '__main__':
+    from bp3m.gaia_dr4_inputs import _main
+    sys.exit(_main())

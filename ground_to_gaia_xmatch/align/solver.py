@@ -168,8 +168,12 @@ class AlignmentSolver:
                 return g[col].fillna(default).to_numpy(float)
             return np.full(self.n_stars, default)
 
-        ruwe = _get('ruwe', np.nan)
-        self.gaia_trustworthy = np.isnan(ruwe) | (ruwe <= 1.4)
+        if 'q0_ref_ok' in g.columns or __import__('bp3m.gaia_quality', fromlist=['df_is_dr4']).df_is_dr4(g):
+            # 12-03 (user): Gaia DR4 trust = q0 ref_ok (bp3m.gaia_quality; no RUWE); DR3 unchanged below
+            self.gaia_trustworthy = __import__('bp3m.gaia_quality', fromlist=['ref_ok']).ref_ok(g, 'ground solver Gaia')
+        else:
+            ruwe = _get('ruwe', np.nan)
+            self.gaia_trustworthy = np.isnan(ruwe) | (ruwe <= 1.4)
         self.gaia_g   = _get('gmag', 20.0)
         self.gaia_ra  = _get('ra',  0.0)
         self.gaia_dec = _get('dec', 0.0)
