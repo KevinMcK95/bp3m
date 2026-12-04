@@ -150,7 +150,16 @@ def source_cone(path) -> "tuple[Path, str | None]":
     if side.exists():
         meta = json.loads(side.read_text())
         if meta.get('source') and meta.get('source_md5'):
-            return Path(meta['source']), meta['source_md5']
+            src = Path(meta['source'])
+            if not src.is_absolute():
+                # 12-04: copies made from GaiaHub_results record '<F>/Gaia_dr4/<cone>.csv' (relative to GaiaHub_results); resolve it against
+                # the copy's own GaiaHub_results (<GH>/<F>/Gaia_dr4/corrected/<copy>), never against the caller's working directory.
+                # The cone md5 recorded with it is still checked by the caller.
+                gh = p.resolve().parents[3]
+                if not (gh / src).exists():
+                    raise SystemExit(f'{p}: recorded source {src} not found under {gh} (no fallback)')
+                src = gh / src
+            return src, meta['source_md5']
     return p, None
 
 
