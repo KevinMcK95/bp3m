@@ -810,9 +810,10 @@ CHANCE_SIGMA_MAX = 2.0            # the test counts pairs within this many sigma
 
 
 def _final_pass_count(xh_in_g, yh_in_g, x_g, y_g, M, C_pix_hst, C_g, C_params, xs_o, ys_o, x_hst, y_hst,
-                      resid_cov, g_mag, mag_hst, zp, max_mag_diff, zp_win=None, mag_win=CHANCE_MAG_WIN):
+                      resid_cov, g_mag, mag_hst, zp, max_mag_diff, zp_win=None, mag_win=CHANCE_MAG_WIN, g_count=None):
     """Number of one-to-one pairs the final pass would accept for these Gaia positions, counting only
-    pairs within CHANCE_MAG_WIN of zp_win (default zp)."""
+    pairs within CHANCE_MAG_WIN of zp_win (default zp).  g_count (bool per Gaia row, 12-04): rows that may be COUNTED; the others
+    (DR4 q0 2p_flagged) still take part in the one-to-one assignment but are never counted (user 12-04: match, not in the chance test)."""
     tree = KDTree(np.column_stack([x_g, y_g]))
     ds, g_idxs = tree.query(np.column_stack([xh_in_g, yh_in_g]), k=5, distance_upper_bound=100)
     h_v = np.repeat(np.arange(len(xh_in_g)), 5); valid = ds.flatten() < 100
@@ -830,8 +831,11 @@ def _final_pass_count(xh_in_g, yh_in_g, x_g, y_g, M, C_pix_hst, C_g, C_params, x
     df = pd.DataFrame({'h': h_v, 'g': g_v, 's': sig, 'c': cost, 'md': md}).sort_values('c')
     df = df.drop_duplicates('g').drop_duplicates('h')
     zc = zp if zp_win is None else zp_win
-    return int(((df['s'] < CHANCE_SIGMA_MAX) & (np.abs(df['md'] - zp) < max_mag_diff)
-                & (np.abs(df['md'] - zc) < min(max_mag_diff, mag_win))).sum())
+    ok = ((df['s'] < CHANCE_SIGMA_MAX) & (np.abs(df['md'] - zp) < max_mag_diff)
+          & (np.abs(df['md'] - zc) < min(max_mag_diff, mag_win))).to_numpy()
+    if g_count is not None:
+        ok &= np.asarray(g_count, bool)[df['g'].to_numpy()]
+    return int(ok.sum())
 
 
 def chance_significance(n_real, counts):
@@ -1132,6 +1136,9 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
         C_g_in    = C_pix_gaia[in_field]
         g_err_in  = gaia_err_total[in_field]
         g_mag_in  = gaia_df['gmag'].values[in_field]
+        # 12-04 (user): DR4 q0 2p_flagged rows stay match candidates but are NOT counted by the chance-coincidence test (they are
+        # mostly spurious G 21-22 single-period rows and doubled the chance background in sparse fields: 863 -> q0 lost 101 fits / 19 fields)
+        _g_count_in = (gaia_df['q0_sol'].astype(str).values[in_field] != '2p_flagged') if 'q0_sol' in gaia_df.columns else np.ones(int(in_field.sum()), bool)
         g_color_in = gaia_df['bp_rp'].values[in_field] if 'bp_rp' in gaia_df.columns else None
         g_pmra_in  = gaia_df['pmra'].values[in_field]
         g_pmdec_in = gaia_df['pmdec'].values[in_field]
@@ -1435,9 +1442,9 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
                     _counts.append(_final_pass_count(
                         xh_in_g, yh_in_g, x_g_in + _r * np.cos(_a), y_g_in + _r * np.sin(_a), M, C_pix_hst, C_g_in,
                         C_params, xs_o, ys_o, x_hst, y_hst, resid_cov, g_mag_in, mag_hst, zp, max_mag_diff, zp_win=_zc,
-                        mag_win=_mwin))
+                        mag_win=_mwin, g_count=_g_count_in))
             _n_win = int(((np.abs(final_mdf['mag_diff'].values - _zc) < min(max_mag_diff, _mwin))
-                          & (final_mdf['s'].values < CHANCE_SIGMA_MAX)).sum())
+                          & (final_mdf['s'].values < CHANCE_SIGMA_MAX) & _g_count_in[final_mdf['g'].values]).sum())   # 12-04: 2p_flagged not counted
             _lam, _fap = chance_significance(_n_win, _counts)
             print(f"  Chance-coincidence test: {_n_win} of {len(h_final)} matches within {CHANCE_SIGMA_MAX} sigma and {_mwin:.1f} mag of zp vs {_lam:.2f} expected by chance "
                   f"(shifted copies: median {np.median(_counts):.0f}, max {max(_counts)}) -> false-alarm P = {_fap:.2e}")
