@@ -805,6 +805,8 @@ CHANCE_MAG_WIN = 1.5              # half-width of the test's zero-point window (
 CHANCE_MAG_WIN_UV = 3.5           # UV filters (PHOTPLAM < 4000 A): G-HST spans several mag (NGC 300 F225W -4..+2)
                                   # Fixed per filter class: an adaptive (3 x MAD) window let a spurious set with
                                   # uniformly spread G-HST widen it to 11 mag (47 Tuc j8c051t9q, 2026-10-01).
+Q0_2PF_MAX_OFFSET_PX = 10.0        # 12-04 (user): DR4 q0 2p_flagged rows join the FINAL pass only, within 10 px of the converged
+                                  # solution and the same zero-point window as the other stars (|dmag - zp| < chance window)
 CHANCE_SIGMA_MAX = 2.0            # the test counts pairs within this many sigma: real matches sit well
                                   # inside it, chance pairs are uniform over the 5-sigma area (~16% inside)
 
@@ -828,6 +830,10 @@ def _final_pass_count(xh_in_g, yh_in_g, x_g, y_g, M, C_pix_hst, C_g, C_params, x
     C_tot = C_g[g_v] + C_proj + np.einsum('nij,jk,nlk->nil', J, C_params, J) + resid_cov
     sig = compute_mahalanobis(dx_v, dy_v, C_tot); cost = compute_logprob_cost(dx_v, dy_v, C_tot)
     md = g_mag[g_v] - mag_hst[h_v]; cost = cost + ((md - zp) / 1.0) ** 2
+    if g_count is not None:   # 12-04: the same 2p_flagged candidate gates as the final pass
+        _gc = np.asarray(g_count, bool)
+        _kp = ~((~_gc[g_v]) & ((np.hypot(dx_v, dy_v) > Q0_2PF_MAX_OFFSET_PX) | (np.abs(md - zp) > min(max_mag_diff, mag_win))))
+        h_v, g_v, sig, cost, md = h_v[_kp], g_v[_kp], sig[_kp], cost[_kp], md[_kp]
     df = pd.DataFrame({'h': h_v, 'g': g_v, 's': sig, 'c': cost, 'md': md}).sort_values('c')
     df = df.drop_duplicates('g').drop_duplicates('h')
     zc = zp if zp_win is None else zp_win
@@ -1419,6 +1425,12 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
             mag_diffs = g_mag_in[g_v] - mag_hst[h_v]
             costs_v += ((mag_diffs - zp) / 1.0)**2
             costs_v[np.abs(mag_diffs - zp) > max_mag_diff] = np.inf
+            _pf_bad = (~_g_count_in[g_v]) & ((np.hypot(dx_v, dy_v) > Q0_2PF_MAX_OFFSET_PX)
+                                             | (np.abs(mag_diffs - zp) > min(max_mag_diff, _chance_mag_win)))
+            if _pf_bad.any():   # 12-04 (user): 2p_flagged pairs outside 10 px / the zero-point window are never candidates
+                _kp = ~_pf_bad
+                h_v, g_v, sigs_v, costs_v, dx_v, dy_v, mag_diffs, C_total = (h_v[_kp], g_v[_kp], sigs_v[_kp], costs_v[_kp],
+                                                                              dx_v[_kp], dy_v[_kp], mag_diffs[_kp], C_total[_kp])
 
             final_mdf = pd.DataFrame({
                 'h': h_v, 'g': g_v, 's': sigs_v, 'c': costs_v,
