@@ -960,12 +960,16 @@ def _run_affine_refinement(best_4p, hst_d, gaia_f, tree_gaia, max_mag_diff, use_
         mag_diffs = gaia_f['mag'][g_v] - hst_d['mag'][h_v]
         costs_v += ((mag_diffs - zp) / 1.0)**2
         costs_v[np.abs(mag_diffs - zp) > max_mag_diff] = np.inf
+        if gaia_f.get('fit_ok') is not None:   # 12-04: DR4 q0 2p_flagged rows never drive the solution (final pass only)
+            costs_v[~gaia_f['fit_ok'][g_v]] = np.inf
 
         mdf = pd.DataFrame({'h': h_v, 'g': g_v, 's': sigs_v, 'c': costs_v,
                              'dx': dx_v, 'dy': dy_v})\
                 .sort_values('c').drop_duplicates('g').drop_duplicates('h')
         mdf['mag_diff'] = gaia_f['mag'][mdf['g'].values] - hst_d['mag'][mdf['h'].values]
         good = mdf[(mdf['s'] < 5.0) & (np.abs(mdf['mag_diff'] - zp) < max_mag_diff)]
+        if gaia_f.get('fit_ok') is not None:
+            good = good[gaia_f['fit_ok'][good['g'].values]]
         if len(good) < 3:
             print(f"  Iter {it}: only {len(good)} stars passed sigma<5 filter. Breaking.")
             break
@@ -1222,6 +1226,8 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
             'x': x_g_in, 'y': y_g_in, 'C': C_g_in, 'mag': g_mag_in,
             'err': g_err_in, 'has_pms': in_has_pms,
             'xguess': xg_guess_in, 'yguess': yg_guess_in,
+            # 12-04: 2p_flagged rows are matched in the final pass but never fit the transform / zp nor count in the chance test
+            'fit_ok': None if bool(np.all(_g_count_in)) else np.asarray(_g_count_in, bool),
         }
         if guess_affine is not None:
             _M, _t = np.asarray(guess_affine[0], float), np.asarray(guess_affine[1], float)
