@@ -46,7 +46,9 @@ def filter_key(flc) -> tuple:
 
 def matched_zp(path) -> float:
     try:
-        m = pd.read_csv(path, usecols=['gaia_gmag', 'hst_mag_st_gdc'])
+        m = pd.read_csv(path, usecols=lambda c: c in ('gaia_gmag', 'hst_mag_st_gdc', 'q0_sol'))
+        if 'q0_sol' in m.columns and (m['q0_sol'].astype(str) != '2p_flagged').any():   # 12-04: zp from counted (non-2p_flagged) rows
+            m = m[m['q0_sol'].astype(str) != '2p_flagged']
         return float(np.median(m['gaia_gmag'] - m['hst_mag_st_gdc']))
     except Exception:
         return float('nan')

@@ -578,7 +578,7 @@ def xmatch_params(hst_pix_floor=0.5, min_matches=3, zero_pm=False, max_mag_diff=
         # q0 package version are never reused.
         from bp3m import gaia_quality as _gq
         params_meta['gaia_quality_rule'] = f"{_gq.RULE_ID}:{_gq.rule_record()['gaia_quality_version']}:carry=" + ','.join(_gq.MATCH_CARRY_COLS)
-        params_meta['gaia_quality_rule'] += ':chance=no2pf:fit=no2pf'      # 12-04 (user): 2p_flagged matched but not counted by the chance test
+        params_meta['gaia_quality_rule'] += ':chance=no2pf:fit=no2pf:zc=no2pf:grpzp=no2pf'      # 12-04 (user): 2p_flagged matched but not counted by the chance test
     # With a learned GDC correction the catalog frame is the corrected one, so the plate
     # priors are the (tight, data-driven) solver priors; without it the raw header frame
     # keeps the loose XMATCH_* widths (uncorrected ACS TDD skew etc.).  CLI values win.

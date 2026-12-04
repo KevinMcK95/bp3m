@@ -1437,9 +1437,10 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
                 return dict(ok=False, reason=f'only {len(h_final)} final matches (< {max(3, int(min_matches))}) — rejected.')
 
             # --- Chance-coincidence test: the same solution shifted by tens of px ---
-            _md_core = final_mdf['mag_diff'].values[final_mdf['s'].values < CHANCE_SIGMA_MAX]
+            _cnt_f = _g_count_in[final_mdf['g'].values]   # 12-04: the window centre comes from COUNTED rows only (not 2p_flagged)
+            _md_core = final_mdf['mag_diff'].values[(final_mdf['s'].values < CHANCE_SIGMA_MAX) & _cnt_f]
             if len(_md_core) == 0:
-                _md_core = final_mdf['mag_diff'].values
+                _md_core = final_mdf['mag_diff'].values[_cnt_f] if _cnt_f.any() else final_mdf['mag_diff'].values
             _zc = float(np.median(_md_core))   # window centre = the matches' own zp
             _mwin = _chance_mag_win
             _counts = []

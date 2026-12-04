@@ -1069,6 +1069,8 @@ def _compute_gaia_zp_per_image(hst_root: Path, image_names: list[str]) -> dict[s
                 continue
             diffs = mdf['gaia_gmag'].values - mdf['hst_mag_gdc'].values
             ok    = np.isfinite(diffs)
+            if 'q0_sol' in mdf.columns:   # 12-04: DR4 q0 2p_flagged matches never set a zero point
+                ok &= (mdf['q0_sol'].astype(str) != '2p_flagged').to_numpy()
             if ok.sum() < 5:
                 continue
             raw_zp[base] = float(np.median(diffs[ok]))
