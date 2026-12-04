@@ -76,8 +76,9 @@ RELEASES = {
                    codes_2p=(3,), codes_5p=(), codes_6p=(95,),
                    required_model='release=dr4;zp=tpb;inflate=1.165',
                    provisional=('error inflation x1.165 uniform (interim, user 12-02; DR4 systematics model pending)',
-                                'quality rule quality_flag=0 & ruwe<=1.4 (D4 fraction-matching thresholds pending)',
-                                'no colour-excess (C*) cut (DR4 C colour trend not yet calibrated)',
+                                'quality rule dr4_q0 (preliminary pop_fit spec q0, no RUWE; references = q0_ref_ok incl. 2p, '
+                                '2p_flagged rows kept but never references; calibrators = q0_clean incl. 5 sigma C*; re-issue '
+                                'expected after the DR4 systematics model)',
                                 'telescope calibrations (HST GDC / noise model / floors) are the DR3 '
                                 'v3j2cand-era ones (user 12-02: good enough for initial DR4 tests; rebuilt after the DR4 tables and '
                                 'DR4 Gaia systematics models); Euclid: a DR4 run needs a store built on DR4, and a provisional Euclid '
