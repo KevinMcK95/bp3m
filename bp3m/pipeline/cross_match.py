@@ -360,6 +360,7 @@ def _match_one(args):
         out = root / 'matched_gaia.csv'
         pre_mtime = out.stat().st_mtime if out.exists() else None
         _psi_kw = dict(
+            raise_errors=True,
             hst_pix_floor=kwargs.get('hst_pix_floor', 0.5),
             min_matches=kwargs.get('min_matches', 3),
             zero_pm=kwargs.get('zero_pm', False),
@@ -445,8 +446,9 @@ def _match_one(args):
             _keep_log(work, root_final, _kt)
         return name, n, None
     except Exception as exc:
-        _write_xmatch_status(root_final, 'failed', params_meta, reason=str(exc))
-        return name, 0, str(exc)
+        # 12-04: a code error is status 'error' (re-run next time; never cached as a failed match) and stops the field below
+        _write_xmatch_status(root_final, 'error', params_meta, reason=f'{type(exc).__name__}: {exc}')
+        return name, 0, f'{type(exc).__name__}: {exc}'
     finally:
         _shw.rmtree(work, ignore_errors=True)
 
@@ -776,7 +778,7 @@ def run_cross_match(
             print("  WARNING: visit-group completion DISABLED (--no_xmatch_group_pass): recorded in the keyed status files")
 
     from tqdm import tqdm
-    work = []
+    work = []; _xm_errors = []
     skipped = []
     skipped_nophot = []
     flagged_trailed: dict = {}
@@ -914,7 +916,7 @@ def run_cross_match(
                         _wk = futures[fut]
                         _mfc.mark_image_created(Path(_wk[0]['root']), _wk[2]['params_meta'])
                         if err:
-                            print(f"  ERROR {name}: {err}")
+                            print(f"  ERROR {name}: {err}"); _xm_errors.append((name, err))
                         else:
                             print(f"  {name}: {n} matches")
                             results.append(_matched_for(next(f for f in folders if Path(f['root']).name == name),
@@ -929,7 +931,7 @@ def run_cross_match(
                       dynamic_ncols=True):
             name, n, err = _match_one(w)
             if err:
-                print(f"  ERROR {name}: {err}")
+                print(f"  ERROR {name}: {err}"); _xm_errors.append((name, err))
             else:
                 print(f"  {name}: {n} matches")
                 results.append(_matched_for(next(f for f in folders if Path(f['root']).name == name), params_meta))
@@ -937,6 +939,9 @@ def run_cross_match(
     _group_pass()
     _annotate_image_quality(folders, flagged_trailed, params_meta)
     _finalize()
+    if _xm_errors:   # 12-04: code errors stop the field (the other images' results are kept; errored ones re-run next time)
+        raise RuntimeError(f"cross-match code error in {len(_xm_errors)} image(s): "
+                           + '; '.join(f'{n}: {e}' for n, e in _xm_errors[:5]))
 
     # Run cross-image validation — always forced after any fresh matching.
     print("\n  Running cross-image validation...")

@@ -832,9 +832,9 @@ def _final_pass_count(xh_in_g, yh_in_g, x_g, y_g, M, C_pix_hst, C_g, C_params, x
     df = df.drop_duplicates('g').drop_duplicates('h')
     zc = zp if zp_win is None else zp_win
     ok = ((df['s'] < CHANCE_SIGMA_MAX) & (np.abs(df['md'] - zp) < max_mag_diff)
-          & (np.abs(df['md'] - zc) < min(max_mag_diff, mag_win))).to_numpy()
+          & (np.abs(df['md'] - zc) < min(max_mag_diff, mag_win))).to_numpy().copy()
     if g_count is not None:
-        ok &= np.asarray(g_count, bool)[df['g'].to_numpy()]
+        ok = ok & np.asarray(g_count, bool)[df['g'].to_numpy()]
     return int(ok.sum())
 
 
@@ -1055,7 +1055,7 @@ def _pos_corr_applier(spec):
 
 
 def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_pm=False, max_mag_diff=3.0, scale_sweep=False, discovery_max_offset=50, use_resid_floor=True, sigma_rot_deg=None, sigma_scale=None, sigma_skew=None, init_resid_max=5.0, pos_corr_model=None,
-                         guess_affine=None, guess_max_offset=10.0, log_mode="w"):
+                         guess_affine=None, guess_max_offset=10.0, log_mode="w", raise_errors=False):
     """guess_affine: optional (M, t) predicting this image's HST-pixel -> Gaia-frame mapping
     g = M (h - c) + t, c = (x_cen, y_cen) of its header frame (visit-group completion: own previous
     solution or the sibling-transferred header error).  The Gaia guess positions are then taken from
@@ -1562,6 +1562,8 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
         import traceback
         print(f"Finished {image_name}: Error - {e}", file=original_stdout)
         traceback.print_exc(file=original_stdout)
+        if raise_errors:   # 12-04: the bp3m pipeline re-raises so a code error is never cached as "no matches"
+            raise
     finally:
         try:
             if hasattr(sys.stdout, 'log'):
