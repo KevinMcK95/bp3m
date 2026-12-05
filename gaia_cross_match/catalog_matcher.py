@@ -190,6 +190,9 @@ def fit_4p_weighted(x_src, y_src, x_tgt, y_tgt, cov_src, cov_tgt, initial_M=None
 def apply_affine(x, y, A, B, C, D, xs_o, ys_o, xt_o, yt_o):
     return xt_o + A * (x - xs_o) + B * (y - ys_o), yt_o + C * (x - xs_o) + D * (y - ys_o)
 
+DISCOVERY_KDE_SEED = 20261205   # fixed seed of the Monte Carlo offset KDE: identical inputs -> identical discovery peaks
+
+
 def find_offset(x1, y1, m1, x2, y2, m2, cov1=None, cov2=None,
                 max_offset=500, bin_size=2, top_n=1, return_histogram=False):
     """Find the top_n translation offset peaks between catalog 1 and catalog 2.
@@ -239,7 +242,7 @@ def find_offset(x1, y1, m1, x2, y2, m2, cov1=None, cov2=None,
         pair_weight = 1.0 / (sx_v * sy_v)
 
         n_draws = 10
-        rng = np.random.default_rng()
+        rng = np.random.default_rng(DISCOVERY_KDE_SEED)   # 12-05: seeded -- unseeded draws made discovery irreproducible at noise-level peaks (Bliss_1 if7946t2q)
         samp_x = (dx_v + sx_v * rng.standard_normal((n_draws, len(dx_v)))).ravel()
         samp_y = (dy_v + sy_v * rng.standard_normal((n_draws, len(dy_v)))).ravel()
         in_range = (np.abs(samp_x) <= max_offset) & (np.abs(samp_y) <= max_offset)
@@ -307,7 +310,7 @@ def find_scale_and_offset(x1, y1, m1, x2, y2, m2, cov1=None, cov2=None,
     best_score = -1.0
     best_ds = 0.0
     best_hist = np.zeros((n_bins, n_bins))
-    rng = np.random.default_rng()
+    rng = np.random.default_rng(DISCOVERY_KDE_SEED)   # 12-05: seeded (see find_offset)
 
     for ds in np.linspace(ds_range[0], ds_range[1], n_scales):
         dx_corr = dx_raw - ds * dx1_cen

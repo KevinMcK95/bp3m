@@ -89,6 +89,19 @@ def test_group_rms_rule():
     assert not info3['bad']['rms_bad'] and info3['bad']['cls'] != 'suspect'
 
 
+def test_discovery_kde_deterministic():
+    """12-05: the Monte Carlo offset KDE is seeded -- identical inputs give identical peaks (Bliss_1 noise-level peaks moved)."""
+    from gaia_cross_match.catalog_matcher import find_scale_and_offset
+    r = np.random.default_rng(5)
+    n = 40
+    x1, y1 = r.uniform(0, 2000, n), r.uniform(0, 2000, n); m1 = r.uniform(18, 21, n)
+    x2, y2 = r.uniform(0, 2000, n), r.uniform(0, 2000, n); m2 = r.uniform(18, 21, n)   # pure noise: no real offset
+    C = np.tile(np.eye(2) * 4.0, (n, 1, 1))
+    a = find_scale_and_offset(x1, y1, m1, x2, y2, m2, cov1=C, cov2=C, x_cen=1000, y_cen=1000, max_offset=50, top_n=3)
+    b = find_scale_and_offset(x1, y1, m1, x2, y2, m2, cov1=C, cov2=C, x_cen=1000, y_cen=1000, max_offset=50, top_n=3)
+    assert a[0] == b[0] and a[1] == b[1], (a, b)
+
+
 if __name__ == '__main__':
     for k, v in list(globals().items()):
         if k.startswith('test_'):
