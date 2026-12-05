@@ -734,14 +734,25 @@ def _joint_solve_pop(
     # Gaia PM, so mu_pop is marginalised over them); star-level coupling K_z = -C^-1 W (solver.gaia_Kz)
     n_gz  = getattr(solver, 'n_gz', 0)
     z_cur = solver.gaia_z if n_gz else None
+    # 12-05 (euclid-cal step 4): Euclid-mode latents e (K = solver.n_em shared N(0, 1); per-detection loadings d['EM']) LAST,
+    # solved in both phases and marginalised out of C_shared like z.  None: unchanged.
+    n_em  = getattr(solver, 'n_em', 0)
+    if n_em and not any(solver._img_data.get(i) is not None and solver._img_data[i].get('EM') is not None for i in image_names):
+        n_em = 0
+    e_cur = solver.em_z if n_em else None
     if fix_r:
-        n_shared = 2 + n_gz
+        n_shared = 2 + n_gz + n_em
         idx_mu = slice(0, 2)
     else:
-        n_shared = n_r + 2 + n_gz
+        n_shared = n_r + 2 + n_gz + n_em
         idx_r  = slice(0, n_r)
         idx_mu = slice(n_r, n_r + 2)
-    idx_z = slice(n_shared - n_gz, n_shared)
+    idx_z = slice(n_shared - n_em - n_gz, n_shared - n_em)
+    idx_e = slice(n_shared - n_em, n_shared)
+    if n_em:
+        H_ee = np.eye(n_em); rhs_e = -e_cur.copy()                  # N(0, I) prior
+        Ke_star = np.zeros((n_stars, N_V, n_em))                    # sum over a star's fit detections of JU^T Cs^-1 EM
+        XCsE = {}
 
     # ── H_vv: start from Gaia prior ───────────────────────────────────────────
     H_vv = solver.C_survey_inv.copy()
@@ -833,11 +844,21 @@ def _joint_solve_pop(
                 Cs_inv = Cs_inv * _z[:, None, None]
 
         x_pred  = np.einsum('nkl,l->nk', X, r_j)
+        _EM = d.get('EM') if n_em else None
+        if _EM is not None:
+            x_pred = x_pred + np.einsum('nkl,l->nk', _EM, e_cur)
         x_resid = xys - x_pred
 
         JUT_Cs = np.einsum('nki,nkl->nil', JU, Cs_inv)
         K      = np.einsum('nik,nkl->nil', JUT_Cs, X)
         K_img[img] = K
+        if _EM is not None:
+            _Ef, _Cf = _EM[use_fit], Cs_inv[use_fit]
+            H_ee += np.einsum('nki,nkl,nlj->ij', _Ef, _Cf, _Ef)
+            rhs_e += np.einsum('nki,nkl,nl->i', _Ef, _Cf, x_resid[use_fit])
+            np.add.at(Ke_star, sidx_fit, np.einsum('nik,nkl->nil', JUT_Cs[use_fit], _Ef))
+            if not fix_r:
+                XCsE[img] = np.einsum('nki,nkl,nlj->ij', X[use_fit], _Cf, _Ef)
 
         np.add.at(H_vv, sidx_any,
                   np.einsum('nik,nkj->nij', JUT_Cs[use_any], JU[use_any]))
@@ -937,6 +958,24 @@ def _joint_solve_pop(
             Lambda[idx_mu, idx_z] += _Pmz; Lambda[idx_z, idx_mu] += _Pmz.T
             rhs[idx_mu] += _Pmz @ (-z_cur)
 
+    if n_em:          # Euclid-mode block: data + prior, star Schur, (mu, e) and (z, e) cross-blocks
+        _er = np.where(np.abs(Ke_star).reshape(n_stars, -1).sum(1) > 0)[0]
+        Ce = np.zeros((n_stars, N_V, n_em)); Ce[_er] = np.matmul(C_vT[_er], Ke_star[_er])     # C_vT Ke per coupled star
+        Lambda[idx_e, idx_e] += H_ee - Ke_star[_er].reshape(-1, n_em).T @ Ce[_er].reshape(-1, n_em)
+        rhs[idx_e] += rhs_e + Ke_star[_er].reshape(-1, n_em).T @ a_align[_er].reshape(-1)
+        if n_mem > 0:
+            me = (-sigma_pm_inv_sq * Ce[member_sidx, 2:4, :].sum(axis=0) if _PERSP is None
+                  else -sigma_pm_inv_sq * np.einsum('nki,nke->ie', _A_mem, Ce[member_sidx, 2:4, :]))
+            Lambda[idx_mu, idx_e] += me; Lambda[idx_e, idx_mu] += me.T
+        if n_gz:
+            ze = -_Kz.reshape(-1, n_gz).T @ Ce[_gr].reshape(-1, n_em)
+            Lambda[idx_z, idx_e] += ze; Lambda[idx_e, idx_z] += ze.T
+        if not fix_r:
+            for j_idx, img in enumerate(image_names):
+                if img in XCsE:
+                    cs = j_idx * nr
+                    Lambda[cs:cs + nr, idx_e] += XCsE[img]; Lambda[idx_e, cs:cs + nr] += XCsE[img].T
+
     # ── Per-image Schur corrections (joint solve only) ────────────────────────
     if not fix_r:
         member_set = set(int(s) for s in member_sidx)
@@ -961,6 +1000,9 @@ def _joint_solve_pop(
             if n_gz:                                                        # (r_j, z) Schur cross-block
                 rz = K_fit.reshape(-1, nr).T @ Cz[sidx_fit].reshape(-1, n_gz)
                 Lambda[cs:cs + nr, idx_z] -= rz; Lambda[idx_z, cs:cs + nr] -= rz.T
+            if n_em:                                                        # (r_j, e) Schur cross-block
+                re_ = K_fit.reshape(-1, nr).T @ Ce[sidx_fit].reshape(-1, n_em)
+                Lambda[cs:cs + nr, idx_e] -= re_; Lambda[idx_e, cs:cs + nr] -= re_.T
 
             # (r, μ) cross-block
             if use_fmem.any():
@@ -1016,6 +1058,8 @@ def _joint_solve_pop(
                 rhs_c[j_idx * nr:j_idx * nr + nr] += np.einsum('nji,nj->i', K_img[img][_uf], _a_c[d['sidx'][_uf]])
         if n_gz:
             rhs_c[idx_z] += _Kz.reshape(-1, n_gz).T @ _a_c[_gr].reshape(-1)
+        if n_em:
+            rhs_c[idx_e] += Ke_star[_er].reshape(-1, n_em).T @ _a_c[_er].reshape(-1)
 
     # ── Solve with diagonal preconditioning ───────────────────────────────────
     d_diag    = np.sqrt(np.maximum(np.abs(np.diag(Lambda)), 1e-30))
@@ -1072,6 +1116,13 @@ def _joint_solve_pop(
         C_shared = d_inv[:, None] * C_sc * d_inv[None, :]
     delta    = C_shared @ rhs
     solver._persp_dmu_dmur = (None if rhs_c is None else (C_shared @ rhs_c)[idx_mu].copy())
+    if n_em:          # e update (kept on the solver); C_shared / delta marginalised over e, then the z block below as before
+        solver._em_last = {'C': C_shared.copy(), 'fix_r': fix_r, 'e': e_cur + delta[idx_e]}
+        if update_z:
+            solver.em_z = e_cur + delta[idx_e]
+            solver.em_z_cov = C_shared[idx_e, idx_e].copy()
+        _keep_e = n_shared - n_em
+        C_shared = C_shared[:_keep_e, :_keep_e]; delta = delta[:_keep_e]; n_shared = _keep_e
     if n_gz:          # z update (kept on the solver); C_shared keeps its legacy layout, marginalised over z
         solver._gaia_last = {'C': C_shared.copy(), 'fix_r': fix_r, 'z': z_cur + delta[idx_z]}
         if update_z:  # diagnostic solves (conditional mu, member-free posteriors) never move z

@@ -82,6 +82,15 @@ _INIT_RESID_CLIP_PX = 100.0
 
 
 
+def _concat_b(B_ed, B_em):
+    """d['B_mat'] = the epoch-distortion basis and / or (12-05) the Euclid-mode loadings, in the column order of Solver._ed_cols."""
+    if B_ed is None:
+        return B_em
+    if B_em is None:
+        return B_ed
+    return np.concatenate([B_ed, B_em], axis=2)
+
+
 def _make_image_prior(meta, poly_order=1,
                       sigma_rot_deg=None, sigma_scale=None,
                       sigma_skew=None, sigma_pointing=None,
@@ -472,6 +481,11 @@ class BP3MSolver:
         self.n_ed              = 0
         if self._ed_enabled:
             self._build_epoch_distortion_groups()
+        # 12-05 (euclid-cal step 4, user: Euclid map-uncertainty / faint-term modes as N(0, I) latents with per-detection loadings, the
+        # epoch-distortion column pattern): stars_df columns em_dx_<k> / em_dy_<k> (pseudo-px per unit latent; bp3m.data_loader_ground,
+        # BP3M_EUCLID_MODES).  The K coefficients join the shared vector AFTER the image / epoch-D / Gaia-mode blocks.  None: unchanged.
+        self.n_em, self.em_names = self._detect_em_modes()
+        self.em_z = np.zeros(self.n_em)
 
         self._cache_gaia()
         self._precompute_geometry()
@@ -574,13 +588,51 @@ class BP3MSolver:
         self.ed_groups[g]['prior_mean'] = mean
         self.ed_groups[g]['prior_prec'] = sig ** -2.0
 
+    def _detect_em_modes(self):
+        """(K, names) of the Euclid-mode loadings carried as em_dx_<k> / em_dy_<k> stars_df columns (0, [] without).  Every image
+        that carries them must carry the same K (hard error otherwise); images without them load nothing on the modes."""
+        Ks = set()
+        for img in self.image_names:
+            df = self.stars_per_image.get(img)
+            if df is None:
+                continue
+            kx = sorted(int(c[6:]) for c in df.columns if c.startswith('em_dx_'))
+            ky = sorted(int(c[6:]) for c in df.columns if c.startswith('em_dy_'))
+            if kx != ky or (kx and kx != list(range(len(kx)))):
+                raise ValueError(f'{img}: Euclid-mode columns em_dx_* {kx[:5]}.. / em_dy_* {ky[:5]}.. not a matched 0..K-1 set')
+            if kx:
+                Ks.add(len(kx))
+        if len(Ks) > 1:
+            raise ValueError(f'Euclid-mode loadings with different K across images: {sorted(Ks)}')
+        K = Ks.pop() if Ks else 0
+        if K:
+            print(f"  Euclid modes: K = {K} shared N(0, 1) latents (map / faint-term loadings, BP3M_EUCLID_MODES)")
+        return K, [f'em{k}' for k in range(K)]
+
+    def _em_off(self):
+        return self.N_R * self.n_images + self.n_ed + getattr(self, 'n_gz', 0)
+
     def _ed_cols(self, img):
-        """Global shared-vector column indices of img's D block (or None)."""
+        """Global shared-vector column indices of img's extra columns: its epoch-D block and / or (12-05) the Euclid-mode block
+        (or None).  d['B_mat'] holds the matching loadings in the same order."""
         g = self._ed_gidx.get(img, -1)
-        if not self._ed_enabled or g < 0:
+        parts = []
+        if self._ed_enabled and g >= 0:
+            off = self.N_R * self.n_images + g * self.ED_K
+            parts.append(np.arange(off, off + self.ED_K))
+        if getattr(self, 'n_em', 0) and self._em_img(img):
+            off = self._em_off()
+            parts.append(np.arange(off, off + getattr(self, 'n_em', 0)))
+        if not parts:
             return None
-        off = self.N_R * self.n_images + g * self.ED_K
-        return np.arange(off, off + self.ED_K)
+        return parts[0] if len(parts) == 1 else np.concatenate(parts)
+
+    def _em_img(self, img):
+        d = getattr(self, '_img_data', {}).get(img)
+        if d is not None:
+            return d.get('EM') is not None
+        df = self.stars_per_image.get(img)
+        return df is not None and 'em_dx_0' in df.columns
 
     def _ed_disp(self, img, shared_vec):
         """(n, 2) epoch-distortion displacement for img at the current shared
@@ -1199,6 +1251,13 @@ class BP3MSolver:
 
             self.gaia_n_hst_used[sidx[good_for_fitting]] += 1
 
+            _em = None
+            if getattr(self, 'n_em', 0) and 'em_dx_0' in df.columns:
+                _em = np.stack([df[[f'em_dx_{k}' for k in range(getattr(self, 'n_em', 0))]].to_numpy(float),
+                                df[[f'em_dy_{k}' for k in range(getattr(self, 'n_em', 0))]].to_numpy(float)], axis=1)   # (n, 2, K)
+                if not np.isfinite(_em).all():
+                    raise ValueError(f'{img}: non-finite Euclid-mode loadings')
+
             self._img_data[img] = {
                 "sidx"           : sidx,              # (n,) global star indices
                 "n"              : n,
@@ -1206,13 +1265,15 @@ class BP3MSolver:
                 "JU"             : JU,                # (n, 2, 5)
                 "X_mat"          : X_mat,             # (n, 2, N_R)
                 "chip_hi"        : chip_hi,           # (n,) upper-chip mask for the 8p columns, or None
-                "B_mat"          : (epoch_distortion_basis(
+                "B_mat"          : _concat_b(
+                                    (epoch_distortion_basis(
                                         X_c, Y_c, self._ed_order,
                                         half_x=2048.0,
                                         half_y=(507.0 if str(meta.get('detector','')).upper() == 'IR'
                                                 else 1024.0))
-                                    if (self._ed_enabled and self._ed_gidx.get(img, -1) >= 0)
-                                    else None),   # (n, 2, ED_K) epoch-distortion basis
+                                     if (self._ed_enabled and self._ed_gidx.get(img, -1) >= 0)
+                                     else None), _em),   # (n, 2, ED_K [+ n_em]) epoch-distortion basis / Euclid-mode loadings
+                "EM"             : _em,               # (n, 2, n_em) Euclid-mode loadings (pseudo-px per unit latent) or None
                 "ed_sigma_px"    : (self._ed_sigma_mas / meta["orig_pixel_scale"]
                                     if self._ed_enabled else None),
                 "C_hst"          : C_hst,             # (n, 2, 2) — may be inflated
@@ -1885,13 +1946,17 @@ class BP3MSolver:
         nr = self.N_R
         n_r = nr * self.n_images
         n_gz = getattr(self, 'n_gz', 0)
-        n_s = n_r + self.n_ed + n_gz   # shared dim: per-image r blocks + epoch-D + Gaia field modes
+        n_em = getattr(self, 'n_em', 0)
+        n_s = n_r + self.n_ed + n_gz + n_em   # shared dim: per-image r blocks + epoch-D + Gaia field modes + Euclid modes
         if self.n_ed and r_current.size == n_r:
             # legacy-length input: append zero epoch-distortion coefficients
             r_current = np.concatenate([r_current, np.zeros(self.n_ed)])
         if n_gz and r_current.size == n_r + self.n_ed:
             # input without the Gaia-mode block: append the current Gaia-mode coefficients
             r_current = np.concatenate([r_current, self.gaia_z])
+        if n_em and r_current.size == n_r + self.n_ed + n_gz:
+            r_current = np.concatenate([r_current, getattr(self, 'em_z', np.zeros(n_em))])
+        em_cols = np.arange(n_r + self.n_ed + n_gz, n_s)
         gz_off = n_r + self.n_ed
         gz_cols = np.arange(gz_off, gz_off + n_gz)
         z_cur = r_current[gz_off:gz_off + n_gz] if n_gz else None
@@ -2039,6 +2104,9 @@ class BP3MSolver:
         # ── Gaia field modes: data (sum_i W^T C^-1 W) + N(0, I) prior on z ───
         if n_gz:
             H_rr[np.ix_(gz_cols, gz_cols)] += self.gaia_WCW + np.eye(n_gz)
+        # ── Euclid modes: N(0, I) prior on the latents (the loadings carry the scale) ──
+        if n_em:
+            H_rr[em_cols, em_cols] += 1.0
 
         # ── 11-27 sibling coupling prior (same visit) ────────────────────────
         self._sib_add_H(H_rr, nr)
@@ -2117,6 +2185,9 @@ class BP3MSolver:
             _gr = self.gaia_gz_rows
             rhs[gz_cols] += np.einsum('nji,nj->i', self.gaia_Kz[_gr], a_align[_gr])
             _schur_obs.append((_gr, self.gaia_Kz[_gr], gz_cols))
+
+        if n_em:
+            rhs[em_cols] -= r_current[em_cols]
 
         for j_idx, img in enumerate(self.image_names):
             r_prior_j      = self._img_data[img]["r_prior"]
@@ -2311,6 +2382,8 @@ class BP3MSolver:
         r_hat   = r_current + delta_r
         if n_gz:
             self.gaia_z = r_hat[gz_off:gz_off + n_gz].copy()
+        if n_em:
+            self.em_z = r_hat[em_cols].copy()
 
         # for j_idx, img in enumerate(self.image_names):
         #     meta = self.images[img]
@@ -2543,6 +2616,8 @@ class BP3MSolver:
             r_hat = np.concatenate([r_hat, np.zeros(self.n_ed)])
         if getattr(self, 'n_gz', 0):
             r_hat = np.concatenate([r_hat, self.gaia_z])      # Gaia field-mode coefficients (start at the prior mean, 0)
+        if getattr(self, 'n_em', 0):
+            r_hat = np.concatenate([r_hat, getattr(self, 'em_z', np.zeros(getattr(self, 'n_em', 0)))])        # Euclid-mode latents (start at the prior mean, 0)
         self._update_R(r_hat)
         nr  = self.N_R
         C_r = None
@@ -2558,7 +2633,10 @@ class BP3MSolver:
             n_r_only  = nr * self.n_images
             diff_r    = diff[:n_r_only]
             imax      = int(np.argmax(diff))
-            if imax >= n_r_only + self.n_ed:        # Gaia field-mode coefficient z (after the epoch-D block; 10-29: was
+            _ngz = getattr(self, 'n_gz', 0)
+            if imax >= n_r_only + self.n_ed + _ngz:     # Euclid-mode latent (12-05; after the Gaia-mode block)
+                max_str = f"{diff[imax]:.3e}  [Euclid mode {imax - n_r_only - self.n_ed - _ngz}]"
+            elif imax >= n_r_only + self.n_ed:        # Gaia field-mode coefficient z (after the epoch-D block; 10-29: was
                 max_str = (f"{diff[imax]:.3e}"     # mislabelled as epoch-D, and divided by ED_K = 0 without a GDC)
                            f"  [Gaia field mode {imax - n_r_only - self.n_ed}]")
             elif imax >= n_r_only:                  # epoch-distortion coefficient
@@ -2583,8 +2661,11 @@ class BP3MSolver:
             if self.n_ed:
                 ed = diff[n_r_only:n_r_only + self.n_ed]
                 parts.append(f"epoch-D: {float(np.median(ed)):.2e} [max {float(np.max(ed)):.2e}]")
-            if len(diff) > n_r_only + self.n_ed:
-                gz = diff[n_r_only + self.n_ed:]
+            if getattr(self, 'n_em', 0):
+                em = diff[len(diff) - getattr(self, 'n_em', 0):]
+                parts.append(f"euclid-modes: {float(np.median(em)):.2e} [max {float(np.max(em)):.2e}]")
+            if getattr(self, 'n_gz', 0) and len(diff) > n_r_only + self.n_ed:
+                gz = diff[n_r_only + self.n_ed:n_r_only + self.n_ed + self.n_gz]
                 parts.append(f"gaia-modes: {float(np.median(gz)):.2e} [max {float(np.max(gz)):.2e}]")
             return max_str, '  '.join(parts)
 
@@ -4087,7 +4168,7 @@ class BP3MSolver:
         nr      = self.N_R
         n_r_tot = nr * self.n_images
         n_gz    = getattr(self, 'n_gz', 0)
-        n_s_tot = n_r_tot + self.n_ed + n_gz
+        n_s_tot = n_r_tot + self.n_ed + n_gz + getattr(self, 'n_em', 0)
         n_stars = self.n_stars
         _n_det = getattr(self, '_gonly_start', None)
         if _n_det is not None and not n_gz and _n_det < n_stars:
@@ -4149,7 +4230,7 @@ class BP3MSolver:
             if ec is None or K.shape[2] == nr:
                 cols = np.arange(cs, cs + nr); K = K[:, :, :nr]
             else:
-                cols = np.concatenate([np.arange(cs, cs + nr), np.arange(ec[0], ec[0] + self.ED_K)])
+                cols = np.concatenate([np.arange(cs, cs + nr), ec])
             n_d, _, w = K.shape
             R_l.append(np.repeat(5 * sidx, 5 * w) + np.tile(np.repeat(np.arange(5), w), n_d))
             C_l.append(np.tile(cols, 5 * n_d))
@@ -4212,12 +4293,12 @@ class BP3MSolver:
                 np.add.at(K_all[:, :, cs:cs + nr], sidx, K)
             else:
                 np.add.at(K_all[:, :, cs:cs + nr], sidx, K[:, :, :nr])
-                _tmp = np.zeros((n_rows, 5, self.ED_K))
+                _tmp = np.zeros((n_rows, 5, len(ec)))
                 np.add.at(_tmp, sidx, K[:, :, nr:])
-                K_all[:, :, ec[0]:ec[0] + self.ED_K] += _tmp
+                K_all[:, :, ec] += _tmp
 
         if n_gz and C_r.shape[0] == n_s_tot:      # Gaia field modes: each Gaia source's coupling to z
-            K_all[:, :, n_r_tot + self.n_ed:] += self.gaia_Kz[lo:hi]
+            K_all[:, :, n_r_tot + self.n_ed:n_r_tot + self.n_ed + n_gz] += self.gaia_Kz[lo:hi]
         elif C_r.shape[0] != n_s_tot:
             K_all = K_all[:, :, :C_r.shape[0]]
 
