@@ -140,7 +140,9 @@ class Member:
                 from gaia_cross_match.cross_match import counted_resid_sigma
                 _c = (m['q0_sol'].astype(str) != '2p_flagged').to_numpy() if 'q0_sol' in m.columns else np.ones(len(m), bool)
                 _hp = m['has_gaia_pms'].astype(bool).to_numpy() if 'has_gaia_pms' in m.columns else np.ones(len(m), bool)
-                self.rms = counted_resid_sigma(m['residual_x'].to_numpy(float)[_c], m['residual_y'].to_numpy(float)[_c], _hp[_c])
+                _ro = (m['q0_ref_ok'].astype(str).str.lower().isin(['true', '1']).to_numpy() if 'q0_ref_ok' in m.columns else None)
+                self.rms = counted_resid_sigma(m['residual_x'].to_numpy(float)[_c], m['residual_y'].to_numpy(float)[_c], _hp[_c],
+                                               ref_ok=None if _ro is None else _ro[_c])
             self.ids = set(m['gaia_source_id'].astype(np.int64))
             self.trans = ss.read_transformation(_mf().path(self.root, 'transformation'))
             self.affine = affine_from_trans(self.trans, self.c)

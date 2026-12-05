@@ -40,6 +40,10 @@ def test_counted_resid_sigma():
     dx2 = np.r_[dx, r.normal(0, 5, 50)]; dy2 = np.r_[dy, r.normal(0, 5, 50)]; hp2 = np.r_[hp, np.zeros(50, bool)]
     assert counted_resid_sigma(dx2, dy2, hp2) < 0.13          # 2p rows ignored when >= 3 rows have PMs
     assert np.isnan(counted_resid_sigma([0.1], [0.1], [True]))
+    # ref_ok rows win when >= 3: poor full rows (sigma 3 px) do not set the width
+    dx3 = np.r_[dx[:50], r.normal(0, 3, 150)]; dy3 = np.r_[dy[:50], r.normal(0, 3, 150)]; ro = np.r_[np.ones(50, bool), np.zeros(150, bool)]
+    assert counted_resid_sigma(dx3, dy3, np.ones(200, bool)) > 1.0
+    assert counted_resid_sigma(dx3, dy3, np.ones(200, bool), ref_ok=ro) < 0.15
 
 
 def _disc_setup(seed=3):

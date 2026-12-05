@@ -847,11 +847,16 @@ def field_fill_from_table(gaia_df):
     return f
 
 
-def counted_resid_sigma(dx, dy, has_pms):
-    """Robust per-axis residual sigma (half the 16-84 percentile width, max of x and y) of counted matches; the rows with their own
-    PMs when >= 3 (2p rows carry the fill's propagation scatter), else all."""
+def counted_resid_sigma(dx, dy, has_pms, ref_ok=None):
+    """Robust per-axis residual sigma (half the 16-84 percentile width, max of x and y) of counted matches, from the best star set
+    with >= 3 rows: q0_ref_ok rows with their own PMs, else rows with PMs, else all.  12-05 smoke: over ALL counted / PM rows the
+    poor DR4 rows of galaxy / distant-GC fields set the width (501 / 169 of 10.6k q0i solutions > 1 px, incl. real ones such as
+    Pal_14); over ref_ok rows 87 (bedin_1 wrong solutions, IC_1613, kdg_063, low-N galaxy fields)."""
     dx, dy, hp = np.asarray(dx, float), np.asarray(dy, float), np.asarray(has_pms, bool)
-    if hp.sum() >= 3:
+    if ref_ok is not None and (np.asarray(ref_ok, bool) & hp).sum() >= 3:
+        k = np.asarray(ref_ok, bool) & hp
+        dx, dy = dx[k], dy[k]
+    elif hp.sum() >= 3:
         dx, dy = dx[hp], dy[hp]
     if len(dx) < 2:
         return float('nan')
@@ -1512,7 +1517,7 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
                     return dict(ok=False, reason=f'only {int(_cnt_all.sum())} counted final matches (2p_flagged excluded; '
                                                  f'< {max(3, int(min_matches))}) — rejected.')
                 _rs = counted_resid_sigma(final_mdf['dx'].values[_cnt_all], final_mdf['dy'].values[_cnt_all],
-                                          in_has_pms[g_final][_cnt_all])
+                                          in_has_pms[g_final][_cnt_all], ref_ok=np.asarray(in_clean, bool)[g_final][_cnt_all])
                 print(f"  Residual sigma of the counted matches: {_rs:.3f} px (gate {RESID_RMS_MAX_PX} px)")
                 if not (_rs <= RESID_RMS_MAX_PX):   # 12-05 fix 6
                     return dict(ok=False, reason=f'residual sigma {_rs:.2f} px > {RESID_RMS_MAX_PX} px — wrong solution rejected.')
