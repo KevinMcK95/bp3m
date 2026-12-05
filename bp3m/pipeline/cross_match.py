@@ -372,6 +372,7 @@ def _match_one(args):
             sigma_skew=kwargs.get('prior_sigma_skew', None),
             init_resid_max=kwargs.get('init_resid_max', 5.0),
             pos_corr_model=kwargs.get('pos_corr_model', None),
+            field_fill=kwargs.get('field_fill', None),
         )
         _off = kwargs.get('discovery_max_offset', 50)
         process_single_image(hst_dict, gaia_df, discovery_max_offset=_off, **_psi_kw)
@@ -578,7 +579,7 @@ def xmatch_params(hst_pix_floor=0.5, min_matches=3, zero_pm=False, max_mag_diff=
         # q0 package version are never reused.
         from bp3m import gaia_quality as _gq
         params_meta['gaia_quality_rule'] = f"{_gq.RULE_ID}:{_gq.rule_record()['gaia_quality_version']}:carry=" + ','.join(_gq.MATCH_CARRY_COLS)
-        params_meta['gaia_quality_rule'] += ':chance=no2pf:fit=no2pf:zc=no2pf:grpzp=no2pf:pf10px_mmd'      # 12-04 (user): 2p_flagged matched but not counted by the chance test
+        params_meta['gaia_quality_rule'] += ':chance=no2pf:fit=no2pf:zc=no2pf:grpzp=no2pf:pf10px_mmd:fix1205=fill_field,mask1st,no2pf_seed_min,chance3,rms1px,grp_rms5x'      # 12-04 (user): 2p_flagged matched but not counted by the chance test
     # With a learned GDC correction the catalog frame is the corrected one, so the plate
     # priors are the (tight, data-driven) solver priors; without it the raw header frame
     # keeps the loose XMATCH_* widths (uncorrected ACS TDD skew etc.).  CLI values win.
@@ -747,6 +748,14 @@ def run_cross_match(
         _mfs.set_params(params_meta)
     _mfs.set_field_mode(_mfs.run_key(params_meta))
 
+    # 12-05 fix 2 (DR4): the 2p propagation fill is computed ONCE from the whole field's q0_ref_ok rows (not per image subset)
+    from gaia_cross_match.cross_match import field_fill_from_table, audit_fixes_on
+    _field_fill = field_fill_from_table(gaia_df) if audit_fixes_on() else None
+    if _field_fill is not None:
+        print(f"  2p propagation fill ({_field_fill['source']}, {_field_fill['method']}, n={_field_fill['n']}): "
+              f"pm=({_field_fill['pmra']:+.2f},{_field_fill['pmdec']:+.2f}) +-{_field_fill.get('pm_sig', float('nan')):.2f} mas/yr  "
+              f"plx={_field_fill['plx']:+.3f} +-{_field_fill.get('plx_sig', float('nan')):.2f} mas")
+
     def _group_pass():
         if not group_pass:
             return 0
@@ -756,7 +765,7 @@ def run_cross_match(
                'discovery_max_offset': discovery_max_offset, 'use_resid_floor': use_resid_floor,
                'prior_sigma_rot_deg': prior_sigma_rot_deg, 'prior_sigma_scale': prior_sigma_scale,
                'prior_sigma_skew': prior_sigma_skew, 'init_resid_max': init_resid_max,
-               'pos_corr_model': (str(pos_corr_model) if pos_corr_model else None)}
+               'pos_corr_model': (str(pos_corr_model) if pos_corr_model else None), 'field_fill': _field_fill}
         print("\n  Step 4c: visit-group completion (sibling-seeded rematch of failed / inconsistent images)")
         # 11-29b: a failure is a HARD error (it was printed and the run went on without group completion: a silent
         # fallback).  The pass is skipped only when disabled explicitly (--no_xmatch_group_pass), which is recorded
@@ -834,6 +843,7 @@ def run_cross_match(
             'prior_sigma_skew':     prior_sigma_skew,
             'init_resid_max':       init_resid_max,
             'pos_corr_model':       (str(pos_corr_model) if pos_corr_model else None),
+            'field_fill':           _field_fill,
         }))
 
     if skipped:

@@ -567,8 +567,10 @@ def _save_offset_histogram(best, image_name, out_dir):
 def _run_4p_discovery(hst_d, gaia_f, params, max_mag_diff, scale_sweep=False, discovery_max_offset=50,
                       seed_quality_mask=None, debug_verbose=False,
                       sigma_rot_deg=None, sigma_scale=None,
-                      forced=None, selection='lowest_cost'):
-    """selection: 'lowest_cost' (legacy rule; DELVE / CFHT / other callers) or 'evaluate' (HST,
+                      forced=None, selection='lowest_cost', mask_before_cap=False):
+    """mask_before_cap (12-05 fix 3, HST on DR4): the seed quality mask selects the rows BEFORE the 1000-row cap (DR4 bedin_1: 341
+    of the 1000 slots went to non-ref_ok rows and discovery failed).
+    selection: 'lowest_cost' (legacy rule; DELVE / CFHT / other callers) or 'evaluate' (HST,
     2026-10-01: one candidate per agreeing tier cluster, refined and chance-tested by the caller).
 
     Tier-walks qfit x mag limits to find a physically plausible 4P similarity seed.
@@ -585,9 +587,11 @@ def _run_4p_discovery(hst_d, gaia_f, params, max_mag_diff, scale_sweep=False, di
     near = (np.abs(gaia_f['x'] - params['x_cen']) <= seed_margin) & \
            (np.abs(gaia_f['y'] - params['y_cen']) <= seed_margin)
     field_idx = np.where(near)[0]
+    if mask_before_cap and seed_quality_mask is not None:
+        field_idx = field_idx[np.asarray(seed_quality_mask, bool)[field_idx]]
     n_subset = 1000
     if len(field_idx) > n_subset:
-        seed_idx = field_idx[np.argsort(gaia_f['err'][near])[:n_subset]]
+        seed_idx = field_idx[np.argsort(gaia_f['err'][field_idx])[:n_subset]]
     else:
         seed_idx = field_idx
     # Forced anchors (previously-matched Gaia-common stars): ALWAYS part of
@@ -810,6 +814,48 @@ Q0_2PF_MAX_OFFSET_PX = 10.0        # 12-04 (user): DR4 q0 2p_flagged rows join t
                                   # 5 mag; user 12-04 evening: the looser limit, not the chance window)
 CHANCE_SIGMA_MAX = 2.0            # the test counts pairs within this many sigma: real matches sit well
                                   # inside it, chance pairs are uniform over the 5-sigma area (~16% inside)
+# 12-05 (user-approved audit fixes, DR4 only; DR3 behaviour and keys unchanged):
+CHANCE_MIN_PAIRS = 3              # fix 5: the chance test needs >= this many counted pairs (1 pair vs the lambda floor 1e-3 passed)
+RESID_RMS_MAX_PX = 1.0            # fix 6: robust per-axis residual sigma of the counted matches above this -> rejected
+                                  # (15 wrong bedin_1 solutions at 2-24 px passed the chance test; real ones ~0.1 px)
+
+
+def audit_fixes_on() -> bool:
+    """12-05: the audit fixes (2p fill from the whole field, seed mask before the cap, 2p_flagged never seeds / never counted for
+    min_matches, >= CHANCE_MIN_PAIRS, residual-rms gate) apply to DR4 runs; DR3 runs keep the frozen algorithm of their keys."""
+    try:
+        from bp3m import gaia_release as _gr
+        return _gr.current().name != 'dr3'
+    except Exception:
+        return False
+
+
+def field_fill_from_table(gaia_df):
+    """12-05 fix 2 (audit L6): the 2p propagation fill for a whole FIELD, from its q0_ref_ok rows with their own PMs.  Computed
+    per image subset it was dominated by poor DR4 rows (m_082: pm_sig 29.7 mas/yr vs 9.1 field-wide) or by a handful of stars
+    (Pal_14: 0.30).  None on tables without q0 columns (DR3: the per-image rule is kept)."""
+    if gaia_df is None or 'q0_ref_ok' not in gaia_df.columns:
+        return None
+    from bp3m.astro_utils import field_typical_astrometry
+    ok = gaia_df['q0_ref_ok'].fillna(False).to_numpy(bool) & np.isfinite(gaia_df['pmra'].to_numpy(float))
+    src = 'q0_ref_ok rows'
+    if ok.sum() == 0:
+        ok = np.isfinite(gaia_df['pmra'].to_numpy(float)); src = 'all rows with PMs (no q0_ref_ok row has a PM)'
+    f = field_typical_astrometry(gaia_df['pmra'].to_numpy(float)[ok], gaia_df['pmdec'].to_numpy(float)[ok],
+                                 plx=gaia_df['parallax'].to_numpy(float)[ok] if 'parallax' in gaia_df else None)
+    f['source'] = f'whole field, {src}'
+    return f
+
+
+def counted_resid_sigma(dx, dy, has_pms):
+    """Robust per-axis residual sigma (half the 16-84 percentile width, max of x and y) of counted matches; the rows with their own
+    PMs when >= 3 (2p rows carry the fill's propagation scatter), else all."""
+    dx, dy, hp = np.asarray(dx, float), np.asarray(dy, float), np.asarray(has_pms, bool)
+    if hp.sum() >= 3:
+        dx, dy = dx[hp], dy[hp]
+    if len(dx) < 2:
+        return float('nan')
+    return float(max(0.5 * np.diff(np.percentile(dx, [16, 84]))[0], 0.5 * np.diff(np.percentile(dy, [16, 84]))[0]))
 
 
 def _final_pass_count(xh_in_g, yh_in_g, x_g, y_g, M, C_pix_hst, C_g, C_params, xs_o, ys_o, x_hst, y_hst,
@@ -1036,7 +1082,10 @@ def _guess_direct_seed(guess_affine, params, hst_d, gaia_f, max_mag_diff, min_ma
     tree = KDTree(np.column_stack([hst_d['x'], hst_d['y']]))
     d, j = tree.query(h, k=4, distance_upper_bound=float(np.max(rad)))
     rows = []
+    _fok = gaia_f.get('fit_ok')
     for gi in range(len(h)):
+        if _fok is not None and audit_fixes_on() and not _fok[gi]:
+            continue   # 12-05 fix 4: 2p_flagged rows are never seeds
         for k in range(d.shape[1]):
             if np.isfinite(d[gi, k]) and d[gi, k] < rad[gi]:
                 rows.append((gi, int(j[gi, k]), float(d[gi, k]), float(gaia_f['mag'][gi] - hst_d['mag'][j[gi, k]])))
@@ -1066,7 +1115,7 @@ def _pos_corr_applier(spec):
 
 
 def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_pm=False, max_mag_diff=3.0, scale_sweep=False, discovery_max_offset=50, use_resid_floor=True, sigma_rot_deg=None, sigma_scale=None, sigma_skew=None, init_resid_max=5.0, pos_corr_model=None,
-                         guess_affine=None, guess_max_offset=10.0, log_mode="w", raise_errors=False):
+                         guess_affine=None, guess_max_offset=10.0, log_mode="w", raise_errors=False, field_fill=None):
     """guess_affine: optional (M, t) predicting this image's HST-pixel -> Gaia-frame mapping
     g = M (h - c) + t, c = (x_cen, y_cen) of its header frame (visit-group completion: own previous
     solution or the sibling-transferred header error).  The Gaia guess positions are then taken from
@@ -1096,11 +1145,17 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
 
         # --- Propagate Gaia to HST epoch and project to pixel frame ---
         from bp3m.astro_utils import field_typical_astrometry
-        _fill = field_typical_astrometry(
-            gaia_df['pmra'].values, gaia_df['pmdec'].values,
-            plx=gaia_df['parallax'].values if 'parallax' in gaia_df else None)
+        _fixes = audit_fixes_on()
+        if _fixes and field_fill is None and 'q0_ref_ok' in gaia_df.columns:
+            raise ValueError('12-05 fix 2: DR4 cross-match needs the whole-field 2p fill (field_fill=field_fill_from_table(field table))')
+        if _fixes and field_fill is not None:
+            _fill = dict(field_fill)
+        else:
+            _fill = field_typical_astrometry(
+                gaia_df['pmra'].values, gaia_df['pmdec'].values,
+                plx=gaia_df['parallax'].values if 'parallax' in gaia_df else None)
         if _fill["method"] != "none":
-            print(f"  2p propagation fill ({_fill['method']}, n={_fill['n']}): "
+            print(f"  2p propagation fill ({_fill['method']}, n={_fill['n']}{', ' + _fill['source'] if 'source' in _fill else ''}): "
                   f"pm=({_fill['pmra']:+.2f},{_fill['pmdec']:+.2f}) "
                   f"±{_fill.get('pm_sig', float('nan')):.2f} mas/yr  "
                   f"plx={_fill['plx']:+.3f} ±{_fill.get('plx_sig', float('nan')):.2f} mas")
@@ -1309,6 +1364,9 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
         # In all cases the Gaia seed only controls the offset histogram; affine
         # refinement and the final pass always use the full in-field Gaia catalog.
         _all_gaia = np.ones(len(x_g_in), dtype=bool)
+        if _fixes:   # 12-05 fix 4: 2p_flagged rows never seed discovery (final pass only), in the 'all Gaia' tiers too
+            _all_gaia = np.asarray(_g_count_in, bool).copy()
+            in_clean = np.asarray(in_clean, bool) & _all_gaia
         _disc_tiers = [
             # (label,               Gaia seed mask,         HST data,          stars-only flag)
             ("clean 5p / HST stars",    in_clean & in_has_pms, hst_data,          True),
@@ -1345,7 +1403,7 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
                                       seed_quality_mask=_seed_mask,
                                       debug_verbose=True,
                                       sigma_rot_deg=sigma_rot_deg,
-                                      sigma_scale=sigma_scale)
+                                      sigma_scale=sigma_scale, mask_before_cap=_fixes)
             if best is not None:
                 used_tier = _tier_name
                 _used_stars_only = _stars_only
@@ -1448,6 +1506,16 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
                 return dict(ok=False, reason='Final match filtering removed all stars.')
             if len(h_final) < max(3, int(min_matches)):
                 return dict(ok=False, reason=f'only {len(h_final)} final matches (< {max(3, int(min_matches))}) — rejected.')
+            if _fixes:
+                _cnt_all = np.asarray(_g_count_in, bool)[g_final]
+                if int(_cnt_all.sum()) < max(3, int(min_matches)):   # 12-05 fix 4: 2p_flagged rows do not count toward min_matches
+                    return dict(ok=False, reason=f'only {int(_cnt_all.sum())} counted final matches (2p_flagged excluded; '
+                                                 f'< {max(3, int(min_matches))}) — rejected.')
+                _rs = counted_resid_sigma(final_mdf['dx'].values[_cnt_all], final_mdf['dy'].values[_cnt_all],
+                                          in_has_pms[g_final][_cnt_all])
+                print(f"  Residual sigma of the counted matches: {_rs:.3f} px (gate {RESID_RMS_MAX_PX} px)")
+                if not (_rs <= RESID_RMS_MAX_PX):   # 12-05 fix 6
+                    return dict(ok=False, reason=f'residual sigma {_rs:.2f} px > {RESID_RMS_MAX_PX} px — wrong solution rejected.')
 
             # --- Chance-coincidence test: the same solution shifted by tens of px ---
             _cnt_f = _g_count_in[final_mdf['g'].values]   # 12-04: the window centre comes from COUNTED rows only (not 2p_flagged)
@@ -1471,6 +1539,9 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
             if _implaus and _n_win < PLAUS_MAX_N:
                 return dict(ok=False, n_win=_n_win, lam=_lam, fap=_fap,
                             reason=f'implausible plate solution (scale {_dsc * 1e6:+.0f} ppm, rot {_rot:+.3f} deg) with only {_n_win} significant matches — rejected.')
+            if _fixes and _n_win < CHANCE_MIN_PAIRS:   # 12-05 fix 5
+                return dict(ok=False, n_win=_n_win, lam=_lam, fap=_fap,
+                            reason=f'only {_n_win} counted pairs in the chance window (< {CHANCE_MIN_PAIRS}) — rejected.')
             if _fap >= CHANCE_FA_PROB:
                 return dict(ok=False, n_win=_n_win, lam=_lam, fap=_fap,
                             reason=f'match set not significant against chance ({_n_win} vs {_lam:.1f} expected, P={_fap:.2e}) — spurious solution rejected.')
@@ -1623,7 +1694,8 @@ def main():
     print(f"Found {len(hst_folders)} images. Processing with {args.threads} threads...")
 
     with ProcessPoolExecutor(max_workers=args.threads) as executor:
-        futures = {executor.submit(process_single_image, hst, gaia_df, args.hst_pix_floor, args.min_matches, args.zero_gaia_pm, scale_sweep=args.scale_sweep): hst for hst in hst_folders}
+        futures = {executor.submit(process_single_image, hst, gaia_df, args.hst_pix_floor, args.min_matches, args.zero_gaia_pm, scale_sweep=args.scale_sweep,
+                                   field_fill=(field_fill_from_table(gaia_df) if audit_fixes_on() else None)): hst for hst in hst_folders}
         for f in as_completed(futures):
             f.result()
     print("All tasks completed.")

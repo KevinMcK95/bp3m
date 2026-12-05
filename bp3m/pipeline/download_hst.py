@@ -584,10 +584,11 @@ def download_hst_images(
             prod_df = pd.read_csv(prod_csv)
         except pd.errors.EmptyDataError:
             if skip_mast_download:
-                print("  Cached observation table is empty — no HST images found for this field.")
-                manifest = hst_dir / f"{field_name}_selected_obsids.json"
-                manifest.write_text("[]")
-                return
+                # 12-05 fix 1 (audit L0: ngc_4605 313 + ngc_1808-dw0506m3739 22 images lost with rc=0): an empty cached table with
+                # --skip_mast_download is a broken cache, never "no images" -- hard error (no fallback data), rebuild the cache
+                raise RuntimeError(f"Cached observation table {obs_csv} is EMPTY and --skip_mast_download is set: the cache is "
+                                   f"broken (no images would be processed). Rebuild it with a MAST query (run without "
+                                   f"--skip_mast_download) and requeue the field.")
             print("  Cached observation table is empty — re-querying MAST.")
             use_cache = False
     if not use_cache:

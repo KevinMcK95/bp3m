@@ -30,6 +30,8 @@ FOOTPRINT_MARGIN_PX = 10.0
 ZP_TOL_MAG = 2.5         # zero point (Gaia G - calibrated STMAG) within this of the filter reference
 ZP_FLOOR_MAG = -6.0      # no reference for the filter: spurious matches to faint junk sit at ~ -10
 ZP_REF_MIN_MATCHES = 10
+GROUP_RMS_FACTOR = 5.0   # 12-05 fix 6 (DR4): counted-residual sigma > this x the visit group's median -> suspect (re-solve or demote)
+GROUP_RMS_MIN_OTHERS = 2  # ... needs >= this many other successful members to define the median
 ZP_GATE_MAX_N = 20       # chance (spurious) solutions only happen at low N; >= this the zero point is not used
 
 
@@ -130,10 +132,15 @@ class Member:
             self.yr = (float(np.percentile(y[okp], 1)), float(np.percentile(y[okp], 99)))
         self.wcsname = str(fits.getheader(self.flc, 1).get('WCSNAME', ''))
         self.ids, self.trans, self.affine, self.E = set(), None, None, None
-        self.filt = filter_key(self.flc); self.zp = float('nan')
+        self.filt = filter_key(self.flc); self.zp = float('nan'); self.rms = float('nan')
         if self.ok:
             self.zp = matched_zp(_mf().path(self.root, 'matched'))
             m = pd.read_csv(_mf().path(self.root, 'matched'), dtype={'gaia_source_id': np.int64})
+            if {'residual_x', 'residual_y'} <= set(m.columns):   # 12-05 fix 6: counted-residual sigma (2p_flagged rows excluded)
+                from gaia_cross_match.cross_match import counted_resid_sigma
+                _c = (m['q0_sol'].astype(str) != '2p_flagged').to_numpy() if 'q0_sol' in m.columns else np.ones(len(m), bool)
+                _hp = m['has_gaia_pms'].astype(bool).to_numpy() if 'has_gaia_pms' in m.columns else np.ones(len(m), bool)
+                self.rms = counted_resid_sigma(m['residual_x'].to_numpy(float)[_c], m['residual_y'].to_numpy(float)[_c], _hp[_c])
             self.ids = set(m['gaia_source_id'].astype(np.int64))
             self.trans = ss.read_transformation(_mf().path(self.root, 'transformation'))
             self.affine = affine_from_trans(self.trans, self.c)
@@ -229,6 +236,17 @@ def classify(group: list, zp_ref: dict | None = None) -> dict:
     whatever its siblings say: spurious solutions match faint junk and sit ~10 mag off."""
     zp_ref = zp_ref or {}
     sane = {m.name: (m.ok and zp_sane(m.zp, zp_ref.get(m.filt), m.n)) for m in group}
+    # 12-05 fix 6 (DR4): a solution whose counted-residual sigma is > GROUP_RMS_FACTOR x the median of its successful siblings
+    rms_bad = {}
+    from gaia_cross_match.cross_match import audit_fixes_on
+    if audit_fixes_on():
+        for m in group:
+            o = [s.rms for s in group if s is not m and s.ok and sane[s.name] and np.isfinite(getattr(s, 'rms', np.nan))]
+            r = getattr(m, 'rms', np.nan)
+            rms_bad[m.name] = bool(m.ok and len(o) >= GROUP_RMS_MIN_OTHERS and np.isfinite(r)
+                                   and r > GROUP_RMS_FACTOR * float(np.median(o)))
+            if rms_bad[m.name]:
+                sane[m.name] = False   # never a consensus member / seed for its siblings
     info = {}
     for m in group:
         others = [s for s in group if s is not m and s.E is not None and sane[s.name]]
@@ -246,8 +264,10 @@ def classify(group: list, zp_ref: dict | None = None) -> dict:
                 big_other = max((s.n for s in others), default=0)
                 if cons[2] >= 2 or big_other >= max(10, 2 * m.n):
                     cls = 'suspect'
+        _rb = rms_bad.get(m.name, False)
         info[m.name] = dict(cls=cls, cons=cons, disagree_px=d, zp=m.zp, zp_ref=zp_ref.get(m.filt),
-                            zp_bad=bool(m.ok and not sane[m.name]))
+                            zp_bad=bool(m.ok and not sane[m.name] and not _rb), rms_bad=_rb,
+                            rms=(None if not np.isfinite(getattr(m, 'rms', np.nan)) else round(float(m.rms), 4)))
     # a 'weak' member is also suspect when it disagrees with a consistent consensus
     for m in group:
         i = info[m.name]
@@ -398,7 +418,7 @@ def _group_task(args):
                              use_resid_floor=kw.get('use_resid_floor', True),
                              sigma_rot_deg=kw.get('prior_sigma_rot_deg'), sigma_scale=kw.get('prior_sigma_scale'),
                              sigma_skew=kw.get('prior_sigma_skew'), init_resid_max=kw.get('init_resid_max', 5.0),
-                             pos_corr_model=kw.get('pos_corr_model'),
+                             pos_corr_model=kw.get('pos_corr_model'), field_fill=kw.get('field_fill'),
                              guess_affine=guess, guess_max_offset=GUESS_MAX_OFFSET)
     except Exception as e:
         err = f'{type(e).__name__}: {e}'
@@ -529,7 +549,8 @@ def run_group_pass(folders: list, gaia_df: pd.DataFrame, match_kwargs: dict, par
                 if i['cls'] in ('failed', 'suspect'):
                     if cons is None:
                         results.setdefault(m.name, dict(cls=i['cls'], result='no trusted sibling', n_before=m.n, n_after=m.n,
-                                                        zp_bad=i.get('zp_bad', False), zp=i.get('zp'), zp_ref=i.get('zp_ref')))
+                                                        zp_bad=i.get('zp_bad', False), zp=i.get('zp'), zp_ref=i.get('zp_ref'),
+                                                        rms_bad=i.get('rms_bad', False), rms=i.get('rms')))
                         continue
                     guess, reason = cons[0], f"{i['cls']}: seeded from {cons[2]} sibling(s)"
                 else:
@@ -572,7 +593,8 @@ def run_group_pass(folders: list, gaia_df: pd.DataFrame, match_kwargs: dict, par
         for k, (root, tmp, n_new, err) in enumerate(sorted(outs), 1):
             m, i, guess, reason, gi, master = ctx[root]; tmp = Path(tmp)
             note = dict(version=GROUP_PASS_VERSION, round=rnd, cls=i['cls'], reason=reason, n_before=m.n, n_after=m.n,
-                        zp_bad=i.get('zp_bad', False), zp=i.get('zp'), zp_ref=i.get('zp_ref'))
+                        zp_bad=i.get('zp_bad', False), zp=i.get('zp'), zp_ref=i.get('zp_ref'),
+                        rms_bad=i.get('rms_bad', False), rms=i.get('rms'))
             res = 'rejected'
             if err:
                 note['result'] = f'error: {err}'
@@ -614,21 +636,22 @@ def run_group_pass(folders: list, gaia_df: pd.DataFrame, match_kwargs: dict, par
     for fs in todo:
         for f in fs:
             r = Path(f['root']); nm = r.name; note = results.get(nm)
-            if not note or not note.get('zp_bad') or note.get('result') == 'accepted':
+            if not note or not (note.get('zp_bad') or note.get('rms_bad')) or note.get('result') == 'accepted':
                 continue
             note['demoted'] = True; n_demoted += 1
-            log(f"    [{_ts()}] {nm}: zero point {note.get('zp'):+.2f} vs {note.get('zp_ref')} for its filter and no "
-                f"sibling-consistent re-solution -> demoted to failed")
+            _why = (f"zero point {note.get('zp'):+.2f} vs {note.get('zp_ref')} for its filter" if note.get('zp_bad') else
+                    f"residual sigma {note.get('rms')} px > {GROUP_RMS_FACTOR:g} x its visit group's median")   # 12-05 fix 6
+            log(f"    [{_ts()}] {nm}: {_why} and no sibling-consistent re-solution -> demoted to failed")
             if apply:
                 st = _status(r)
                 kf = _keyed_for_write(r)
+                _suf = '_rejected_zp.csv' if note.get('zp_bad') else '_rejected_rms.csv'
                 for w in ('matched', 'transformation'):
                     if kf[w].exists():
                         _mf().guard_write(kf[w])
-                        kf[w].rename(kf[w].with_name(kf[w].name.replace('.csv', '_rejected_zp.csv')))
+                        kf[w].rename(kf[w].with_name(kf[w].name.replace('.csv', _suf)))
                 _write_status(r, {'status': 'failed', 'n_matched': 0, 'params': st.get('params'),
-                                  'reason': f"zero point {note.get('zp'):+.2f} inconsistent with its filter "
-                                            f"(spurious solution); visit-group completion could not re-solve it",
+                                  'reason': f"{_why} (spurious solution); visit-group completion could not re-solve it",
                                   'group_pass': note}, path=kf['status'])
                 n_changed += 1
     # record the final per-group signature in every member, so an unchanged group is skipped next time
