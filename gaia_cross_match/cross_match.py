@@ -1271,6 +1271,14 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
                 f"Delete the catalog so py1pass will re-run."
             )
         mag_hst = hst_cat['mag_st_gdc'].astype(float)
+        # 12-06: an FLC calibrated with PHOTCORR=OMIT has PHOTFLAM = 0, so every ST magnitude is NaN (lmc_gc-ngc_1844
+        # ibca21azq / ibca21b0q, program 11914). The magnitude-matched discovery cannot run: the image is unusable data
+        # (status 'failed', the field goes on), not a code error. No instrumental-magnitude fallback (no-fallback rule).
+        if not np.isfinite(mag_hst).any():
+            print("  HST catalogue has no finite ST magnitudes (PHOTFLAM = 0 / PHOTCORR=OMIT in the FLC header): "
+                  "image unusable for the magnitude-matched cross-match")
+            print(f"Finished {image_name}: no ST photometry (PHOTFLAM = 0) — image unusable.", file=original_stdout)
+            return
         mag_st_hst  = mag_hst   # kept for output saving below
         mag_ab_hst  = hst_cat['mag_ab'].astype(float)     if 'mag_ab'      in hst_cat.dtype.names else None
         C_pix_hst = np.zeros((len(x_hst), 2, 2))
