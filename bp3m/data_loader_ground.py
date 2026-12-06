@@ -209,12 +209,14 @@ def apply_corr_noise(stars_per_image, P):
     for k, g in T.groupby('_img'):
         d = stars_per_image[k]; r = g._row.to_numpy(); ps = d._cn_ps.to_numpy()[r]
         f2 = d._cn_f2.to_numpy()[r]
-        sx_old, sy_old = d.x_hst_err.to_numpy()[r] * ps, d.y_hst_err.to_numpy()[r] * ps
-        d.loc[d.index[r], 'x_hst_err'] = np.sqrt(d._cn_vx.to_numpy()[r] * g._fx.to_numpy() + f2) / ps
-        d.loc[d.index[r], 'y_hst_err'] = np.sqrt(d._cn_vy.to_numpy()[r] * g._fy.to_numpy() + f2) / ps
-        d['corrnoise_fac_x'] = 1.0; d['corrnoise_fac_y'] = 1.0
-        d.loc[d.index[r], 'corrnoise_fac_x'] = g._fx.to_numpy(); d.loc[d.index[r], 'corrnoise_fac_y'] = g._fy.to_numpy()
-        d.loc[d.index[r], 'corrnoise_sd_ratio'] = np.sqrt(d.x_hst_err.to_numpy()[r] * d.y_hst_err.to_numpy()[r] * ps * ps / (sx_old * sy_old))
+        xe, ye = d.x_hst_err.to_numpy(float).copy(), d.y_hst_err.to_numpy(float).copy()     # whole-column assignment (no chained / fragmented writes)
+        sx_old, sy_old = xe[r] * ps, ye[r] * ps
+        xe[r] = np.sqrt(d._cn_vx.to_numpy()[r] * g._fx.to_numpy() + f2) / ps
+        ye[r] = np.sqrt(d._cn_vy.to_numpy()[r] * g._fy.to_numpy() + f2) / ps
+        fxc, fyc, rat = np.ones(len(d)), np.ones(len(d)), np.full(len(d), np.nan)
+        fxc[r], fyc[r] = g._fx.to_numpy(), g._fy.to_numpy()
+        rat[r] = np.sqrt(xe[r] * ye[r] * ps * ps / (sx_old * sy_old))
+        d = d.assign(x_hst_err=xe, y_hst_err=ye, corrnoise_fac_x=fxc, corrnoise_fac_y=fyc, corrnoise_sd_ratio=rat)
         stars_per_image[k] = d.drop(columns=[c for c in d.columns if c.startswith('_cn_')])
     print(f"  {CORRNOISE_ENV}: {len(T):,} Euclid detections of {T.Gaia_id.nunique():,} stars; factor median x {np.median(fac[:, 0]):.3f} "
           f"y {np.median(fac[:, 1]):.3f} (90 % {np.percentile(fac[:, 0], 90):.3f} / {np.percentile(fac[:, 1], 90):.3f})")
@@ -410,9 +412,11 @@ def build_ground_images(field_dir, store, matches: pd.DataFrame,
                 stars_df['_cn_ps'] = ps
             if _md is not None:
                 _ML = _md.loadings(int(unit), int(det), _six)            # (n, 2, K) mas (E, N) per unit latent
+                _em = {}
                 for _k in range(_ML.shape[2]):
-                    stars_df[f'em_dx_{_k}'] = -_ML[:, 0, _k] / ps      # X = -xi / ps
-                    stars_df[f'em_dy_{_k}'] = _ML[:, 1, _k] / ps
+                    _em[f'em_dx_{_k}'] = -_ML[:, 0, _k] / ps      # X = -xi / ps
+                    _em[f'em_dy_{_k}'] = _ML[:, 1, _k] / ps
+                stars_df = pd.concat([stars_df, pd.DataFrame(_em, index=stars_df.index)], axis=1)   # one insert (K up to ~130 modes)
         # duplicate star in one detector (should not happen) — keep first
         stars_df = stars_df.drop_duplicates('Gaia_id', keep='first')
         sA, sB, sC, sD = [max(sg, 1e-7) * prior_inflate
