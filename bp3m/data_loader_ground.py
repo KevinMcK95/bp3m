@@ -177,10 +177,18 @@ def load_corr_noise():
     for k in ('s_x_mas', 's_y_mas', 'ell_arcsec', 'f_mas', 'pix_arcsec', 'id'):
         if k not in P:
             raise SystemExit(f'{CORRNOISE_ENV}={f}: key {k} missing')
+    # 12-07 (euclid-cal step 2, user-confirmed 12-06): optional magnitude-dependent per-star-visit term f(m): 'f_knots_vis' + 'f_vals_mas'
+    # (piecewise linear in the star's VIS magnitude = median store cal_mstar of its detections, constant outside); f_mas then unused.
+    if ('f_knots_vis' in P) != ('f_vals_mas' in P):
+        raise SystemExit(f'{CORRNOISE_ENV}={f}: f_knots_vis and f_vals_mas go together')
+    if 'f_knots_vis' in P:
+        kn, fv = np.asarray(P['f_knots_vis'], float), np.asarray(P['f_vals_mas'], float)
+        if kn.ndim != 1 or kn.shape != fv.shape or len(kn) < 1 or np.any(np.diff(kn) <= 0) or np.any(fv < 0) or not np.all(np.isfinite(fv)):
+            raise SystemExit(f'{CORRNOISE_ENV}={f}: invalid f(m) knots / values')
     if not (P['ell_arcsec'] > 0 and P['pix_arcsec'] > 0 and min(P['s_x_mas'], P['s_y_mas'], P['f_mas']) >= 0):
         raise SystemExit(f'{CORRNOISE_ENV}={f}: invalid values {P}')
     P['path'] = str(f)
-    print(f"  {CORRNOISE_ENV}: s = ({P['s_x_mas']}, {P['s_y_mas']}) mas, ell {P['ell_arcsec']}\", f {P['f_mas']} mas ({P['id']}); "
+    print(f"  {CORRNOISE_ENV}: s = ({P['s_x_mas']}, {P['s_y_mas']}) mas, ell {P['ell_arcsec']}\", f {(P['f_mas'] if 'f_knots_vis' not in P else 'f(m) ' + str(P['f_vals_mas']) + ' at VIS ' + str(P['f_knots_vis']))} mas ({P['id']}); "
           f"replaces the store per-object f_star factor (err_scale)")
     return P
 
@@ -195,16 +203,26 @@ def apply_corr_noise(stars_per_image, P):
     keys = [k for k, d in stars_per_image.items() if '_cn_vx' in d.columns]
     if not keys:
         return
-    T = pd.concat([stars_per_image[k][['Gaia_id', '_cn_vx', '_cn_vy', '_cn_px', '_cn_py', '_cn_det', '_cn_obs', '_cn_ps']]
+    for k in keys:                                                          # 12-07: '_cn_m' only needed (and checked) for f(m)
+        if '_cn_m' not in stars_per_image[k].columns:
+            stars_per_image[k]['_cn_m'] = np.nan
+    T = pd.concat([stars_per_image[k][['Gaia_id', '_cn_vx', '_cn_vy', '_cn_px', '_cn_py', '_cn_det', '_cn_obs', '_cn_ps', '_cn_m']]
                    .assign(_img=k, _row=np.arange(len(stars_per_image[k]))) for k in keys], ignore_index=True)
     ell, pix = float(P['ell_arcsec']), float(P['pix_arcsec'])
     fac = np.ones((len(T), 2))
     for _, ii in T.groupby('Gaia_id').indices.items():
         fx, fy = T._cn_px.to_numpy()[ii] * pix, T._cn_py.to_numpy()[ii] * pix
         q, o = T._cn_det.to_numpy()[ii], T._cn_obs.to_numpy()[ii]
+        if 'f_knots_vis' in P:                                              # 12-07: f(m) at the star's median VIS magnitude
+            mm = T._cn_m.to_numpy()[ii]
+            if not np.isfinite(mm).any():
+                raise SystemExit(f'{CORRNOISE_ENV}: star {_} without a VIS magnitude (f(m) needs cal_mstar)')
+            f_star = float(np.interp(np.nanmedian(mm), P['f_knots_vis'], P['f_vals_mas']))
+        else:
+            f_star = P['f_mas']
         for a, (col, s_) in enumerate((('_cn_vx', P['s_x_mas']), ('_cn_vy', P['s_y_mas']))):
             v = T[col].to_numpy()[ii]
-            fac[ii, a] = star_mean_variance(v, fx, fy, q, o, s_, P['f_mas'], ell) * (1.0 / v).sum()
+            fac[ii, a] = star_mean_variance(v, fx, fy, q, o, s_, f_star, ell) * (1.0 / v).sum()
     T['_fx'], T['_fy'] = fac[:, 0], fac[:, 1]
     for k, g in T.groupby('_img'):
         d = stars_per_image[k]; r = g._row.to_numpy(); ps = d._cn_ps.to_numpy()[r]
@@ -410,6 +428,9 @@ def build_ground_images(field_dir, store, matches: pd.DataFrame,
                 stars_df['_cn_det'] = int(det)
                 stars_df['_cn_obs'] = int(store.units.loc[int(unit)].obs)
                 stars_df['_cn_ps'] = ps
+                if 'f_knots_vis' in _cn and 'cal_mstar' not in sel.columns:
+                    raise SystemExit(f'{name}: BP3M_EUCLID_CORRNOISE f(m) needs the store cal_mstar column')
+                stars_df['_cn_m'] = sel.cal_mstar.to_numpy(float) if 'cal_mstar' in sel.columns else np.nan
             if _md is not None:
                 _ML = _md.loadings(int(unit), int(det), _six)            # (n, 2, K) mas (E, N) per unit latent
                 _em = {}

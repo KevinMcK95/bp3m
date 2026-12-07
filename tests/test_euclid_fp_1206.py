@@ -90,3 +90,82 @@ if __name__ == '__main__':
     for _n, _f in sorted(globals().items()):
         if _n.startswith('test_') and callable(_f):
             _f(); print('ok', _n)
+
+
+# ── 12-07: production guard + arm-B f(m) ──────────────────────────────────────────────────────────────────────────────
+def test_check_fp_registration_guard():
+    import os
+    from bp3m.pipeline import euclid_store as ES
+    old = os.environ.pop(ES.LEGACY_FP_ENV, None)
+    try:
+        ES.check_fp_registration('r', 'calibration_x.json', {'fp_registration': {'kind': 'pixel', 'fp_ref': 'a.json'}})
+        for c in ({}, {'fp_registration': None}, {'fp_registration': {'kind': 'header'}}):
+            try:
+                ES.check_fp_registration('r', 'calibration_x.json', c); raise AssertionError('legacy fp must be refused')
+            except SystemExit as e:
+                assert 'pixel' in str(e)
+        os.environ[ES.LEGACY_FP_ENV] = '1'
+        ES.check_fp_registration('r', 'calibration_x.json', {})
+    finally:
+        os.environ.pop(ES.LEGACY_FP_ENV, None)
+        if old is not None:
+            os.environ[ES.LEGACY_FP_ENV] = old
+
+
+def _cn_imgs(rng, mags):
+    import pandas as pd
+    out = {}
+    for name, det, obs, ex in (('euclid_1_5', 5, 11, 0), ('euclid_2_5', 5, 11, 1), ('euclid_3_9', 9, 12, 2)):
+        n = len(mags); vx, vy = rng.uniform(0.5, 2, n), rng.uniform(0.5, 2, n)
+        out[name] = pd.DataFrame({'Gaia_id': np.arange(n, dtype=np.int64) + 7, 'x_hst_err': np.sqrt(vx) / 100, 'y_hst_err': np.sqrt(vy) / 100,
+                                  'xy_hst_corr': 0.0, '_cn_vx': vx, '_cn_vy': vy, '_cn_f2': 0.0, '_cn_px': rng.uniform(0, 2000, n) + 30 * ex,
+                                  '_cn_py': rng.uniform(0, 2000, n), '_cn_det': det, '_cn_obs': obs, '_cn_ps': 100.0,
+                                  '_cn_m': np.asarray(mags, float) + rng.normal(0, 0.01, n)})
+    return out
+
+
+def test_corr_noise_f_of_m_equals_scalar_at_each_star():
+    from bp3m.data_loader_ground import apply_corr_noise
+    rng = np.random.default_rng(5)
+    mags = [17.0, 18.6, 20.9]
+    kn, fv = [17.0, 18.5, 20.5], [0.9, 0.3, 0.0]
+    base = dict(s_x_mas=0.7, s_y_mas=0.8, ell_arcsec=10.0, f_mas=99.0, pix_arcsec=0.1, id='t')
+    A = _cn_imgs(rng, mags); raw = {k: v.copy() for k, v in A.items()}
+    apply_corr_noise(A, dict(base, f_knots_vis=kn, f_vals_mas=fv))
+    for i, m in enumerate(mags):
+        fs = float(np.interp(np.median(raw['euclid_1_5']._cn_m.iloc[[i]].tolist() + raw['euclid_2_5']._cn_m.iloc[[i]].tolist()
+                                       + raw['euclid_3_9']._cn_m.iloc[[i]].tolist()), kn, fv))
+        B = {k: v.copy() for k, v in raw.items()}
+        apply_corr_noise(B, dict(base, f_mas=fs))
+        for k in A:
+            assert np.isclose(A[k].x_hst_err.iloc[i], B[k].x_hst_err.iloc[i], rtol=1e-12)
+            assert np.isclose(A[k].y_hst_err.iloc[i], B[k].y_hst_err.iloc[i], rtol=1e-12)
+    # missing magnitude with f(m) set: refused
+    C = {k: v.assign(_cn_m=np.nan) for k, v in raw.items()}
+    try:
+        apply_corr_noise(C, dict(base, f_knots_vis=kn, f_vals_mas=fv)); raise AssertionError('f(m) without magnitudes must raise')
+    except SystemExit:
+        pass
+
+
+def test_load_corr_noise_f_of_m_validation():
+    import os
+    from bp3m.data_loader_ground import load_corr_noise, CORRNOISE_ENV
+    old = os.environ.pop(CORRNOISE_ENV, None)
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            f = os.path.join(tmp, 'cn.json'); os.environ[CORRNOISE_ENV] = f
+            ok = dict(s_x_mas=0, s_y_mas=0, ell_arcsec=10, f_mas=0.0, pix_arcsec=0.1, id='x')
+            for bad in (dict(f_knots_vis=[17, 18]), dict(f_knots_vis=[18, 17], f_vals_mas=[1, 1]), dict(f_knots_vis=[17, 18], f_vals_mas=[1, -1]),
+                        dict(f_knots_vis=[17, 18], f_vals_mas=[1])):
+                json.dump(dict(ok, **bad), open(f, 'w'))
+                try:
+                    load_corr_noise(); raise AssertionError(f'{bad} must raise')
+                except SystemExit:
+                    pass
+            json.dump(dict(ok, f_knots_vis=[17, 18], f_vals_mas=[1, 0.5]), open(f, 'w'))
+            assert load_corr_noise()['f_vals_mas'] == [1, 0.5]
+    finally:
+        os.environ.pop(CORRNOISE_ENV, None)
+        if old is not None:
+            os.environ[CORRNOISE_ENV] = old

@@ -176,7 +176,7 @@ def test_dr4_store_provenance_and_provisional_optin(monkeypatch, tmp_path):
     monkeypatch.setenv('BP3M_GAIA_FILES', str(tmp_path / 'F' / 'Gaia_dr4' / 'corrected' / 'F_box_G0.0_gaiacorr_tpb.csv'))
     assert ES.run_gaia_tag() == 'tpb'
     spec = gm_cur().spec
-    base = dict(nep_only=True, gaia_model='dr4interim', gaia_model_store='tpb', gaia_release='dr4', gaia_model_spec=spec)
+    base = dict(nep_only=True, gaia_model='dr4interim', gaia_model_store='tpb', gaia_release='dr4', gaia_model_spec=spec, fp_registration={'kind': 'pixel'})
     # a DR3-built store (no gaia_release) on a DR4 run: refused
     r3 = _store(tmp_path / 's3', dict(nep_only=True, gaia_model='v3j2cand_1.1.0_kposf5edb8fa'))
     with raises(SystemExit):
@@ -209,8 +209,11 @@ def test_dr3_store_provenance_unchanged(monkeypatch, tmp_path):
     _rel(monkeypatch, 'dr3')
     tag = 'v3j2cand_1.1.0_kposf5edb8fa'
     monkeypatch.setenv('BP3M_GAIA_FILES', str(tmp_path / 'F' / 'Gaia' / 'corrected_bp3m' / f'F_box_G0.0_gaia_gaiacorr_{tag}.csv'))
-    d = ES.check_store_provenance(_store(tmp_path / 's', dict(nep_only=True, gaia_model=tag)))
+    d = ES.check_store_provenance(_store(tmp_path / 's', dict(nep_only=True, gaia_model=tag, fp_registration={'kind': 'pixel'})))
     assert d['gaia_model'] == tag and 'gaia_release' not in d and 'provisional' not in d
+    monkeypatch.delenv(ES.LEGACY_FP_ENV, raising=False)
+    with raises(SystemExit):                       # 12-07: legacy header-referenced fp refused on DR3 runs too
+        ES.check_store_provenance(_store(tmp_path / 's0', dict(nep_only=True, gaia_model=tag)))
     with raises(SystemExit):                       # a DR4-built store on a DR3 run
         ES.check_store_provenance(_store(tmp_path / 's2', dict(nep_only=True, gaia_model=tag, gaia_release='dr4')))
 

@@ -39,7 +39,7 @@ ALIGN_ENV = frozenset((
     'BP3M_EV2_SEED_MAXERR_AS', 'BP3M_EV2_SEED_NDET2', 'BP3M_EV2_SEED_TRUTH', 'BP3M_GAIA_MAGGATE', 'BP3M_GAIA_POSGATE',
     'BP3M_GAIA_POSGATE_LABEL', 'BP3M_GAIA_POSGATE_N', 'BP3M_LEGACY_GROUND_PRIOR',
     'BP3M_EUCLID_PROVISIONAL_CAL',  # 12-03: explicit opt-in to a provisional Euclid calibration on Gaia DR4 (euclid_store)
-    'BP3M_EUCLID_CORRNOISE', 'BP3M_EUCLID_MODES',  # 12-05: correlated-noise factor / mode latents (data_loader_ground)
+    'BP3M_EUCLID_CORRNOISE', 'BP3M_EUCLID_MODES', 'BP3M_EUCLID_ALLOW_LEGACY_FP',  # 12-05: correlated-noise factor / mode latents (data_loader_ground)
 ))
 MANAGED_ENV = frozenset((
     'BP3M_GAIA_MODEL', 'BP3M_GAIA_FILES', 'BP3M_GAIA_PACKAGE', 'BP3M_GAIA_KPOS', 'BP3M_HST_NOISE_MODEL',
