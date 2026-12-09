@@ -135,8 +135,15 @@ def _field_gaia(field_dir: Path, model: str, gaia_list=None) -> pd.DataFrame:
         GR.check_stamp(c, 'Euclid prep Gaia table', rel, df)
         parts.append(df)
     G = pd.concat(parts, ignore_index=True).drop_duplicates('source_id')
+    if rel.name == 'dr4':
+        # 12-09: the same reference-domain cut as every HST / ground consumer (user rule 11-11; d4k D3/D4): rows that are not q0
+        # ref_ok or that d4k excludes (out of domain, corrupt G, input unavailable) lose their Gaia astrometry and are never
+        # calibrators.  Before this the store used calibrator_mask only, which admitted d4k-excluded rows with RAW catalogue errors.
+        from bp3m.gaia_model import apply_reference_domain as _ref_domain
+        G = _ref_domain(G.copy(), f'{field_dir.name} Euclid calibrators')
     ok = G.astrometric_params_solved.isin(GR.astrometric_codes(rel)) & G.pmra.notna() & G.parallax.notna()
     if rel.name == 'dr4':
+        ok &= ~G['gaia_astrometry_dropped'].to_numpy(bool)
         if 'v3_domain' in G.columns:
             raise SystemExit(f'{field_dir.name}: a DR4 Gaia table carries v3_domain (a DR3 kernel column): DR3 corrections never apply to DR4')
         ok &= __import__('bp3m.gaia_quality', fromlist=['calibrator_mask']).calibrator_mask(G, f'{field_dir.name} Euclid calibrators')
