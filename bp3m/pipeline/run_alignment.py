@@ -1336,6 +1336,21 @@ def _save_results(output_dir, solver, images, gaia_catalog, image_names,
     # Gaia field modes (plan P4): the z block sits after the image (+ epoch-D) blocks; save its posterior separately and
     # keep C_r.npy / the epoch-D files in their legacy layout (marginalised over z)
     _n_gz = getattr(solver, 'n_gz', 0)
+    # 12-05 (euclid-cal step 4): Euclid-mode latents sit LAST (after the Gaia-mode block); saved separately, then removed so the
+    # Gaia-mode / epoch-D files below keep their layout (marginalised over the Euclid modes)
+    _n_em = getattr(solver, 'n_em', 0)
+    if _n_em and C_r is not None and C_r.shape[0] == _n_r_only + getattr(solver, 'n_ed', 0) + _n_gz + _n_em:
+        _eo = C_r.shape[0] - _n_em
+        _ec = C_r[_eo:, _eo:]; _emm = np.asarray(r_hat)[_eo:_eo + _n_em]
+        np.save(output_dir / "C_euclid_modes.npy", _ec)
+        import json as _json_em
+        (output_dir / "euclid_modes.json").write_text(_json_em.dumps({
+            'K': int(_n_em), 'names': list(solver.em_names), 'z_mean': _emm.tolist(),
+            'z_sd': np.sqrt(np.clip(np.diag(_ec), 0, None)).tolist(),
+            'source': __import__('os').environ.get('BP3M_EUCLID_MODES', ''),
+            'note': 'z ~ N(0, I) per latent; loadings from the store mode files (bp3m.data_loader_ground)'}, indent=1))
+        print(f"  Euclid modes: K = {_n_em}, |z| max {float(np.max(np.abs(_emm))):.3f}, sd median {float(np.median(np.sqrt(np.diag(_ec)))):.3f}")
+        C_r = C_r[:_eo, :_eo]
     if _n_gz and C_r is not None and C_r.shape[0] == _n_r_only + getattr(solver, 'n_ed', 0) + _n_gz:
         _zo = C_r.shape[0] - _n_gz
         _zc = C_r[_zo:, _zo:]; _zm = np.asarray(r_hat)[_zo:_zo + _n_gz]

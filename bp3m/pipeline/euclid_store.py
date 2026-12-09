@@ -485,13 +485,37 @@ def check_store_provenance(root, label='euclid'):
     from bp3m.gaia_release import is_dr4 as _is_dr4
     if _is_dr4():
         _check_dr4_calibration(root, f, c, run)          # 12-03: DR4 store + explicit provisional opt-in
+        check_fp_registration(root, f, c)                # 12-07: pixel-defined focal plane
         return calibration_digest(root)
     if str(c.get('gaia_release') or 'dr3').lower() != 'dr3':
         raise SystemExit(f'{f}: a Gaia {str(c.get("gaia_release")).upper()} store on a Gaia DR3 run')
     gm = c.get('gaia_model')
     if gm is None or run is None or str(gm) != str(run):
         raise ValueError(f'{f}: store Gaia model {gm} differs from the run\'s {run}')
+    check_fp_registration(root, f, c)                    # 12-07: pixel-defined focal plane
     return calibration_digest(root)
+
+
+LEGACY_FP_ENV = 'BP3M_EUCLID_ALLOW_LEGACY_FP'
+
+
+def check_fp_registration(root, f, c):
+    """12-07 (user-confirmed 12-06 night): the camera's focal-plane coordinates must be the PIXEL-defined ones (bp3m.pipeline.euclid_fp):
+    the legacy apply step referenced fp to the header RA/DEC, which is the apparent (annually aberrated) pointing, so every fp-dependent
+    camera term (static map, fp polynomials, map-mode loadings) was misregistered by the aberration difference to the NEP training visits
+    (~39" in the southern fields).  A camera-corrected store must record fp_registration.kind == 'pixel' in its calibration file; older
+    stores are refused unless the run sets BP3M_EUCLID_ALLOW_LEGACY_FP=1 (recorded by run_provenance)."""
+    import os
+    reg = c.get('fp_registration') or {}
+    if reg.get('kind') == 'pixel':
+        return
+    if os.environ.get(LEGACY_FP_ENV, '') == '1':
+        print(f'  WARNING: Euclid store {root}: legacy header-referenced focal plane (no fp_registration in {Path(f).name}); '
+              f'accepted because {LEGACY_FP_ENV}=1')
+        return
+    raise SystemExit(f'Euclid store {root}: {Path(f).name} has no pixel-defined focal plane (fp_registration.kind == "pixel"); the camera '
+                     f'terms of this store were evaluated at the header-aberrated fp.  Rebuild the store with euclid_fp (--fp_ref) or set '
+                     f'{LEGACY_FP_ENV}=1 to use it knowingly')
 
 
 def calibration_digest(root):
@@ -506,7 +530,7 @@ def calibration_digest(root):
             'inputs': {str(i.get('role')): i.get('sha256') for i in (c.get('inputs') or [])},
             'output_quads': c.get('output_quads'),
             # 12-03: DR4 stores only (DR3 digests unchanged): release, table tag, training model, provisional record
-            **{k: c.get(k) for k in ('gaia_release', 'gaia_model_store', 'gaia_model_spec', 'gaia_ref_epoch', 'provisional') if k in c}}
+            **{k: c.get(k) for k in ('gaia_release', 'gaia_model_store', 'gaia_model_spec', 'gaia_ref_epoch', 'provisional', 'fp_registration', 'step2') if k in c}}
 
 
 class EuclidStore:

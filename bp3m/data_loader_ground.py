@@ -162,6 +162,114 @@ def assign_faint_star_ids(matches_by_label: dict, link_radius_as: float = LINK_R
     return out
 
 
+CORRNOISE_ENV = 'BP3M_EUCLID_CORRNOISE'
+MODES_ENV = 'BP3M_EUCLID_MODES'
+
+
+def load_corr_noise():
+    """12-05 (euclid-cal step 4, user: the CHEAPER route first): BP3M_EUCLID_CORRNOISE=<json> with the correlated Euclid camera
+    error term {s_x_mas, s_y_mas, ell_arcsec, f_mas, pix_arcsec, id}; None when unset.  Missing keys / file are hard errors."""
+    import json
+    f = os.environ.get(CORRNOISE_ENV, '')
+    if not f:
+        return None
+    P = json.loads(Path(f).read_text())
+    for k in ('s_x_mas', 's_y_mas', 'ell_arcsec', 'f_mas', 'pix_arcsec', 'id'):
+        if k not in P:
+            raise SystemExit(f'{CORRNOISE_ENV}={f}: key {k} missing')
+    # 12-07 (euclid-cal step 2, user-confirmed 12-06): optional magnitude-dependent per-star-visit term f(m): 'f_knots_vis' + 'f_vals_mas'
+    # (piecewise linear in the star's VIS magnitude = median store cal_mstar of its detections, constant outside); f_mas then unused.
+    if ('f_knots_vis' in P) != ('f_vals_mas' in P):
+        raise SystemExit(f'{CORRNOISE_ENV}={f}: f_knots_vis and f_vals_mas go together')
+    if 'f_knots_vis' in P:
+        kn, fv = np.asarray(P['f_knots_vis'], float), np.asarray(P['f_vals_mas'], float)
+        if kn.ndim != 1 or kn.shape != fv.shape or len(kn) < 1 or np.any(np.diff(kn) <= 0) or np.any(fv < 0) or not np.all(np.isfinite(fv)):
+            raise SystemExit(f'{CORRNOISE_ENV}={f}: invalid f(m) knots / values')
+    if not (P['ell_arcsec'] > 0 and P['pix_arcsec'] > 0 and min(P['s_x_mas'], P['s_y_mas'], P['f_mas']) >= 0):
+        raise SystemExit(f'{CORRNOISE_ENV}={f}: invalid values {P}')
+    P['path'] = str(f)
+    print(f"  {CORRNOISE_ENV}: s = ({P['s_x_mas']}, {P['s_y_mas']}) mas, ell {P['ell_arcsec']}\", f {(P['f_mas'] if 'f_knots_vis' not in P else 'f(m) ' + str(P['f_vals_mas']) + ' at VIS ' + str(P['f_knots_vis']))} mas ({P['id']}); "
+          f"replaces the store per-object f_star factor (err_scale)")
+    return P
+
+
+def apply_corr_noise(stars_per_image, P):
+    """Replace the store's per-object factor by the correlated model's equivalent factor (bp3m.pipeline.euclid_corr_noise): per star
+    (its detections entering THIS solve, all Euclid quadrant images), per axis, fac = S_corr * sum(1/V) with
+      Cov_ij = V_i d_ij + s^2 exp(-(d_ij/ell)^2) [same quadrant] + f^2 [same Euclid visit (obs)],
+    V = store cov / err_scale (the E1x2 detection variance).  The detection sd becomes sqrt(V fac + floor^2); the x-y correlation
+    coefficient is kept.  Exact for the inverse-variance star mean; cross-star / cross-epoch structure is not represented."""
+    from bp3m.pipeline.euclid_corr_noise import star_mean_variance
+    keys = [k for k, d in stars_per_image.items() if '_cn_vx' in d.columns]
+    if not keys:
+        return
+    for k in keys:                                                          # 12-07: '_cn_m' only needed (and checked) for f(m)
+        if '_cn_m' not in stars_per_image[k].columns:
+            stars_per_image[k]['_cn_m'] = np.nan
+    T = pd.concat([stars_per_image[k][['Gaia_id', '_cn_vx', '_cn_vy', '_cn_px', '_cn_py', '_cn_det', '_cn_obs', '_cn_ps', '_cn_m']]
+                   .assign(_img=k, _row=np.arange(len(stars_per_image[k]))) for k in keys], ignore_index=True)
+    ell, pix = float(P['ell_arcsec']), float(P['pix_arcsec'])
+    fac = np.ones((len(T), 2))
+    for _, ii in T.groupby('Gaia_id').indices.items():
+        fx, fy = T._cn_px.to_numpy()[ii] * pix, T._cn_py.to_numpy()[ii] * pix
+        q, o = T._cn_det.to_numpy()[ii], T._cn_obs.to_numpy()[ii]
+        if 'f_knots_vis' in P:                                              # 12-07: f(m) at the star's median VIS magnitude
+            mm = T._cn_m.to_numpy()[ii]
+            if not np.isfinite(mm).any():
+                raise SystemExit(f'{CORRNOISE_ENV}: star {_} without a VIS magnitude (f(m) needs cal_mstar)')
+            f_star = float(np.interp(np.nanmedian(mm), P['f_knots_vis'], P['f_vals_mas']))
+        else:
+            f_star = P['f_mas']
+        for a, (col, s_) in enumerate((('_cn_vx', P['s_x_mas']), ('_cn_vy', P['s_y_mas']))):
+            v = T[col].to_numpy()[ii]
+            fac[ii, a] = star_mean_variance(v, fx, fy, q, o, s_, f_star, ell) * (1.0 / v).sum()
+    T['_fx'], T['_fy'] = fac[:, 0], fac[:, 1]
+    for k, g in T.groupby('_img'):
+        d = stars_per_image[k]; r = g._row.to_numpy(); ps = d._cn_ps.to_numpy()[r]
+        f2 = d._cn_f2.to_numpy()[r]
+        xe, ye = d.x_hst_err.to_numpy(float).copy(), d.y_hst_err.to_numpy(float).copy()     # whole-column assignment (no chained / fragmented writes)
+        sx_old, sy_old = xe[r] * ps, ye[r] * ps
+        xe[r] = np.sqrt(d._cn_vx.to_numpy()[r] * g._fx.to_numpy() + f2) / ps
+        ye[r] = np.sqrt(d._cn_vy.to_numpy()[r] * g._fy.to_numpy() + f2) / ps
+        fxc, fyc, rat = np.ones(len(d)), np.ones(len(d)), np.full(len(d), np.nan)
+        fxc[r], fyc[r] = g._fx.to_numpy(), g._fy.to_numpy()
+        rat[r] = np.sqrt(xe[r] * ye[r] * ps * ps / (sx_old * sy_old))
+        d = d.assign(x_hst_err=xe, y_hst_err=ye, corrnoise_fac_x=fxc, corrnoise_fac_y=fyc, corrnoise_sd_ratio=rat)
+        stars_per_image[k] = d.drop(columns=[c for c in d.columns if c.startswith('_cn_')])
+    print(f"  {CORRNOISE_ENV}: {len(T):,} Euclid detections of {T.Gaia_id.nunique():,} stars; factor median x {np.median(fac[:, 0]):.3f} "
+          f"y {np.median(fac[:, 1]):.3f} (90 % {np.percentile(fac[:, 0], 90):.3f} / {np.percentile(fac[:, 1], 90):.3f})")
+
+
+class EuclidModeStore:
+    """12-05: per-detection Euclid-mode loadings written next to a calibrated store by the calibration side:
+    <store>/<BP3M_EUCLID_MODES>/modes.json {K, names, camera_id, ...} and <unit>.parquet (det, src_index, me_<k>, mn_<k>: mas E / N
+    per unit N(0, 1) latent).  A detection without a row is a hard error (no fallback)."""
+    def __init__(self, root):
+        import json
+        sub = os.environ.get(MODES_ENV, '')
+        self.dir = Path(root) / sub
+        j = self.dir / 'modes.json'
+        if not j.exists():
+            raise SystemExit(f'{MODES_ENV}={sub}: {j} missing')
+        self.meta = json.loads(j.read_text()); self.K = int(self.meta['K']); self._c = {}
+        print(f"  {MODES_ENV}: {self.dir} K = {self.K} ({self.meta.get('kind', '?')})")
+
+    def loadings(self, unit, det, src_index):
+        if unit not in self._c:
+            f = self.dir / f'{unit}.parquet'
+            if not f.exists():
+                raise SystemExit(f'{MODES_ENV}: {f} missing')
+            self._c[unit] = pd.read_parquet(f).set_index(['det', 'src_index'])
+        M = self._c[unit]
+        idx = pd.MultiIndex.from_arrays([np.full(len(src_index), det), np.asarray(src_index)])
+        miss = ~idx.isin(M.index)
+        if miss.any():
+            raise SystemExit(f'{MODES_ENV}: unit {unit} det {det}: {int(miss.sum())} detections without mode loadings')
+        R = M.loc[idx]
+        return np.stack([R[[f'me_{k}' for k in range(self.K)]].to_numpy(float),
+                         R[[f'mn_{k}' for k in range(self.K)]].to_numpy(float)], axis=1)
+
+
 def build_ground_images(field_dir, store, matches: pd.DataFrame,
                         prior_inflate: float = 10.0, min_stars: int = 5, all_units: bool = False):
     """Ground detector entries for the joint solve.
@@ -214,6 +322,8 @@ def build_ground_images(field_dir, store, matches: pd.DataFrame,
         _n_all = len(_groups)
         _groups = [(k, g) for k, g in _groups if (int(k[0]), int(k[1])) in _want]
         print(f'  BP3M_EUCLID_QUAD_LIST: {len(_groups)} of {_n_all} quadrants kept ({len(_want)} listed, {_ql})')
+    _cn = load_corr_noise() if L.startswith('euclid') else None
+    _md = EuclidModeStore(store.root) if (L.startswith('euclid') and os.environ.get('BP3M_EUCLID_MODES')) else None
     for (unit, det), grp in _groups:
         post = store.bulk_posterior(int(unit), int(det))
         if post is None:
@@ -297,6 +407,37 @@ def build_ground_images(field_dir, store, matches: pd.DataFrame,
             'use_for_align_init_flag': ~_is2p,
             'provenance': tier,
         })
+        # 12-05 (euclid-cal step 4): correlated-noise equivalent factor (BP3M_EUCLID_CORRNOISE) and Euclid-mode loadings
+        # (BP3M_EUCLID_MODES); helper columns are consumed / dropped after the loop.  Both unset: nothing added.
+        if L.startswith('euclid') and (_cn is not None or _md is not None):
+            if 'cov_xx' not in sel.columns:
+                raise SystemExit(f'{name}: BP3M_EUCLID_CORRNOISE / _MODES need a calibrated store with per-detection covariances')
+            _six = sel.index.to_numpy() if sel.index.name == 'src_index' else sel.src_index.to_numpy()
+            if _cn is not None:
+                if 'err_scale' not in sel.columns:
+                    raise SystemExit(f'{name}: BP3M_EUCLID_CORRNOISE needs the store err_scale column (the per-object f_star factor it replaces)')
+                _es = sel.err_scale.to_numpy(float)
+                if not (np.isfinite(_es).all() and (_es > 0).all()):
+                    raise SystemExit(f'{name}: non-finite / non-positive err_scale')
+                _f2c = store.pos_floor_mas ** 2
+                stars_df['_cn_vx'] = sel.cov_xx.to_numpy(float) / _es
+                stars_df['_cn_vy'] = sel.cov_yy.to_numpy(float) / _es
+                stars_df['_cn_f2'] = _f2c
+                stars_df['_cn_px'] = sel.x.to_numpy(float)
+                stars_df['_cn_py'] = sel.y.to_numpy(float)
+                stars_df['_cn_det'] = int(det)
+                stars_df['_cn_obs'] = int(store.units.loc[int(unit)].obs)
+                stars_df['_cn_ps'] = ps
+                if 'f_knots_vis' in _cn and 'cal_mstar' not in sel.columns:
+                    raise SystemExit(f'{name}: BP3M_EUCLID_CORRNOISE f(m) needs the store cal_mstar column')
+                stars_df['_cn_m'] = sel.cal_mstar.to_numpy(float) if 'cal_mstar' in sel.columns else np.nan
+            if _md is not None:
+                _ML = _md.loadings(int(unit), int(det), _six)            # (n, 2, K) mas (E, N) per unit latent
+                _em = {}
+                for _k in range(_ML.shape[2]):
+                    _em[f'em_dx_{_k}'] = -_ML[:, 0, _k] / ps      # X = -xi / ps
+                    _em[f'em_dy_{_k}'] = _ML[:, 1, _k] / ps
+                stars_df = pd.concat([stars_df, pd.DataFrame(_em, index=stars_df.index)], axis=1)   # one insert (K up to ~130 modes)
         # duplicate star in one detector (should not happen) — keep first
         stars_df = stars_df.drop_duplicates('Gaia_id', keep='first')
         sA, sB, sC, sD = [max(sg, 1e-7) * prior_inflate
@@ -334,6 +475,8 @@ def build_ground_images(field_dir, store, matches: pd.DataFrame,
             n_bulk_stars=post['n_stars'],
         )
         stars_per_image[name] = stars_df
+    if _cn is not None:
+        apply_corr_noise(stars_per_image, _cn)
     # faint-star catalog entries (2p-style: flat PM/plx priors, position at
     # the mean matched HST epoch)
     faint = matches[~matches.is_gaia]
