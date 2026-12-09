@@ -87,7 +87,7 @@ _GAIA_COLS = [
     "ref_epoch", "ruwe", "pseudocolour", "gmag", "gmag_error",
     "bpmag", "bpmag_error", "rpmag", "rpmag_error", "bp_rp", "bp_rp_error",
     "astrometric_excess_noise_sig", "v3_domain",   # 11-11: v3_domain from model copies (reference domain cut)
-    "q0_sol", "q0_astrom_ok", "q0_ref_ok", "q0_clean", "q0_colour_ok", "q0_reason", "phot_class", "z_cstar", "n10", "n10_56",   # 12-03: DR4 quality q0
+    "q0_sol", "q0_astrom_ok", "q0_ref_ok", "q0_clean", "q0_colour_ok", "q0_reason", "phot_class", "z_cstar", "n10", "n10_56", "d4k_status", "d4k_flags", "d4k_n10_low_conf", "d4k_k_pmra", "d4k_k_pmdec", "d4k_k_plx",   # 12-03: DR4 quality q0
 ]
 
 # Correlation and error columns that solver expects; filled with NaN if absent

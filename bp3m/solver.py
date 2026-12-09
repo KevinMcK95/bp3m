@@ -764,7 +764,8 @@ class BP3MSolver:
         # Fabricius scalar sigma multipliers by solution type + VB21 diagonal floors, as before 2026-10-28).
         from .gaia_model import inflate as _gaia_inflate, current as _gaia_current
         self.gaia_model = _gaia_current()
-        _gaia_inflate(self.C_survey, self.gaia_6p, self.gaia_5p, gmag=self.gaia_g, model=self.gaia_model)
+        from .gaia_model import d4k_status_of as _d4s       # 12-09: d4k -- the table's covariance as given (must be a d4k copy)
+        _gaia_inflate(self.C_survey, self.gaia_6p, self.gaia_5p, gmag=self.gaia_g, model=self.gaia_model, d4k_status=_d4s(g))
         # Gaia field modes (bp3m.gaia_model.FieldModes; plan GAIA_SYSTEMATICS_BP3M_PLAN.md 3.1-3.2): the mean shift M and the
         # independent remainder R act per source here; the loadings W couple every Gaia source to n_gz shared N(0, 1)
         # coefficients z that join the shared vector after the image / epoch-D blocks (see _solve_one_pass).

@@ -174,15 +174,19 @@ def build_copy_tpb(src, force: bool = False) -> Path:
 
 
 def zp_of(path) -> "str | None":
-    """'l21' / 'tpb' / None: the parallax zero point a Gaia CSV carries (sidecar first, then the columns)."""
+    """'l21' / 'tpb' / 'd4k' / None: the parallax zero point a Gaia CSV carries (sidecar first, then the columns)."""
     side = Path(str(path) + '.json')
     if side.exists():
         meta = json.loads(side.read_text())
         if meta.get('zp') == TAG_TPB:
             return TAG_TPB
+        if meta.get('zp') == 'd4k':        # 12-09: d4k copy (tpb + d4k mean + zp_star; bp3m.gaia_d4k)
+            return 'd4k'
     if is_corrected(path):
         return TAG
     cols = pd.read_csv(path, nrows=0).columns
+    if 'd4k_status' in cols:
+        return 'd4k'
     return TAG_TPB if 'zp_tpb' in cols else None
 
 

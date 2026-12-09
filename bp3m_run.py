@@ -131,7 +131,7 @@ def _parse_args():
     g.add_argument('--gaia_release', type=str, default=None, choices=('dr3', 'dr4'),
                    help='Gaia data release for every stage (bp3m/gaia_release.py; env BP3M_GAIA_RELEASE). Default dr4 (user '
                         '12-02): gaiadr4.all_source_astrometry AGIS rows (quality_flag=0; 2p + 6p) + photometry / flags, in '
-                        '<field>/Gaia_dr4/, interim model release=dr4;zp=tpb;inflate=1.165, results in BP3M_results_dr4 / '
+                        '<field>/Gaia_dr4/, Gaia model d4k (12-09; --gaia_d4k_package), results in BP3M_results_dr4 / '
                         '<suffix>_dr4.  dr3 reproduces the DR3 pipeline bit for bit (<field>/Gaia/, BP3M_results).')
     g.add_argument('--gaia_dr4_local', type=str, default=None, metavar='ROOT',
                    help='Read Gaia DR4 from the LOCAL Parquet copy at ROOT instead of a TAP server (env GAIA_DR4_ROOT; ours: '
@@ -541,6 +541,15 @@ def _parse_args():
                     help='Gaia error / systematics model for every stage (bp3m/gaia_model.py), e.g. "cov=fab_mag;floor=diag". '
                          'cov: fab_scalar (default) | fab_mag | as_given; floor: diag (default) | none | modes. Set before any '
                          'worker pool exists, so indv workers inherit it; recorded in run_config.json.')
+    bp.add_argument('--gaia_d4k_package', type=str, default=None, metavar='DIR',
+                    help='12-09: the Gaia DR4 model package d4k (e.g. pop_fit_review/freeze_d4k_0.9_provisional), REQUIRED for Gaia DR4 '
+                         '(the DR4 default model; env BP3M_GAIA_D4K_PACKAGE; no default, no fallback to x1.165).  SHA256SUMS + pinned '
+                         'manifest + the package self-test at load; version / sha256 recorded in run_config (bp3m/gaia_d4k.py).  Needs '
+                         '<stem>_gaia_d4kin_v2.parquet next to every DR4 cone.')
+    bp.add_argument('--gaia_d4k_domain', type=str, default=None, choices=('exclude', 'keep_flagged'),
+                    help='12-09: d4k rows outside the model calibration domain (any d4k out-of-domain flag: G range, n10 > 137, star RUWE, '
+                         'multi-peak, visibility periods): exclude (DEFAULT, user rule 11-11: row kept for matching, Gaia astrometry '
+                         'not used) or keep_flagged (used with the extrapolated d4k covariance; recorded).  Env BP3M_GAIA_D4K_DOMAIN.')
     bp.add_argument('--gaia_csv_override', type=str, nargs='+', default=None,
                     help='Gaia CSV(s) that replace the field\'s canonical files at every stage (a Gaia-model arm\'s corrected '
                          'copy, Gaia/corrected/*_gaiacorr_<model>.csv; never *_gaia.csv).  Recorded with md5 in run_config; '
@@ -1044,7 +1053,7 @@ def main():
     if _REL.name == 'dr4':
         # no DR3 correction, model, table or file on DR4 (user 12-02): every DR3-model option is refused, not ignored
         for _k, _why in (('gaia_corrected', 'DR3 model copies (v3* / v3j2cand)'), ('gaia_model_package', 'a DR3 model package'),
-                         ('gaia_kpos', 'kpos_hst* Gaia-error tables fitted on DR3'), ('gaia_field_modes', 'DR3 kernel field modes'),
+                         ('gaia_kpos', 'kpos_hst* Gaia-error tables fitted on DR3'),
                          ('gaia_popfit_export', 'a DR3 pop-fit export'), ('gaia_popfit_prior', 'a DR3 pop-fit prior'),
                          ('gaia_uwu_mag', 'Fabricius+21 DR3 multipliers'), ('only_5p', 'DR3 5p solutions (DR4 has none)'),
                          ('gaia_csv_override', 'an external Gaia table (DR4 uses its own tpb copy)')):
@@ -1222,6 +1231,18 @@ def main():
             raise SystemExit(f'--gaia_uwu_mag contradicts --gaia_model {args.gaia_model!r}')
         set_current(_gm)
     from bp3m.gaia_model import current as _gaia_current, set_override_files as _gaia_set_files
+    from bp3m import gaia_d4k as _d4k
+    if _gaia_current().is_d4k:
+        # 12-09 (user): the DR4 model d4k -- the package directory is required (no default, no fallback); loaded + self-tested now,
+        # before any worker pool exists (workers inherit BP3M_GAIA_D4K_PACKAGE / BP3M_GAIA_D4K_DOMAIN)
+        _pk = _d4k.set_package(getattr(args, 'gaia_d4k_package', None) or os.environ.get(_d4k.ENV_PACKAGE) or None)
+        _pol = _d4k.set_domain_policy(getattr(args, 'gaia_d4k_domain', None) or os.environ.get(_d4k.ENV_DOMAIN))
+        print(f'  Gaia DR4 model d4k {_pk.version} ({_pk.path}; manifest {_pk.manifest_sha256[:12]}), self-test PASS, domain policy {_pol}')
+    elif getattr(args, 'gaia_d4k_package', None) or getattr(args, 'gaia_d4k_domain', None):
+        raise SystemExit(f'--gaia_d4k_package / --gaia_d4k_domain with Gaia model {_gaia_current().spec}: d4k is not the model in use '
+                         f'(and is never stacked with x1.165)')
+    elif getattr(args, 'gaia_field_modes', False) and _gaia_current().release == 'dr4':
+        raise SystemExit('--gaia_field_modes on Gaia DR4 needs the d4k model (the interim x1.165 has no field term)')
     if not _gaia_current().is_default:
         print(f'  Gaia model: {_gaia_current().spec}')
     if getattr(args, 'gaia_csv_override', None):
@@ -1371,6 +1392,12 @@ def main():
             raise SystemExit("Gaia model zp=l21 (default) needs the gaiadr3-zeropoint package, a bp3m dependency: "
                              "pip install gaiadr3-zeropoint (--gaia_model ...;zp=none reproduces legacy runs)")
         _gm_set_files(_copies)
+    if _gm_cur().is_d4k and not _gaia_override():
+        # 12-09 (user): Gaia DR4 model d4k -- every stage reads the d4k copy of each cone (corrected values + d4k covariance)
+        for p in gaia_csv_paths:
+            from bp3m.gaia_release import check_stamp as _gr_chk
+            _gr_chk(p, 'field Gaia table')
+        _gm_set_files([_d4k.build_copy(p) for p in gaia_csv_paths])
     if _gm_cur().zp == 'tpb' and not _gaia_override():
         # 12-02 (user): Gaia DR4 parallax = published - tentative_parallax_bias, through the same corrected-copy override as L21
         from bp3m.gaia_zp import build_copy_tpb as _tpb_build
@@ -1678,7 +1705,18 @@ def main():
                   "instrument for any obsid — skipping filter for steps 3/4.")
 
     # ── Step 2b: Gaia field modes (--gaia_field_modes; needs the images for their footprints) ──────────────
-    if getattr(args, 'gaia_field_modes', False):
+    if getattr(args, 'gaia_field_modes', False) and _gm_cur().is_d4k:
+        # 12-09: the d4k correlated field term (large kernel + curl PM field) as field modes on every d4k row of the copies in use
+        from dataclasses import replace as _dc_replace
+        from bp3m.gaia_model import set_current as _gm_setc
+        _cen = (float(np.mean([p[0] for p in args.pointings])), float(np.mean([p[1] for p in args.pointings])))
+        # the tables = the run catalogue's (the d4k copies + the Euclid focal-plane list as d4k copies, bp3m.pipeline.telescopes.gaia_tables):
+        # every d4k row of them gets modes (FieldModes.align hard-errors on a solver source with a PM missing from the file)
+        from bp3m.pipeline.telescopes import gaia_tables as _tel_tables
+        _modes = _d4k.ensure_field_modes([str(p) for p in _tel_tables(output_dir, field, [Path(p) for p in _gaia_override()])], _cen)
+        _gm_setc(_dc_replace(_gm_cur(), floor='modes', modes=str(Path(_modes).resolve())))
+        print(f'  Gaia field modes (d4k field_cov): {Path(_modes).name} -> model {_gm_cur().spec}')
+    elif getattr(args, 'gaia_field_modes', False):
         # 10-29 (user): modes only for the Gaia sources inside the working images (+ padding), not the whole Gaia box: every
         # star the solver can see (saturated / unmatched ones too), small files, ~20 s per field, cached and reused
         import glob as _glob
@@ -1725,7 +1763,8 @@ def main():
             _modes = _pf_modes(_modes, _fm_csvs, args.gaia_popfit_prior, args.gaia_popfit_key,
                                args.gaia_popfit_gp_inputs, args.gaia_corrected, inflate=args.gaia_popfit_inflate, terms=args.gaia_popfit_terms)
         _m0 = _gm_cur()
-        _gm_setc(_GMod(cov=_m0.cov, floor='modes', modes=str(Path(_modes).resolve()), zp=_m0.zp))   # absolute: later stages may run elsewhere
+        from dataclasses import replace as _dc_replace          # 12-09: keep every other field (release, inflate) of the model
+        _gm_setc(_dc_replace(_m0, cov=_m0.cov, floor='modes', modes=str(Path(_modes).resolve())))   # absolute: later stages may run elsewhere
         print(f'  Gaia field modes ({len(_imgs) if _imgs else "full table"}{" images" if _imgs else ""}): {Path(_modes).name} -> model {_gm_cur().spec}')
     from bp3m.gaia_model import require_field_modes as _gm_require_modes
     print(f'  Gaia field modes requirement: {_gm_require_modes("bp3m_run")}')     # 11-30 (user): hard error if missing

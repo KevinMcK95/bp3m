@@ -64,7 +64,8 @@ def gaia_pos_cov_mas2(sa, dt_yr, f_ra, f_dec):
     is_6p = np.isfinite(pc) & has_pm
     is_5p = has_pm & ~is_6p
     gmag = sa['gmag'].to_numpy(float) if 'gmag' in sa.columns else None
-    inflate(C, is_6p, is_5p, gmag=gmag, idx=(0, 1, 3, 4, 2))      # column order here is [ra, dec, parallax, pmra, pmdec]
+    from bp3m.gaia_model import d4k_status_of as _d4s
+    inflate(C, is_6p, is_5p, gmag=gmag, idx=(0, 1, 3, 4, 2), d4k_status=_d4s(sa))      # column order here is [ra, dec, parallax, pmra, pmdec]
 
     U = np.zeros((n, 2, 5))
     U[:, 0, 0] = 1; U[:, 0, 2] = f_ra; U[:, 0, 3] = dt_yr

@@ -62,7 +62,7 @@ _GAIA_USECOLS = {
     "pmdec", "pmdec_error", "ref_epoch", "ruwe", "pseudocolour",
     "gmag", "gmag_error", "bpmag", "bpmag_error", "rpmag", "rpmag_error",
     "bp_rp", "bp_rp_error", "astrometric_excess_noise_sig", "v3_domain",
-    "q0_sol", "q0_astrom_ok", "q0_ref_ok", "q0_clean", "q0_colour_ok", "q0_reason", "phot_class", "z_cstar", "n10", "n10_56",   # 12-03: DR4 quality q0
+    "q0_sol", "q0_astrom_ok", "q0_ref_ok", "q0_clean", "q0_colour_ok", "q0_reason", "phot_class", "z_cstar", "n10", "n10_56", "d4k_status", "d4k_flags", "d4k_n10_low_conf", "d4k_k_pmra", "d4k_k_pmdec", "d4k_k_plx",   # 12-03: DR4 quality q0
 }
 
 
@@ -143,14 +143,18 @@ def gaia_tables(data_root, field_name) -> "tuple[list[Path], str | None]":
             if not c.exists():
                 raise FileNotFoundError(f'{ENV}: Euclid Gaia list entry without its table: {c}')
             files.append(c); have.add(c.name)
-    if model == 'tpb':                          # 12-03 DR4: every table a tpb copy of its CURRENT DR4 source table (md5)
+    from bp3m.gaia_release import is_dr4_copy_tag as _dr4tag
+    if _dr4tag(model):                          # 12-03 DR4 (12-09 + d4k): every table a copy of its CURRENT DR4 source table (md5)
         from bp3m.gaia_zp import _md5 as _zp_md5
         from bp3m.gaia_release import check_stamp as _gr_chk
+        _zp_want = 'tpb' if model == 'tpb' else 'd4k'
         for f in files:
             meta = _sidecar(f)
             src = Path(str(meta.get('source', '')))
-            if meta.get('zp') != 'tpb' or meta.get('gaia_release') != 'dr4':
-                raise SystemExit(f'{ENV}: {f.name} is not a DR4 tpb copy')
+            if meta.get('zp') != _zp_want or meta.get('gaia_release') != 'dr4':
+                raise SystemExit(f'{ENV}: {f.name} is not a DR4 {_zp_want} copy')
+            if _zp_want == 'd4k':
+                __import__('bp3m.gaia_d4k', fromlist=['check_copy']).check_copy(f)
             if not src.exists() or _zp_md5(src) != meta.get('source_md5'):
                 raise SystemExit(f'{ENV}: {f.name} was not built from the current {src} (md5); rebuild it')
             _gr_chk(f, f'{ENV} table')
@@ -169,7 +173,7 @@ def gaia_tables(data_root, field_name) -> "tuple[list[Path], str | None]":
 
 def _query_box(table: Path, model) -> dict:
     """The Gaia query (centre, width, height) a table was downloaded with (<canonical stem>.query.json)."""
-    if model == 'tpb':                          # 12-03 DR4 tpb copy: its sidecar names the source table
+    if __import__('bp3m.gaia_release', fromlist=['is_dr4_copy_tag']).is_dr4_copy_tag(model):   # DR4 copy: sidecar names the source
         canon = Path(_sidecar(table)['source'])
     else:
         canon = (table.resolve().parent.parent / _sidecar(table)['source_csv']) if model else table
@@ -205,7 +209,7 @@ def _anchor_ids(table: Path, model) -> set:
     12-03 DR4: QSO vetting is unavailable on DR4 until P3 (Quaia is keyed by DR3 source_id; DR4_BP3M_DESIGN: DR4 runs use
     --no_qso_anchors), so a DR4 tpb table has no anchors file: no vetted-QSO exclusion (recorded as qso_exclusion in the info).
     An anchors file next to the DR4 source table, if one exists, is used."""
-    if model == 'tpb':
+    if __import__('bp3m.gaia_release', fromlist=['is_dr4_copy_tag']).is_dr4_copy_tag(model):
         src = Path(_sidecar(table)['source'])
         m = re.match(r'^(.*)_G[0-9.]+_gaia', src.name)
         hits = sorted(src.parent.glob(f'{m.group(1)}_qso_anchors*.csv')) if m else []

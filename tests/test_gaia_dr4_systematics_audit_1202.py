@@ -21,6 +21,9 @@ def _rel(monkeypatch, name):
     monkeypatch.setenv('BP3M_GAIA_RELEASE', name)
     monkeypatch.delenv('BP3M_GAIA_MODEL', raising=False)
     monkeypatch.delenv('BP3M_GAIA_FILES', raising=False)
+    if name == 'dr4':                           # 12-09: the DR4 default is d4k (tests/test_gaia_d4k_1209.py); these tests cover the
+        from bp3m.gaia_model import DR4_INTERIM  # interim tpb / x1.165 path, now reachable only by its explicit spec
+        monkeypatch.setenv('BP3M_GAIA_MODEL', DR4_INTERIM)
 
 
 def _table(n=4, dr4=True, seed=0):

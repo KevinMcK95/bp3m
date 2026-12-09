@@ -24,11 +24,15 @@ from .astro_utils import GAIA_SYS_DICT
 
 ENV = 'BP3M_GAIA_MODEL'
 _CHOICES = {'cov': ('fab_scalar', 'fab_mag', 'as_given'), 'floor': ('diag', 'none', 'modes'), 'modes': None,   # modes: a path
-            'zp': ('l21', 'tpb', 'none'), 'release': ('dr3', 'dr4'), 'inflate': None}
+            'zp': ('l21', 'tpb', 'd4k', 'none'), 'release': ('dr3', 'dr4'), 'inflate': None}
 # 12-02 (user): Gaia DR4 has ONE interim model until the pop-fit sessions deliver a DR4 systematics model: the published
 # covariance x inflate^2 (inflate = 1.165, the mean of DPAC's 1.03-1.3) and parallax - tentative_parallax_bias (zp=tpb).  Every
 # DR3 component (Fabricius multipliers, VB21 floor, L21, field modes, model copies / packages / kpos) is refused with DR4.
 DR4_INTERIM = 'release=dr4;zp=tpb;inflate=1.165'
+# 12-09 (user): THE DR4 model is the Gaia pop-fit session's d4k package (bp3m.gaia_d4k): corrected astrometry + d4k covariance carried
+# by the d4k copy of each cone (cov=as_given), field term by field modes (floor=modes).  DR4 default; x1.165 only by the explicit
+# DR4_INTERIM spec (reproducing / inheriting pre-12-09 runs).  d4k with any inflate is refused (never stacked).
+DR4_D4K = 'release=dr4;cov=as_given;floor=none;zp=d4k;inflate=none'
 CANONICAL = (0, 1, 2, 3, 4)          # axis positions of (ra*, dec, pmra, pmdec, parallax) in the solver's 5x5 order
 
 
@@ -45,13 +49,13 @@ class GaiaModel:
     @classmethod
     def parse(cls, spec: "str | GaiaModel | None") -> "GaiaModel":
         """'' / 'default' = the default model of the run's Gaia release (DR3: cov=fab_scalar;floor=diag;zp=l21, unchanged;
-        DR4: the interim DR4_INTERIM)."""
+        DR4: the d4k model DR4_D4K, 12-09; the interim DR4_INTERIM only by explicit spec)."""
         if isinstance(spec, GaiaModel):
             return spec
         s = (spec or '').strip()
         if s in ('', 'default'):
             from . import gaia_release as _gr
-            return cls() if _gr.current().name == 'dr3' else cls.parse(DR4_INTERIM)
+            return cls() if _gr.current().name == 'dr3' else cls.parse(DR4_D4K)
         kw = {}
         for tok in s.replace(',', ';').split(';'):
             if not tok.strip():
@@ -64,13 +68,23 @@ class GaiaModel:
             if _CHOICES[k] is not None and v not in _CHOICES[k]:
                 raise ValueError(f"gaia model spec {spec!r}: {k}={v!r} not in {_CHOICES[k]}")
             kw[k] = v
-        if kw.get('release') == 'dr4':
-            # the DR4 interim model: no DR3 component may be named (cov / floor default to as_given / none, zp must be tpb)
+        if kw.get('release') == 'dr4' and kw.get('zp', 'd4k' if 'inflate' not in kw else 'tpb') == 'd4k':
+            # 12-09: the d4k model.  Field modes (floor=modes;modes=<npz>) carry its correlated field term; nothing else may be named
+            bad = {k: v for k, v in kw.items() if (k == 'cov' and v != 'as_given') or (k == 'floor' and v not in ('none', 'modes'))}
+            if bad:
+                raise ValueError(f"gaia model spec {spec!r}: {bad} is a DR3 component; the DR4 d4k model is {DR4_D4K!r} "
+                                 f"(+ floor=modes;modes=<npz>)")
+            if kw.get('inflate', 'none') != 'none':
+                raise ValueError(f"gaia model spec {spec!r}: d4k is built on the RAW catalogue covariance; an inflate factor on top "
+                                 f"double counts (package incompatible_consumer_terms bp3m_dr4_uniform_1p165): refused")
+            kw.update(cov='as_given', zp='d4k', inflate='none'); kw.setdefault('floor', 'none')
+        elif kw.get('release') == 'dr4':
+            # the DR4 interim model (pre-12-09): no DR3 component may be named (cov / floor default to as_given / none, zp must be tpb)
             bad = {k: v for k, v in kw.items() if (k == 'cov' and v != 'as_given') or (k == 'floor' and v != 'none')
                    or (k == 'modes' and v != 'none') or (k == 'zp' and v != 'tpb')}
             if bad:
-                raise ValueError(f"gaia model spec {spec!r}: {bad} is a DR3 component; Gaia DR4 has only the interim model "
-                                 f"{DR4_INTERIM!r} (user 12-02: no DR3 correction, floor or field mode on DR4)")
+                raise ValueError(f"gaia model spec {spec!r}: {bad} is a DR3 component; Gaia DR4 has only d4k {DR4_D4K!r} and the "
+                                 f"interim {DR4_INTERIM!r} (user 12-02: no DR3 correction, floor or field mode on DR4)")
             kw.setdefault('cov', 'as_given'); kw.setdefault('floor', 'none'); kw.setdefault('zp', 'tpb')
             try:
                 f = float(kw.get('inflate', 'x'))
@@ -80,8 +94,9 @@ class GaiaModel:
                 raise ValueError(f"gaia model spec {spec!r}: inflate={f} outside [1, 3]")
             kw['inflate'] = f'{f:g}'
         else:
-            if kw.get('zp') == 'tpb':
-                raise ValueError(f"gaia model spec {spec!r}: zp=tpb (DR4 tentative_parallax_bias) needs release=dr4")
+            if kw.get('zp') in ('tpb', 'd4k'):
+                raise ValueError(f"gaia model spec {spec!r}: zp={kw['zp']} is a DR4 correction (needs release=dr4; d4k is never "
+                                 f"applied to DR3)")
             if kw.get('inflate', 'none') != 'none':
                 raise ValueError(f"gaia model spec {spec!r}: inflate is a DR4 interim key (release=dr4)")
         m = cls(**kw)
@@ -95,7 +110,8 @@ class GaiaModel:
     @property
     def spec(self) -> str:
         if self.release == 'dr4':
-            return f"release=dr4;cov={self.cov};floor={self.floor};zp={self.zp};inflate={self.inflate}"
+            return (f"release=dr4;cov={self.cov};floor={self.floor};zp={self.zp};inflate={self.inflate}"
+                    + (f";modes={self.modes}" if self.modes != 'none' else ''))
         return f"cov={self.cov};floor={self.floor};zp={self.zp}" + (f";modes={self.modes}" if self.modes != 'none' else '')
 
     @property
@@ -104,7 +120,17 @@ class GaiaModel:
 
     @property
     def is_default(self) -> bool:
-        return self == GaiaModel() or self == GaiaModel.parse(DR4_INTERIM)
+        return self == GaiaModel() or self == GaiaModel.parse(DR4_D4K)
+
+    @property
+    def is_d4k(self) -> bool:
+        return self.release == 'dr4' and self.zp == 'd4k'
+
+    @property
+    def correction_mode(self) -> str:
+        if self.release == 'dr4':
+            return 'd4k' if self.zp == 'd4k' else f'interim_x{self.inflate}'
+        return f'dr3:{self.cov}/{self.floor}/{self.zp}'
 
 
 # Runs recorded before the zp key existed (or with no gaia_model at all) used published parallaxes
@@ -188,6 +214,16 @@ def provenance() -> dict:
     pp = package_provenance()
     if pp is not None:                     # 11-20: only when a model package is in use (old-model run_configs unchanged)
         out['gaia_package'] = pp
+    m = current()
+    if m.release == 'dr4':                 # 12-09: the DR4 correction mode, unmistakably
+        out['gaia_correction_mode'] = m.correction_mode
+        if m.is_d4k:
+            from . import gaia_d4k as _d4k
+            pk = _d4k.load()
+            out['gaia_d4k'] = pk.provenance()
+            out['gaia_d4k_domain_policy'] = _d4k.domain_policy()
+            out['gaia_d4k_copies'] = _d4k.counts_of([p for p in (ov or []) if _d4k.is_copy(p)])
+            out['gaia_field_modes_required'] = field_modes_status()
     if pp is not None or (ov and model_copy() is not None):
         out['gaia_field_modes_required'] = field_modes_status()     # 11-30 (user): field modes are a requirement
     return out
@@ -267,12 +303,16 @@ def check_zp_consistency():
     m = current(); ov = override_files() or []
     if m.release == 'dr4':
         from . import gaia_release as _gr
-        bad = [p for p in ov if zp_of(p) != 'tpb']
+        bad = [p for p in ov if zp_of(p) != m.zp]
         if not ov or bad:
-            raise SystemExit(f"Gaia model zp=tpb (DR4) but the Gaia table(s) in use are not DR4 tpb-corrected copies: "
+            raise SystemExit(f"Gaia model zp={m.zp} (DR4) but the Gaia table(s) in use are not DR4 {m.zp} copies: "
                              f"{bad or 'no override set'}")
         for p in ov:
             _gr.check_stamp(p, 'Gaia table in use', 'dr4')
+        if m.is_d4k:                       # 12-09: each copy built with the loaded package, policy, inputs and current cone
+            from . import gaia_d4k as _d4k
+            for p in ov:
+                _d4k.check_copy(p)
         if model_copy() is not None:
             raise SystemExit(f"Gaia DR4: model copy {model_copy()} in use; v3 / package model copies are DR3 models")
         return
@@ -317,6 +357,10 @@ def has_field_term() -> bool:
     kernel.mid / kernel.large (v3j2cand: 'cov ... excludes the mid / large field GP'), or a v3 model copy (V3_CALIBRATION).
     Legacy models (no model copy, Fabricius factors + VB21 diagonal floor) have none."""
     from . import gaia_package as GP
+    if current().is_d4k:                   # 12-09: d4k field_cov (large kernel + curl PM field) is outside its per-source cov
+        from . import gaia_d4k as _d4k
+        terms = _d4k.load().manifest.get('terms') or []
+        return any(str(t) in ('large', 'large2.curl_matern32') for t in terms)
     if GP.active():
         terms = GP.load().manifest.get('terms') or []
         return any(str(t).startswith(('kernel.mid', 'kernel.large')) for t in terms)
@@ -351,6 +395,31 @@ def require_field_modes(stage: str) -> str:
     return s
 
 
+def resolve_inherited_d4k(m: GaiaModel, upstream_cfg, stage: str, upstream: str):
+    """12-09: a downstream stage of a d4k alignment uses the SAME d4k package (manifest + module sha256; strict load + self-test again)
+    and domain policy as recorded upstream.  A d4k model without an upstream record (and no package set) is a hard error."""
+    from . import gaia_d4k as _d4k
+    if not m.is_d4k:
+        if upstream_cfg is not None and upstream_cfg.get('gaia_d4k') is not None:
+            raise SystemExit(f"{stage}: the {upstream} alignment used d4k; this stage's model is {m.spec}")
+        return None
+    rec = (upstream_cfg or {}).get('gaia_d4k')
+    if upstream_cfg is not None and rec is None:
+        raise SystemExit(f"{stage}: Gaia model d4k but the {upstream} run_config records no gaia_d4k package")
+    pkg = _d4k.set_package(os.environ.get(_d4k.ENV_PACKAGE) or (rec or {}).get('package_dir'))
+    if rec is not None:
+        if pkg.manifest_sha256 != rec.get('manifest_sha256') or pkg.module_sha256 != rec.get('module_sha256'):
+            raise SystemExit(f"{stage}: d4k package {pkg.path} ({pkg.manifest_sha256[:12]}) is not the {upstream} alignment's "
+                             f"{rec.get('package_dir')} ({str(rec.get('manifest_sha256'))[:12]})")
+        pol = upstream_cfg.get('gaia_d4k_domain_policy') or rec.get('domain_policy')
+        env = os.environ.get(_d4k.ENV_DOMAIN)
+        if env and env != pol:
+            raise SystemExit(f"{stage}: {_d4k.ENV_DOMAIN}={env} differs from the {upstream} alignment's d4k domain policy {pol}")
+        _d4k.set_domain_policy(pol)
+    print(f"  {stage}: Gaia DR4 model d4k {pkg.version} (manifest {pkg.manifest_sha256[:12]}), domain policy {_d4k.domain_policy()}")
+    return pkg
+
+
 def resolve_inherited(cli_spec, upstream_cfg: "dict | None", stage: str, upstream: str) -> GaiaModel:
     """The model for a downstream stage (v2, pop-fits): the CLI value if given, else the one recorded in the upstream
     run_config.json.  A CLI value that differs from a recorded upstream model is a hard error (a Gaia-model change is an
@@ -374,6 +443,7 @@ def resolve_inherited(cli_spec, upstream_cfg: "dict | None", stage: str, upstrea
     else:
         m = current()                       # no upstream alignment at all
     set_current(m)
+    resolve_inherited_d4k(m, upstream_cfg, stage, upstream)       # 12-09: the upstream alignment's d4k package + domain policy
     resolve_inherited_package(upstream_cfg, stage, upstream)     # 11-20: the upstream alignment's model package (or none)
     check_zp_consistency()                  # call resolve_inherited_files BEFORE this (override files must be set)
     check_reference_domain_record(upstream_cfg, stage, upstream)
@@ -390,7 +460,26 @@ def _type_multiplier_sq(is_6p, is_5p):
     return np.where(is_6p, m6, np.where(is_5p, m5, m2))
 
 
-def inflate(C, is_6p, is_5p, gmag=None, idx=CANONICAL, model=None):
+def d4k_status_of(df):
+    """The d4k_status column of a Gaia table (d4k copies carry it), or None."""
+    return df['d4k_status'].to_numpy(object) if df is not None and 'd4k_status' in getattr(df, 'columns', ()) else None
+
+
+def _check_d4k_status(m, d4k_status, n, what):
+    """12-09: under d4k every DR4 covariance must come from a d4k copy (the caller passes its d4k_status column); under the interim
+    model a d4k copy is refused (x1.165 on top of d4k double counts)."""
+    if m.is_d4k:
+        if d4k_status is None:
+            raise SystemExit(f"Gaia DR4 model d4k ({what}): the Gaia table is not a d4k copy (no d4k_status column) -- its errors "
+                             f"would be the raw catalogue's.  Read the d4k copies (bp3m.gaia_d4k.build_copy) here (no fallback)")
+        if len(d4k_status) != n:
+            raise SystemExit(f"Gaia DR4 model d4k ({what}): d4k_status has {len(d4k_status)} rows for {n} covariances")
+    elif d4k_status is not None and any(str(v) == 'd4k' for v in d4k_status):
+        raise SystemExit(f"Gaia DR4 model {m.spec} ({what}): the table is a d4k copy; x{m.inflate_factor} on top of d4k double counts "
+                         f"(refused)")
+
+
+def inflate(C, is_6p, is_5p, gmag=None, idx=CANONICAL, model=None, d4k_status=None):
     """Apply the model's multipliers and floor to published Gaia covariances C (n, k, k), IN PLACE; returns C.
 
     idx  : positions of (ra*, dec, pmra, pmdec, parallax) along C's axes; None for a parameter C does not carry
@@ -399,8 +488,11 @@ def inflate(C, is_6p, is_5p, gmag=None, idx=CANONICAL, model=None):
     """
     m = current() if model is None else GaiaModel.parse(model)
     C = np.asarray(C)
-    if m.release == 'dr4':          # 12-02 interim: every published (co)variance x inflate^2, no floor, nothing else
-        C *= m.inflate_factor ** 2
+    if m.release == 'dr4':
+        _check_d4k_status(m, d4k_status, len(C), 'inflate')
+        if m.is_d4k:                # 12-09: the d4k copy's *_error / *_corr ARE the model covariance (cov=as_given): nothing added
+            return C
+        C *= m.inflate_factor ** 2  # 12-02 interim: every published (co)variance x inflate^2, no floor, nothing else
         return C
     if m.cov == 'fab_scalar':
         C *= _type_multiplier_sq(is_6p, is_5p)[:, None, None]
@@ -423,14 +515,15 @@ def inflate(C, is_6p, is_5p, gmag=None, idx=CANONICAL, model=None):
     return C
 
 
-def inflate_pm_sigma(sig_pmra, sig_pmdec, is_6p, has_pm, gmag=None, model=None):
+def inflate_pm_sigma(sig_pmra, sig_pmdec, is_6p, has_pm, gmag=None, model=None, d4k_status=None):
     """Per-star inflated PM sigmas sqrt(mult^2 sigma^2 + floor^2) for diagnostics that only use the PM diagonal
     (cross-match pulls).  Rows without a PM keep their raw sigma."""
     m = current() if model is None else GaiaModel.parse(model)
     sig_pmra = np.asarray(sig_pmra, float); sig_pmdec = np.asarray(sig_pmdec, float)
     has_pm = np.asarray(has_pm, bool); is_6p = np.asarray(is_6p, bool)
     if m.release == 'dr4':
-        f = m.inflate_factor
+        _check_d4k_status(m, d4k_status, len(sig_pmra), 'inflate_pm_sigma')
+        f = 1.0 if m.is_d4k else m.inflate_factor
         return np.where(has_pm, f * sig_pmra, sig_pmra), np.where(has_pm, f * sig_pmdec, sig_pmdec)
     if m.cov == 'fab_scalar':
         mult = np.where(is_6p, GAIA_SYS_DICT['mult_6p'], np.where(has_pm, GAIA_SYS_DICT['mult_5p'], GAIA_SYS_DICT['mult_2p']))
@@ -484,7 +577,8 @@ class FieldModes:
         """Every QSO BP3M anchors to must be absent from the mode conditioning set (no double counting)."""
         a = set(int(i) for i in anchor_ids)
         bad = a - set(int(i) for i in self.qso_excluded)
-        if bad and self.meta.get('model') != 'vb21':
+        # vb21 / d4k (12-09): unconditioned kernels (no QSO conditioning set), so an anchor cannot count twice
+        if bad and self.meta.get('model') not in ('vb21', 'd4k'):
             raise SystemExit(f"{self.path}: {len(bad)} BP3M QSO anchors are not in qso_excluded (they would count twice), "
                              f"e.g. {sorted(bad)[:5]}")
 
@@ -660,6 +754,24 @@ def apply_reference_domain(df, what: str = 'Gaia reference stars'):
     if 'q0_ref_ok' in df.columns or _gr_rd.current().name == 'dr4':
         from .gaia_quality import ref_ok as _q0_ref_ok
         drop = ~_q0_ref_ok(df, what) if len(df) else np.zeros(0, bool)
+        # 12-09: d4k -- 6p rows the model may not be used on (corrupt G / not main AGIS, input unavailable in the archive, outside the
+        # calibration domain with the default policy) carry no Gaia astrometry either; a d4k run on a non-d4k table is a hard error
+        if current().is_d4k:
+            if 'd4k_status' not in df.columns:
+                raise SystemExit(f"{what}: Gaia DR4 model d4k but the table is not a d4k copy (no d4k_status column)")
+            # pandas >= 3 keeps missing values missing under astype(str): map them to 'nan' explicitly (2p_flagged rows)
+            _st = np.array([v if isinstance(v, str) else 'nan' for v in df['d4k_status'].to_numpy(object)], dtype=str)
+            _d4x = np.char.startswith(_st, 'excluded')
+            _sol0 = df['q0_sol'].astype(str).to_numpy() if 'q0_sol' in df.columns else np.full(len(df), '')
+            _bad = ~np.isin(_st, ('d4k', '2p', 'nan')) & ~_d4x
+            if _bad.any():
+                raise SystemExit(f"{what}: unknown d4k_status values {sorted(set(_st[_bad]))[:5]}")
+            _miss = (_st == 'nan') & (_sol0 != '2p_flagged')
+            if _miss.any():
+                raise SystemExit(f"{what}: {int(_miss.sum())} rows without a d4k_status that are not 2p_flagged rows")
+            print(f"    Gaia DR4 d4k ({what}): {int((_st == 'd4k').sum())} d4k rows, {int((_d4x & ~drop).sum())} more rows dropped "
+                  f"by d4k ({ {k: int(v) for k, v in zip(*np.unique(_st[_d4x], return_counts=True))} })")
+            drop = drop | _d4x
         df['gaia_astrometry_dropped'] = drop
         if drop.any():
             cols = [c for c in DOMAIN_BLANK_COLS if c in df.columns]

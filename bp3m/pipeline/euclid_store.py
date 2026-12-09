@@ -163,9 +163,11 @@ def _propagate(G, mjd_mid, pos_km):
     sg = np.sqrt(G.ra_error.to_numpy(float) ** 2 + (G.pmra_error.to_numpy(float) * dt) ** 2
                  + (G.parallax_error.to_numpy(float) * np.hypot(Pa, Pd)) ** 2)
     from bp3m.gaia_release import table_release as _trel
-    if _trel(G) == 'dr4':                       # 12-02: DR4 interim x 1.165 (init weights only)
-        from bp3m.gaia_model import GaiaModel, DR4_INTERIM
-        sg = sg * GaiaModel.parse(DR4_INTERIM).inflate_factor
+    if _trel(G) == 'dr4':                       # init weights only: 12-09 d4k (table errors as given) / explicit interim x 1.165
+        from bp3m.gaia_model import GaiaModel, DR4_INTERIM, current as _gm_cur, d4k_status_of as _d4s, _check_d4k_status
+        _m = _gm_cur() if _gm_cur().release == 'dr4' else GaiaModel.parse(DR4_INTERIM)
+        _check_d4k_status(_m, _d4s(G), len(G), 'Euclid store init weights')
+        sg = sg * (1.0 if _m.is_d4k else _m.inflate_factor)
     return gra, gde, sg
 
 

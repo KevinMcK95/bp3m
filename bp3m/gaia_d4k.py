@@ -1,0 +1,710 @@
+"""Gaia DR4 noise / systematics model d4k in BP3M (user 12-09: d4k replaces the interim x1.165 as THE DR4 Gaia model).
+
+The model is consumed ONLY through its package (pop_fit_review/freeze_d4k_<version>/, schema d4k-pkg-1), never re-implemented:
+  - the package directory is a REQUIRED setting (--gaia_d4k_package or env BP3M_GAIA_D4K_PACKAGE): no default, no fallback;
+  - load() checks SHA256SUMS (every listed file, the manifest included), pins the manifest sha256 per version (PINNED), then imports
+    the package's OWN d4k.py by path (after its sha256 check) and runs its strict loader d4k.load (manifest keys / terms / frame / sha256
+    of every file + the self-test on the package test table at the manifest tolerances).  Unknown schema / model id / version = refused;
+  - version, manifest and module sha256, the domain policy and the self-test residuals go into run_config (provenance()).
+
+Per-source inputs: the sidecar <stem>_gaia_d4kin_v2.parquet + .json next to each DR4 cone (d4kin_1208/scripts/build_d4kin_v2.py):
+n10 / d_nn (all gaia_source rows within 10"), scan_sig35 / scan_nots (spurious_signal), ipd_gof_harmonic_phase, d4k_eligible,
+corrupt_G, n10 domain flags.  Every other input comes from the cone itself (float64), is_qso = gaia_crf_source (Gaia-CRF4, DR4 sidecar).
+A missing sidecar, a sidecar of another cone, a cone row absent from it, or a NaN input not listed by the sidecar's .unavailable.csv is a
+HARD ERROR (no defaults, no fallback to x1.165).
+
+Rows (README "Order of operations"; user decisions 12-09 D1-D4):
+  d4k                    main-AGIS 6p (astrometric_params 95, astro_pipeline 3, quality_flag 0, not corrupt_G), inside the domain:
+                         parallax = parallax - tentative_parallax_bias - mean_plx - zp_star;  pm = pm - mean_pm  (CATALOGUE frame: Gaia's
+                         glide G0 is KEPT -- BP3M's DR4 QSO anchors carry the same G0 as their secular-aberration prior, 5.83 uas/yr toward
+                         (268.5, -32.2) deg = d4k_frame.json G0);  5x5 covariance = catalogue position block, d4k (pmra, pmdec, parallax)
+                         block, position x (pm, plx) cross terms x k_c (README "5D propagation").  Encoded back into *_error / *_corr.
+  2p                     astrometric_params 3: catalogue position errors, no d4k and no x1.165 (position anchors).
+  excluded_*             6p rows that may not be references: corrupt_G / not main AGIS (d4k refuses them), an input the archive does not
+                         have (listed by the sidecar; D2), or OUTSIDE the d4k calibration domain (any d4k.FLAG_OUT_OF_DOMAIN bit: G range,
+                         n10 > 137, star RUWE, multi-peak, visibility periods; D3/D4, user rule 11-11).  The ROW is kept (matching,
+                         photometry) with its catalogue values; bp3m.gaia_model.apply_reference_domain blanks its Gaia astrometry.
+                         Domain policy 'keep_flagged' (recorded, non-default) keeps out-of-domain rows as d4k references instead.
+  80 <= n10 <= 137       d4k rows, low confidence: column d4k_n10_low_conf, counted.
+
+Correlated field term (d4k.field_cov: large kernel + curl PM field) -> Gaia field modes (bp3m.gaia_model.FieldModes, floor=modes):
+M = 0 (d4k gives the kernel unconditioned), W = Nystroem projection of each kernel on an inducing grid (per kernel, amplitude-
+separable), truncated at 99.9 % of the trace, R = the exact per-source 3x3 remainder (marginals exact).  Checked against the exact
+field_cov on a random subsample: max |K - K_modes| / max |K| > MODE_TOL (1e-3) is a hard error.
+
+Public API for code outside BP3M (ground x,y calibration, Roman, Rubin): reference_table(cone) and propagate(df, t_jyear, tele_xyz)."""
+from __future__ import annotations
+
+import datetime
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+ENV_PACKAGE = 'BP3M_GAIA_D4K_PACKAGE'
+ENV_DOMAIN = 'BP3M_GAIA_D4K_DOMAIN'
+DOMAIN_POLICIES = ('exclude', 'keep_flagged')
+DEFAULT_DOMAIN = 'exclude'                      # user 12-09 (D3 / D4; standing rule 11-11)
+SCHEMA = 'd4k-pkg-1'
+MODEL_ID = 'd4k'
+# version -> manifest sha256 of the ONE package directory BP3M is integrated and tested against.  A new release (1.0) = one line
+# here after tests/test_gaia_d4k_1209.py passes on it.  Anything else is refused.
+PINNED = {'0.9.0-provisional': 'babbc03041865c8684969af8a3d01ee0a5a16875b90745c838aac85f3737b2e4'}
+SIDECAR_SUFFIX = '_gaia_d4kin_v2'
+SIDECAR_DEFS = 'pre-manifest 12-08 v2'
+COPY_TAG = 'd4k'
+BUILD_VERSION = 1
+MODE_TOL = 1e-3
+MODES_VERSION = 1
+LOW_CONF_N10 = (80, 137)
+P5 = ('ra', 'dec', 'pmra', 'pmdec', 'parallax')       # BP3M 5x5 order (ra*, dec, pmra, pmdec, parallax)
+CORR_COLS = {(0, 1): 'ra_dec_corr', (0, 2): 'ra_pmra_corr', (0, 3): 'ra_pmdec_corr', (0, 4): 'ra_parallax_corr',
+             (1, 2): 'dec_pmra_corr', (1, 3): 'dec_pmdec_corr', (1, 4): 'dec_parallax_corr',
+             (2, 3): 'pmra_pmdec_corr', (2, 4): 'parallax_pmra_corr', (3, 4): 'parallax_pmdec_corr'}
+ERR_COLS = ('ra_error', 'dec_error', 'pmra_error', 'pmdec_error', 'parallax_error')
+SIDE_ONLY = ('n10', 'd_nn', 'scan_sig35', 'scan_nots')          # always from the sidecar (derived inputs)
+SIDE_FILL = ('ipd_gof_harmonic_phase',)                          # from the sidecar when the cone lacks the column
+STATUS_D4K, STATUS_2P = 'd4k', '2p'
+D4K_COLS = ('d4k_status', 'd4k_flags', 'd4k_flag_names', 'd4k_n10', 'd4k_n10_low_conf', 'd4k_k_pmra', 'd4k_k_pmdec', 'd4k_k_plx')
+
+
+class D4KError(SystemExit):
+    pass
+
+
+def _sha(p) -> str:
+    h = hashlib.sha256()
+    with open(p, 'rb') as f:
+        for b in iter(lambda: f.read(1 << 22), b''):
+            h.update(b)
+    return h.hexdigest()
+
+
+def _md5(p) -> str:
+    h = hashlib.md5()
+    with open(p, 'rb') as f:
+        for b in iter(lambda: f.read(1 << 22), b''):
+            h.update(b)
+    return h.hexdigest()
+
+
+# ── package ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+def package_dir(path=None) -> Path:
+    p = path or os.environ.get(ENV_PACKAGE)
+    if not p:
+        raise D4KError(f'Gaia DR4 model d4k: package directory required (--gaia_d4k_package PATH or {ENV_PACKAGE}); '
+                       f'no default, no fallback to the interim x1.165')
+    p = Path(p).resolve()
+    if not (p / 'manifest.json').is_file() or not (p / 'SHA256SUMS').is_file():
+        raise D4KError(f'{p}: not a d4k package (manifest.json / SHA256SUMS missing)')
+    return p
+
+
+def _check_sums(d: Path) -> dict:
+    sums = {}
+    for line in (d / 'SHA256SUMS').read_text().splitlines():
+        if line.strip():
+            h, n = line.split(None, 1)
+            sums[n.strip()] = h
+    if 'manifest.json' not in sums:
+        raise D4KError(f'{d}/SHA256SUMS does not list manifest.json')
+    for n, h in sums.items():
+        f = d / n
+        if not f.is_file():
+            raise D4KError(f'{d}: {n} listed in SHA256SUMS is missing')
+        if _sha(f) != h:
+            raise D4KError(f'{d}: {n} sha256 differs from SHA256SUMS (modified package)')
+    return sums
+
+
+class Package:
+    """A verified d4k package: .V (the package's own d4k.py), .m (V.load result, self-test done)."""
+
+    def __init__(self, path, self_test: bool = True):
+        d = package_dir(path)
+        sums = _check_sums(d)
+        M = json.loads((d / 'manifest.json').read_text())
+        if M.get('schema_version') != SCHEMA or M.get('model_id') != MODEL_ID or M.get('data_release') != 'DR4':
+            raise D4KError(f'{d}: schema {M.get("schema_version")!r} / model {M.get("model_id")!r} / release {M.get("data_release")!r} '
+                           f'is not a package this consumer implements ({SCHEMA}, {MODEL_ID}, DR4)')
+        ver = str(M.get('version'))
+        man_sha = sums['manifest.json']
+        if ver not in PINNED:
+            raise D4KError(f'{d}: d4k version {ver!r} is not integrated in BP3M (pinned: {sorted(PINNED)}); add its manifest sha256 to '
+                           f'bp3m.gaia_d4k.PINNED after tests/test_gaia_d4k_1209.py passes on it')
+        if PINNED[ver] != man_sha:
+            raise D4KError(f'{d}: manifest sha256 {man_sha} is not the pinned d4k {ver} manifest {PINNED[ver]}')
+        mod = d / 'd4k.py'
+        if sums.get('d4k.py') != _sha(mod) or M['files'].get('d4k.py') != sums.get('d4k.py'):
+            raise D4KError(f'{d}: d4k.py sha256 does not match SHA256SUMS / manifest')
+        spec = importlib.util.spec_from_file_location(f'bp3m_d4k_{man_sha[:16]}', mod)
+        V = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(V)
+        for a in ('load', 'evaluate', 'field_cov', 'PERM', 'POP', 'FLAG_OUT_OF_DOMAIN', 'FLAG_N10', 'FLAG_NAMES', 'INPUTS', 'NAN_OK', 'ModelError'):
+            if not hasattr(V, a):
+                raise D4KError(f'{mod}: no {a} (not the d4k API this consumer implements)')
+        if list(V.POP) != ['pmra', 'pmdec', 'plx']:
+            raise D4KError(f'{mod}: pop order {V.POP} != (pmra, pmdec, plx)')
+        try:
+            m = V.load(str(d), self_test=self_test)
+        except V.ModelError as ex:
+            raise D4KError(f'd4k package {d} REFUSED by its strict loader: {ex}') from None
+        thr = m['domain']['flag_thresholds']
+        if int(round(float(thr['n10_max']))) != LOW_CONF_N10[1]:
+            raise D4KError(f'{d}: n10 flag threshold {thr["n10_max"]} is not the 137 this consumer was written for')
+        self.path, self.V, self.m, self.manifest = d, V, m, M
+        self.version, self.manifest_sha256, self.module_sha256 = ver, man_sha, sums['d4k.py']
+        self.self_test = m.get('self_test')
+
+    @property
+    def tag(self) -> str:
+        return f'{MODEL_ID}_{self.version}'
+
+    def provenance(self) -> dict:
+        M = self.manifest
+        return dict(model_id=MODEL_ID, version=self.version, status=M.get('status'), package_dir=str(self.path),
+                    manifest_sha256=self.manifest_sha256, module_sha256=self.module_sha256, params_sha256=M['files'].get(M['params_file']),
+                    frame_id=M['frame']['id'], parallax_zp_id=M['parallax_zp']['id'], data_release='DR4', ref_epoch=2017.5,
+                    frame_choice='catalogue frame: pm_corr = pm - mean_pm (Gaia glide G0 kept; BP3M DR4 QSO anchors expect G0)',
+                    terms=list(M['terms']), self_test=self.self_test, domain_policy=domain_policy(),
+                    incompatible_consumer_terms=sorted(M.get('incompatible_consumer_terms', {})))
+
+    def key(self) -> str:
+        return f'{self.tag}|manifest={self.manifest_sha256}|module={self.module_sha256}|domain={domain_policy()}'
+
+
+_CACHE: dict = {}
+
+
+def load(path=None, self_test: bool = True) -> Package:
+    d = package_dir(path)
+    k = (str(d), bool(self_test))
+    if k not in _CACHE:
+        _CACHE[k] = Package(d, self_test=self_test)
+    return _CACHE[k]
+
+
+def set_package(path) -> Package:
+    pkg = load(path)
+    os.environ[ENV_PACKAGE] = str(pkg.path)
+    return pkg
+
+
+def active() -> bool:
+    return bool(os.environ.get(ENV_PACKAGE))
+
+
+def domain_policy() -> str:
+    v = os.environ.get(ENV_DOMAIN) or DEFAULT_DOMAIN
+    if v not in DOMAIN_POLICIES:
+        raise D4KError(f'{ENV_DOMAIN}={v!r}: not one of {DOMAIN_POLICIES}')
+    return v
+
+
+def set_domain_policy(v: "str | None") -> str:
+    v = v or DEFAULT_DOMAIN
+    if v not in DOMAIN_POLICIES:
+        raise D4KError(f'--gaia_d4k_domain {v!r}: not one of {DOMAIN_POLICIES}')
+    os.environ[ENV_DOMAIN] = v
+    return v
+
+
+# ── sidecar ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+def sidecar_path(cone) -> Path:
+    c = Path(cone)
+    if not c.name.endswith('_gaia.csv'):
+        raise D4KError(f'{c}: not a DR4 cone (<stem>_gaia.csv)')
+    return c.parent / (c.name[:-len('_gaia.csv')] + SIDECAR_SUFFIX + '.parquet')
+
+
+def read_sidecar(cone) -> "tuple[pd.DataFrame, dict, set]":
+    """(sidecar rows indexed by source_id, its JSON, source_ids the builder listed as unavailable in the archive).  Hard errors: missing
+    files, another cone's sidecar, wrong definitions, id integrity."""
+    cone = Path(os.path.abspath(cone))           # NOT resolved: the sidecar lives next to the path given (links allowed)
+    sp = sidecar_path(cone)
+    sj = Path(str(sp)[:-len('.parquet')] + '.json')
+    if not sp.is_file() or not sj.is_file():
+        raise D4KError(f'Gaia DR4 d4k inputs missing for {cone.name}: {sp.name} (+ .json) not found; build it with '
+                       f'd4kin_1208/scripts/build_d4kin_v2.py cache {cone} (no fallback)')
+    meta = json.loads(sj.read_text())
+    if not str(meta.get('definitions_version', '')).startswith(SIDECAR_DEFS) or meta.get('mode') != 'cache':
+        raise D4KError(f'{sj.name}: definitions {meta.get("definitions_version")!r} / mode {meta.get("mode")!r}; need {SIDECAR_DEFS!r} cache mode')
+    if Path(meta.get('input', '')).resolve() != cone.resolve():
+        raise D4KError(f'{sj.name}: built from {meta.get("input")}, not {cone}')
+    if Path(meta.get('output', '')).name != sp.name:
+        raise D4KError(f'{sj.name}: records output {meta.get("output")}, not {sp.name}')
+    S = pd.read_parquet(sp)
+    sid = S['source_id'].to_numpy()
+    if sid.dtype != np.int64 or len(np.unique(sid)) != len(sid) or not (sid % 128 == 0).all() or (sid <= 0).any():
+        raise D4KError(f'{sp.name}: source_id integrity (int64, unique, % 128 == 0)')
+    if int(meta.get('n_rows', -1)) != len(S):
+        raise D4KError(f'{sp.name}: {len(S)} rows, the JSON records {meta.get("n_rows")}')
+    unav = set()
+    uf = meta.get('unavailable_file')
+    if uf:
+        up = sp.parent / Path(uf).name
+        if not up.is_file():
+            raise D4KError(f'{sj.name}: unavailable list {up.name} missing')
+        U = pd.read_csv(up, dtype={'source_id': np.int64})
+        unav = set(int(i) for i in U['source_id'])
+    return S.set_index('source_id'), meta, unav
+
+
+# ── evaluation on a DR4 table ────────────────────────────────────────────────────────────────────────────────────────────────
+def _cov5_from_cols(df) -> np.ndarray:
+    n = len(df)
+    s = np.stack([df[c].to_numpy(float) for c in ERR_COLS], 1)
+    C = np.zeros((n, 5, 5))
+    for i in range(5):
+        C[:, i, i] = s[:, i] ** 2
+    for (i, j), c in CORR_COLS.items():
+        v = df[c].to_numpy(float) * s[:, i] * s[:, j]
+        C[:, i, j] = C[:, j, i] = v
+    return C
+
+
+def _is_qso(df, cone) -> np.ndarray:
+    if 'gaia_crf_source' in df.columns:
+        v = df['gaia_crf_source']
+    else:
+        from . import gaia_dr4_inputs as GI
+        ex, _, _ = GI.load_sidecar(Path(cone))
+        ex = ex.set_index('source_id')
+        miss = ~df['source_id'].isin(ex.index)
+        if miss.any():
+            raise D4KError(f'{Path(cone).name}: {int(miss.sum())} rows not in the DR4 extra sidecar (gaia_crf_source)')
+        if 'gaia_crf_source' not in ex.columns:
+            raise D4KError(f'{Path(cone).name}: DR4 extra sidecar has no gaia_crf_source (is_qso; no default)')
+        v = ex['gaia_crf_source'].reindex(df['source_id'].to_numpy())
+    from .gaia_dr4_inputs import _bool
+    return _bool(pd.Series(v).fillna(False).to_numpy(), 'gaia_crf_source')
+
+
+def correct(df: pd.DataFrame, cone, pkg: "Package | None" = None, policy: "str | None" = None) -> "tuple[pd.DataFrame, dict]":
+    """d4k on the rows of a DR4 cone-format table read from `cone` (the cone itself, read with pd.read_csv or gaia_quality.read_gaia_csv;
+    2p_flagged rows allowed).  Returns (corrected copy, counts).  See the module docstring for the row rules."""
+    pkg = pkg or load()
+    policy = policy or domain_policy()
+    if policy not in DOMAIN_POLICIES:
+        raise D4KError(f'd4k domain policy {policy!r} not in {DOMAIN_POLICIES}')
+    V = pkg.V
+    for c in ('d4k_status', 'zp_tpb', 'zp_l21', 'parallax_orig'):
+        if c in df.columns:
+            raise D4KError(f'{Path(cone).name}: table already carries {c} (corrected copy): d4k is applied to the catalogue values only, once')
+    if 'gaia_release' in df.columns and set(df['gaia_release'].dropna().astype(str).str.lower()) - {'dr4'}:
+        raise D4KError(f'{Path(cone).name}: d4k is a Gaia DR4 model; this table is not DR4 (refused)')
+    ep = pd.to_numeric(df['ref_epoch'], errors='coerce').to_numpy(float) if 'ref_epoch' in df.columns else None
+    if ep is None or (np.isfinite(ep) & (np.abs(ep - 2017.5) > 1e-9)).any():
+        raise D4KError(f'{Path(cone).name}: ref_epoch must be the DR4 2017.5 on every row (never re-epoched)')
+    S, smeta, unav = read_sidecar(cone)
+    df = df.reset_index(drop=True).copy()
+    sid = df['source_id'].to_numpy()
+    if sid.dtype != np.int64:
+        raise D4KError(f'{Path(cone).name}: source_id must be int64')
+    miss = ~np.isin(sid, S.index.to_numpy())
+    if miss.any():
+        raise D4KError(f'{Path(cone).name}: {int(miss.sum())} rows absent from {sidecar_path(cone).name} (stale sidecar; rebuild)')
+    Sx = S.reindex(sid)
+    n = len(df)
+    ap = pd.to_numeric(df['astrometric_params'], errors='coerce').to_numpy()
+    if (ap != Sx['astrometric_params'].to_numpy()).any():
+        raise D4KError(f'{Path(cone).name}: astrometric_params differ between the cone and the d4k sidecar')
+    six = ap == 95
+    two = ap == 3
+    if (~six & ~two).any():
+        raise D4KError(f'{Path(cone).name}: {int((~six & ~two).sum())} rows neither 2p (3) nor 6p (95)')
+    elig_rule = six & (pd.to_numeric(df['astro_pipeline']).to_numpy() == 3) & (pd.to_numeric(df['quality_flag']).to_numpy() == 0) \
+        & ~Sx['corrupt_G'].to_numpy(bool)
+    elig = Sx['d4k_eligible'].to_numpy(bool)
+    if (elig != elig_rule).any():
+        raise D4KError(f'{Path(cone).name}: sidecar d4k_eligible differs from the rule on {int((elig != elig_rule).sum())} rows')
+    status = np.where(two, STATUS_2P, 'excluded_not_eligible').astype(object)
+    status[six & Sx['corrupt_G'].to_numpy(bool)] = 'excluded_corrupt_G'
+    # inputs: the cone (float64) except the sidecar-only derived columns
+    data = {}
+    for k in V.INPUTS:
+        if k == 'source_id':
+            data[k] = sid
+        elif k == 'is_qso':
+            data[k] = _is_qso(df, cone)
+        elif k == 'astrometric_params_solved':
+            data[k] = ap.astype(float)
+        elif k == 'phot_g_mean_mag':
+            data[k] = df['gmag'].to_numpy(float)
+        elif k in SIDE_ONLY or (k in SIDE_FILL and k not in df.columns):
+            data[k] = Sx[k].to_numpy(float)
+        elif k in df.columns:
+            data[k] = pd.to_numeric(df[k], errors='coerce').to_numpy(float)
+        else:
+            raise D4KError(f'{Path(cone).name}: d4k input {k!r} missing from the cone and the sidecar (no default)')
+    if not (Sx['n10'][six].to_numpy(float) >= 0).all():
+        raise D4KError(f'{Path(cone).name}: 6p rows without n10 in the sidecar')
+    # D2: an input the ARCHIVE does not have (listed by the builder) -> excluded; any other NaN -> hard error
+    bad = np.zeros(n, bool)
+    q = data['is_qso']
+    for k in V.INPUTS:
+        if k in ('source_id', 'is_qso') or k in V.NAN_OK:
+            continue
+        b = ~np.isfinite(np.asarray(data[k], float))
+        if k == 'ipd_gof_harmonic_amplitude':
+            b &= ~q
+        bad |= b
+    bad &= elig
+    if bad.any():
+        listed = np.isin(sid, np.fromiter(unav, np.int64, len(unav))) if unav else np.zeros(n, bool)
+        if (bad & ~listed).any():
+            raise D4KError(f'{Path(cone).name}: {int((bad & ~listed).sum())} d4k-eligible rows with a non-finite input that the sidecar does '
+                           f'not list as unavailable (first {sid[bad & ~listed][:5].tolist()}): hard error (no fallback)')
+        status[bad] = 'excluded_input_unavailable'
+    ev = elig & ~bad
+    flags = np.zeros(n, np.int64)
+    out = {}
+    if ev.any():
+        sub = {k: (np.asarray(v)[ev]) for k, v in data.items()}
+        try:
+            o = V.evaluate(pkg.m, sub)                       # colour_rule = 'calibration' (decided 12-08)
+        except V.ModelError as ex:
+            raise D4KError(f'{Path(cone).name}: d4k.evaluate refused: {ex}') from None
+        flags[ev] = o['flags']
+        ood = np.zeros(n, bool); ood[ev] = o['out_of_domain']
+        use = ev & ~ood if policy == 'exclude' else ev
+        status[ev & ood & (policy == 'exclude')] = 'excluded_domain'
+        status[use] = STATUS_D4K
+        # corrected astrometry + 5x5 on the rows used
+        u_in_ev = use[ev]
+        idx = np.flatnonzero(use)
+        S5 = _cov5_from_cols(df.iloc[idx])
+        kpop = np.exp(o['logk'][pkg.V.PERM]).T[u_in_ev]       # (m, 3) pop order (pmra, pmdec, plx)
+        C5 = np.zeros_like(S5)
+        C5[:, :2, :2] = S5[:, :2, :2]
+        C5[:, 2:, 2:] = o['cov'][u_in_ev]
+        C5[:, :2, 2:] = S5[:, :2, 2:] * kpop[:, None, :]
+        C5[:, 2:, :2] = np.transpose(C5[:, :2, 2:], (0, 2, 1))
+        ev_pos = np.flatnonzero(ev)
+        out = dict(o=o, ev=ev, use=use, idx=idx, C5=C5, kpop=kpop, u_in_ev=u_in_ev, ev_pos=ev_pos)
+    # write the table
+    for c in ('parallax', 'pmra', 'pmdec'):
+        df[f'{c}_orig'] = df[c].to_numpy(float)
+    for c in ERR_COLS + tuple(CORR_COLS.values()):
+        df[f'{c}_cat'] = df[c].to_numpy(float)
+    df['d4k_mean_pmra'] = np.nan; df['d4k_mean_pmdec'] = np.nan; df['d4k_mean_plx'] = np.nan; df['d4k_zp_star'] = np.nan
+    df['zp_tpb'] = np.nan
+    df['d4k_k_pmra'] = np.nan; df['d4k_k_pmdec'] = np.nan; df['d4k_k_plx'] = np.nan
+    for c in ('pmra', 'pmdec', 'plx'):
+        df[f'd4k_floor2_{c}'] = np.nan; df[f'd4k_crowd2_{c}'] = np.nan
+    if out:
+        o, idx, uin = out['o'], out['idx'], out['u_in_ev']
+        df.loc[idx, 'parallax'] = o['plx_corr'][uin]
+        df.loc[idx, 'pmra'] = o['pmra_corr'][uin]
+        df.loc[idx, 'pmdec'] = o['pmdec_corr'][uin]
+        df.loc[idx, 'zp_tpb'] = data['tentative_parallax_bias'][idx]
+        df.loc[idx, 'd4k_mean_pmra'] = o['mean'][uin, 0]; df.loc[idx, 'd4k_mean_pmdec'] = o['mean'][uin, 1]
+        df.loc[idx, 'd4k_mean_plx'] = o['mean'][uin, 2]; df.loc[idx, 'd4k_zp_star'] = o['zp_star'][uin]
+        df.loc[idx, 'd4k_k_pmra'] = out['kpop'][:, 0]; df.loc[idx, 'd4k_k_pmdec'] = out['kpop'][:, 1]; df.loc[idx, 'd4k_k_plx'] = out['kpop'][:, 2]
+        for j, c in enumerate(('plx', 'pmra', 'pmdec')):                 # calibration order of floor2 / crowd2
+            df.loc[idx, f'd4k_floor2_{c}'] = o['floor2'][j][uin]; df.loc[idx, f'd4k_crowd2_{c}'] = o['crowd2'][j][uin]
+        C5 = out['C5']
+        sg = np.sqrt(np.diagonal(C5, axis1=1, axis2=2))
+        for i, c in enumerate(ERR_COLS):
+            df.loc[idx, c] = sg[:, i]
+        for (i, j), c in CORR_COLS.items():
+            df.loc[idx, c] = C5[:, i, j] / (sg[:, i] * sg[:, j])
+    n10 = Sx['n10'].to_numpy(float)
+    df['d4k_status'] = status
+    df['d4k_flags'] = flags
+    df['d4k_flag_names'] = [';'.join(V.flag_names(f)) if f else '' for f in flags]
+    df['d4k_n10'] = np.where(six, n10, np.nan)
+    df['d4k_n10_low_conf'] = six & (n10 >= LOW_CONF_N10[0]) & (n10 <= LOW_CONF_N10[1])
+    df['gaia_model'] = f'release=dr4;zp=d4k;d4k={pkg.version}'
+    counts = summarize(df, V)
+    counts['sidecar'] = sidecar_path(cone).name
+    counts['sidecar_sha256'] = _sha(sidecar_path(cone))
+    counts['n_unavailable_listed'] = len(unav)
+    if out:
+        k_d4k = out['kpop']
+        k_cat = np.sqrt(np.diagonal(out['C5'], axis1=1, axis2=2))[:, 2:] / np.stack(
+            [df.loc[out['idx'], c + '_cat'].to_numpy(float) for c in ('pmra_error', 'pmdec_error', 'parallax_error')], 1)
+        counts['median_k_pmra_pmdec_plx'] = [float(np.median(k_d4k[:, j])) for j in range(3)]
+        counts['median_sigma_ratio_vs_catalogue_pmra_pmdec_plx'] = [float(np.median(k_cat[:, j])) for j in range(3)]
+        counts['interim_factor_replaced'] = 1.165
+    return df, counts
+
+
+def summarize(df, V=None) -> dict:
+    st = df['d4k_status'].astype(str)
+    six = st != STATUS_2P
+    c = {'n_rows': int(len(df)), 'n_2p': int((~six).sum()), 'n_6p': int(six.sum()),
+         'status': {k: int(v) for k, v in st.value_counts().items()}}
+    n6 = max(int(six.sum()), 1)
+    c['frac_of_6p'] = {k: v / n6 for k, v in c['status'].items() if k != STATUS_2P}
+    c['n_n10_low_conf_d4k'] = int((df['d4k_n10_low_conf'].to_numpy(bool) & (st == STATUS_D4K)).sum())
+    if V is not None:
+        f = df['d4k_flags'].to_numpy(np.int64)
+        c['flag_counts_evaluated'] = {nm: int(((f & b) > 0).sum()) for b, nm in V.FLAG_NAMES.items()}
+        dom = st == 'excluded_domain'
+        c['excluded_domain_by_flag'] = {nm: int((((f & b) > 0) & dom).sum()) for b, nm in V.FLAG_NAMES.items()
+                                        if b & V.FLAG_OUT_OF_DOMAIN}
+    return c
+
+
+# ── corrected copy (the table every BP3M stage reads through the Gaia override) ─────────────────────────────────────────────
+def copy_path(cone, pkg: "Package | None" = None, policy: "str | None" = None) -> Path:
+    pkg = pkg or load(); policy = policy or domain_policy()
+    c = Path(cone)
+    stem = c.name[:-len('_gaia.csv')]
+    return c.parent / 'corrected' / f'{stem}_gaiacorr_{COPY_TAG}_{pkg.version}_{policy}.csv'
+
+
+def build_copy(cone, force: bool = False, verbose: bool = True) -> Path:
+    """Write (or reuse, when its sidecar verifies) the d4k copy of one DR4 cone: Gaia_dr4/corrected/<stem>_gaiacorr_d4k_<ver>_<policy>.csv
+    + .json (stamped dr4, zp d4k, source + md5, d4k inputs sidecar sha256, package provenance, counts)."""
+    from . import gaia_release as _gr
+    pkg = load(); policy = domain_policy()
+    cone = Path(os.path.abspath(cone))           # NOT resolved: the copy goes next to the path given
+    _gr.check_stamp(cone, 'd4k source table', 'dr4')
+    out = copy_path(cone, pkg, policy); side = Path(str(out) + '.json')
+    m5 = _md5(cone); ssha = _sha(sidecar_path(cone)) if sidecar_path(cone).exists() else None
+    if out.exists() and side.exists() and not force:
+        meta = json.loads(side.read_text())
+        if (meta.get('source_md5') == m5 and meta.get('build_version') == BUILD_VERSION and meta.get('d4k_inputs_sha256') == ssha
+                and (meta.get('d4k_package') or {}).get('manifest_sha256') == pkg.manifest_sha256 and meta.get('d4k_domain_policy') == policy
+                and meta.get('copy_md5') == _md5(out)):
+            return out
+    df = pd.read_csv(cone, dtype={'source_id': np.int64})
+    _gr.check_stamp(cone, 'd4k source table', 'dr4', df)
+    D, counts = correct(df, cone, pkg, policy)
+    out.parent.mkdir(exist_ok=True)
+    tmp = out.with_suffix('.csv.tmp'); D.to_csv(tmp, index=False); tmp.replace(out)
+    side.write_text(json.dumps(_gr.stamp({
+        'zp': COPY_TAG, 'correction_mode': 'd4k', 'build_version': BUILD_VERSION, 'source': str(cone), 'source_md5': m5,
+        'copy_md5': _md5(out), 'd4k_inputs': str(sidecar_path(cone)), 'd4k_inputs_sha256': ssha, 'd4k_domain_policy': policy,
+        'd4k_package': pkg.provenance(), 'counts': counts,
+        'correction': 'd4k rows: parallax - tentative_parallax_bias - mean_plx - zp_star, pm - mean_pm (glide kept); 5x5 = catalogue '
+                      'position block + d4k (pm, plx) block + cross terms x k; 2p rows catalogue; excluded rows catalogue values, '
+                      'astrometry blanked downstream (apply_reference_domain)',
+        'created': datetime.datetime.now().isoformat(timespec='seconds')}, 'dr4'), indent=1))
+    if verbose:
+        st = counts['status']
+        print(f'  d4k copy {out.name}: {st.get(STATUS_D4K, 0)} d4k / {counts["n_6p"]} 6p rows, {counts["n_2p"]} 2p; excluded '
+              f'{ {k: v for k, v in st.items() if k.startswith("excluded")} }; n10 80-137 {counts["n_n10_low_conf_d4k"]}', flush=True)
+    return out
+
+
+def is_copy(path) -> bool:
+    side = Path(str(path) + '.json')
+    return side.exists() and json.loads(side.read_text()).get('zp') == COPY_TAG
+
+
+def check_copy(path, pkg: "Package | None" = None):
+    """A d4k copy in use must be built with the loaded package, the current policy, the current d4k inputs and the current cone."""
+    pkg = pkg or load()
+    meta = json.loads(Path(str(path) + '.json').read_text())
+    gp = meta.get('d4k_package') or {}
+    if gp.get('manifest_sha256') != pkg.manifest_sha256 or gp.get('module_sha256') != pkg.module_sha256:
+        raise D4KError(f'{Path(path).name}: built with d4k {gp.get("version")} ({str(gp.get("manifest_sha256"))[:12]}), not the loaded '
+                       f'{pkg.version} ({pkg.manifest_sha256[:12]}); rebuild')
+    if meta.get('d4k_domain_policy') != domain_policy():
+        raise D4KError(f'{Path(path).name}: domain policy {meta.get("d4k_domain_policy")} != the run\'s {domain_policy()}')
+    src = Path(meta['source'])
+    if not src.exists() or _md5(src) != meta.get('source_md5'):
+        raise D4KError(f'{Path(path).name}: source cone {src} changed or missing; rebuild')
+    if not sidecar_path(src).exists() or _sha(sidecar_path(src)) != meta.get('d4k_inputs_sha256'):
+        raise D4KError(f'{Path(path).name}: d4k inputs sidecar changed or missing; rebuild')
+    if _md5(path) != meta.get('copy_md5'):
+        raise D4KError(f'{Path(path).name}: copy modified after it was built')
+    return meta
+
+
+def counts_of(paths) -> dict:
+    """run_config record of the copies in use (per file counts)."""
+    out = {}
+    for p in paths or []:
+        meta = json.loads(Path(str(p) + '.json').read_text())
+        out[Path(p).name] = meta.get('counts')
+    return out
+
+
+# ── public API for consumers outside BP3M (ground x,y calibration, Roman, Rubin) ─────────────────────────────────────────────
+def reference_table(cone) -> pd.DataFrame:
+    """The d4k-corrected DR4 table of a cone (the copy, built if needed): corrected values, d4k 5x5 in *_error / *_corr, d4k_status.
+    Use only rows with d4k_status in ('d4k', '2p') as references (2p: positions only)."""
+    p = build_copy(cone, verbose=False)
+    return pd.read_csv(p, dtype={'source_id': np.int64})
+
+
+def cov5(df) -> np.ndarray:
+    """(n, 5, 5) covariance of (ra*, dec, pmra, pmdec, parallax) [mas, mas/yr] from the *_error / *_corr columns (a d4k table gives d4k's)."""
+    return _cov5_from_cols(df)
+
+
+def propagate(df, t_jyear, tele_xyz):
+    """Full 5D propagation of a d4k table to epoch t_jyear for an observer at tele_xyz (AU, barycentric): (ra, dec) [deg] and the 2x2
+    (ra*, dec) covariance [mas^2] = U C U^T, from the table's own ref_epoch (2017.5).  2p rows: position block only (no motion)."""
+    from .astro_utils import get_parallax_factors
+    ep = df['ref_epoch'].to_numpy(float)
+    if (np.abs(ep - 2017.5) > 1e-9).any():
+        raise D4KError('propagate: DR4 tables keep ref_epoch 2017.5')
+    n = len(df); dt = float(t_jyear) - ep
+    ra0, de0 = df['ra'].to_numpy(float), df['dec'].to_numpy(float)
+    fa, fd = get_parallax_factors(ra0, de0, tele_xyz)
+    full = np.isfinite(df['pmra'].to_numpy(float)) & np.isfinite(df['parallax'].to_numpy(float))
+    pm_a = np.where(full, df['pmra'].to_numpy(float), 0.0); pm_d = np.where(full, df['pmdec'].to_numpy(float), 0.0)
+    plx = np.where(full, df['parallax'].to_numpy(float), 0.0)
+    ra = ra0 + (pm_a * dt + plx * fa) / 3.6e6 / np.cos(np.radians(de0))
+    de = de0 + (pm_d * dt + plx * fd) / 3.6e6
+    C = np.nan_to_num(_cov5_from_cols(df))
+    U = np.zeros((n, 2, 5)); U[:, 0, 0] = U[:, 1, 1] = 1.0
+    U[full, 0, 2] = dt[full]; U[full, 1, 3] = dt[full]; U[full, 0, 4] = fa[full]; U[full, 1, 4] = fd[full]
+    return ra, de, np.einsum('nij,njk,nlk->nil', U, C, U)
+
+
+# ── correlated field term -> field modes ───────────────────────────────────────────────────────────────────────────────────
+def _tangent(ra, dec, c_ra, c_dec):
+    a, d, a0, d0 = map(np.radians, (ra, dec, c_ra, c_dec))
+    cz = np.sin(d) * np.sin(d0) + np.cos(d) * np.cos(d0) * np.cos(a - a0)
+    x = np.cos(d) * np.sin(a - a0) / cz
+    y = (np.sin(d) * np.cos(d0) - np.cos(d) * np.sin(d0) * np.cos(a - a0)) / cz
+    return np.degrees(x), np.degrees(y)
+
+
+def _untangent(x, y, c_ra, c_dec):
+    x, y = np.radians(x), np.radians(y); a0, d0 = np.radians(c_ra), np.radians(c_dec)
+    rho = np.hypot(x, y); c = np.arctan(rho)
+    with np.errstate(invalid='ignore', divide='ignore'):
+        d = np.arcsin(np.cos(c) * np.sin(d0) + np.where(rho > 0, y * np.sin(c) * np.cos(d0) / rho, 0.0))
+    a = a0 + np.arctan2(x * np.sin(c), rho * np.cos(d0) * np.cos(c) - y * np.sin(d0) * np.sin(c))
+    return np.degrees(a) % 360.0, np.degrees(d)
+
+
+def _grid(ra, dec, c_ra, c_dec, spacing):
+    x, y = _tangent(ra, dec, c_ra, c_dec)
+    pad = spacing
+    gx = np.arange(x.min() - pad, x.max() + pad + 1e-12, spacing)
+    gy = np.arange(y.min() - pad, y.max() + pad + 1e-12, spacing)
+    X, Y = np.meshgrid(gx, gy)
+    return _untangent(X.ravel(), Y.ravel(), c_ra, c_dec)
+
+
+G_INDUCING = 21.0          # any G with non-zero large and curl amplitudes (a2 > 0 above G 20.43): the amplitudes factor out exactly
+
+
+class _Nystrom:
+    """Per kernel (large, curl) Nystroem factors on the inducing grid Z: W_X = K_XZ Kzz^-1/2 (3n x r), computed chunk by chunk so that only
+    r x r products are kept in memory (W^T W and the exact zero-lag 3x3 blocks)."""
+
+    def __init__(self, pkg, zra, zde, c_ra, c_dec):
+        self.V, self.m, self.c = pkg.V, pkg.m, (c_ra, c_dec)
+        self.zra, self.zde = zra, zde
+        nz = len(zra); self.Gz = np.full(nz, G_INDUCING)
+        KLz, KCz = self.V.field_cov(self.m, zra, zde, self.Gz, c_ra, c_dec, parts=True)
+        self.P = []
+        for Kzz4, comps in ((KLz, [0, 1, 2]), (KCz, [0, 1])):
+            Kzz = Kzz4[:, comps][:, :, :, comps].reshape(nz * len(comps), nz * len(comps))
+            lam, U = np.linalg.eigh(Kzz)
+            keep = lam > lam.max() * 1e-10
+            self.P.append((comps, U[:, keep] / np.sqrt(lam[keep])))
+        self.r = sum(P.shape[1] for _, P in self.P)
+
+    def chunk(self, ra, dec, G):
+        """(W (3k x r), exact zero-lag blocks (k, 3, 3)) for k sources."""
+        k = len(ra)
+        KL, KC = self.V.field_cov(self.m, np.r_[ra, self.zra], np.r_[dec, self.zde], np.r_[G, self.Gz], *self.c, parts=True)
+        Ws = []
+        for K, (comps, P) in zip((KL, KC), self.P):
+            Ws.append(K[:k, :, k:, :][:, :, :, comps].reshape(k * 3, -1) @ P)
+        ar = np.arange(k)
+        return np.concatenate(Ws, 1), KL[ar, :, ar, :] + KC[ar, :, ar, :]
+
+
+TRACE_STEPS = (0.99, 0.995, 0.998, 0.999, 0.9995, 0.9999, 1.0)
+
+
+def build_field_modes(copies, centre, out_npz, spacing_deg=None, check_n=400, seed=0, chunk=400, verbose=True) -> Path:
+    """Field-mode npz (bp3m.gaia_model.FieldModes) of the d4k correlated field term for every d4k row of the copies.  K = the smallest
+    trace truncation (TRACE_STEPS) whose reconstruction passes the MODE_TOL check against the exact field_cov."""
+    pkg = load()
+    rows = []
+    for p in copies:
+        check_copy(p, pkg)
+        d = pd.read_csv(p, usecols=['source_id', 'ra', 'dec', 'gmag', 'd4k_status'], dtype={'source_id': np.int64})
+        rows.append(d[d.d4k_status == STATUS_D4K])
+    T = pd.concat(rows, ignore_index=True).drop_duplicates('source_id').sort_values('source_id').reset_index(drop=True)
+    if len(T) == 0:
+        raise D4KError('d4k field modes: no d4k rows in the copies')
+    n = len(T)
+    ra, dec, G = T.ra.to_numpy(float), T.dec.to_numpy(float), T.gmag.to_numpy(float)
+    c_ra, c_dec = float(centre[0]), float(centre[1])
+    x, y = _tangent(ra, dec, c_ra, c_dec)
+    ext = max(np.ptp(x), np.ptp(y), 0.05)
+    sp = float(spacing_deg) if spacing_deg else max(ext / 24.0, 0.01)
+    zra, zde = _grid(ra, dec, c_ra, c_dec, sp)
+    NY = _Nystrom(pkg, zra, zde, c_ra, c_dec)
+    # pass 1: W^T W and the exact zero-lag blocks
+    WtW = np.zeros((NY.r, NY.r)); Kd = np.zeros((n, 3, 3))
+    for s in range(0, n, chunk):
+        e = min(s + chunk, n)
+        W, kd = NY.chunk(ra[s:e], dec[s:e], G[s:e])
+        WtW += W.T @ W; Kd[s:e] = kd
+    lam, U = np.linalg.eigh(WtW)
+    o = np.argsort(lam)[::-1]; lam, U = np.clip(lam[o], 0, None), U[:, o]
+    cum = np.cumsum(lam) / lam.sum()
+    rng = np.random.default_rng(seed)
+    j = np.sort(rng.choice(n, size=min(check_n, n), replace=False))
+    Kex = pkg.V.field_cov(pkg.m, ra[j], dec[j], G[j], c_ra, c_dec)
+    Wj, _ = NY.chunk(ra[j], dec[j], G[j])
+    Wj = Wj.reshape(len(j), 3, -1)
+    err, K = None, None
+    for f in TRACE_STEPS:
+        K = int(min(np.searchsorted(cum, f) + 1, len(lam)))
+        Wjk = Wj @ U[:, :K]
+        Kap = np.einsum('ick,jdk->icjd', Wjk, Wjk)
+        Kap[np.arange(len(j)), :, np.arange(len(j)), :] = Kd[j]       # R restores the exact zero-lag blocks
+        err = float(np.abs(Kap - Kex).max() / np.abs(Kex).max())
+        if err <= MODE_TOL:
+            break
+    if err > MODE_TOL:
+        raise D4KError(f'd4k field modes: Nystroem reconstruction error {err:.2e} > {MODE_TOL} (spacing {sp:.4f} deg); use a finer grid')
+    # pass 2: the K modes per source and the remainder
+    Wk = np.zeros((n, 3, K))
+    for s in range(0, n, chunk):
+        e = min(s + chunk, n)
+        W, _ = NY.chunk(ra[s:e], dec[s:e], G[s:e])
+        Wk[s:e] = (W @ U[:, :K]).reshape(e - s, 3, K)
+    R = Kd - np.einsum('ick,idk->icd', Wk, Wk)
+    R = 0.5 * (R + np.transpose(R, (0, 2, 1)))
+    ev = np.linalg.eigvalsh(R)
+    if (ev < -1e-10 * np.abs(Kd).max()).any():
+        raise D4KError(f'd4k field modes: remainder R not PSD (min eigenvalue {ev.min():.3e})')
+    out = Path(out_npz); out.parent.mkdir(parents=True, exist_ok=True)
+    np.savez(out, source_id=T.source_id.to_numpy(np.int64), M=np.zeros((n, 3)), W=Wk, R=R,
+             qso_excluded=np.zeros(0, np.int64), model=np.array('d4k'), calibration=np.array(f'd4k {pkg.version}'),
+             sha256_calibration=np.array(pkg.manifest_sha256), created=np.array(datetime.datetime.now().isoformat(timespec='seconds')),
+             conditioning=np.array('none'), centre=np.array([c_ra, c_dec]), spacing_deg=np.array(sp), n_inducing=np.array(len(zra)),
+             check_rel_err=np.array(err), K=np.array(K), modes_version=np.array(MODES_VERSION))
+    meta = dict(model='d4k', d4k_package=pkg.provenance(), copies=[str(p) for p in copies], copies_md5=[_md5(p) for p in copies],
+                centre=[c_ra, c_dec], spacing_deg=sp, n_inducing=int(len(zra)), n_sources=int(n), K=K, trace_fraction=float(cum[K - 1]),
+                check_rel_err=err, check_n=int(len(j)), tol=MODE_TOL, conditioning='none (d4k gives the kernel; no QSO conditioning)',
+                M='zero', modes_version=MODES_VERSION, sha256=_sha(out), created=datetime.datetime.now().isoformat(timespec='seconds'))
+    Path(str(out) + '.json').write_text(json.dumps(meta, indent=1))
+    if verbose:
+        print(f'  d4k field modes {out.name}: {n} sources, K = {K} ({cum[K - 1]:.4f} of the trace), {len(zra)} inducing points '
+              f'(spacing {sp:.3f} deg), check max rel err {err:.1e}', flush=True)
+    return out
+
+
+def ensure_field_modes(copies, centre, out_dir=None, verbose=True) -> Path:
+    pkg = load()
+    copies = [Path(os.path.abspath(p)) for p in copies]
+    key = hashlib.sha256(json.dumps([pkg.manifest_sha256, [_md5(p) for p in copies], [round(float(c), 6) for c in centre],
+                                     MODES_VERSION, MODE_TOL]).encode()).hexdigest()[:16]
+    d = Path(out_dir) if out_dir else copies[0].parent
+    out = d / f'd4kmodes_{pkg.version}_{key}.npz'
+    if out.exists() and Path(str(out) + '.json').exists():
+        meta = json.loads(Path(str(out) + '.json').read_text())
+        if meta.get('sha256') == _sha(out):
+            return out
+    return build_field_modes(copies, centre, out, verbose=verbose)

@@ -64,6 +64,10 @@ OUTPUT_COLS = ['q0_sol', 'q0_astrom_ok', 'q0_ref_ok', 'q0_clean', 'q0_colour_ok'
 # no BP3M-side use).  q0_phot_class / q0_z_cstar are the q0 names of phot_class / z_cstar; beta = blended-transit fraction (cone).
 MATCH_CARRY_COLS = ['q0_sol', 'q0_ref_ok', 'q0_clean', 'q0_colour_ok', 'q0_phot_class', 'q0_z_cstar', 'n10', 'n10_56', 'beta']
 
+# 12-09: d4k copy columns carried by every catalogue built from a d4k table (bp3m.gaia_d4k; the solver / apply_reference_domain need
+# d4k_status, the rest is provenance for diagnostics)
+D4K_CARRY_COLS = ['d4k_status', 'd4k_flags', 'd4k_n10_low_conf', 'd4k_k_pmra', 'd4k_k_pmdec', 'd4k_k_plx']
+
 _MOD = None
 
 
@@ -309,6 +313,8 @@ def keep_cols(base, columns) -> list:
     out = [c for c in base if c in cols]
     if 'q0_sol' in cols:
         out += [c for c in MATCH_CARRY_COLS if c in cols and c not in out]
+    if 'd4k_status' in cols:                  # 12-09: a d4k copy -- its status / flags travel with the Gaia astrometry
+        out += [c for c in D4K_CARRY_COLS if c in cols and c not in out]
     return out
 
 

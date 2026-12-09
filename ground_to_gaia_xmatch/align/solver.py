@@ -233,7 +233,8 @@ class AlignmentSolver:
         # mult_* are SIGMA multipliers — inflate the covariance by their square.
         # Gaia error model (multipliers + floor) from the shared bp3m implementation (bp3m.gaia_model).
         from bp3m.gaia_model import inflate
-        inflate(C, self.gaia_6p, self.gaia_5p, gmag=self.gaia_g)
+        from bp3m.gaia_model import d4k_status_of as _d4s            # 12-09: a d4k table's covariance as given
+        inflate(C, self.gaia_6p, self.gaia_5p, gmag=self.gaia_g, d4k_status=_d4s(self.gaia_df))
 
         self.C_survey = C
         self.v_prior  = self.v_survey

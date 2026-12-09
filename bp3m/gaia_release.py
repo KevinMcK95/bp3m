@@ -68,14 +68,16 @@ RELEASES = {
                    qso_table='gaiadr3.qso_candidates', galaxy_table='gaiadr3.galaxy_candidates', crf_table=None,
                    codes_2p=(3,), codes_5p=(31,), codes_6p=(95,)),
     # DR4 (user 12-02): all_source_astrometry AGIS rows (astro_pipeline = 3, quality_flag = 0), 2p (3) and 6p (95); no 5p exists.
-    # Interim corrections only: parallax -= tentative_parallax_bias, every astrometric error x 1.165 (mean of DPAC's 1.03-1.3).
+    # 12-09: model d4k (bp3m.gaia_d4k; tpb + d4k mean + zp_star, d4k covariance, field modes).  Pre-12-09 interim (explicit spec only):
+    # parallax -= tentative_parallax_bias, every astrometric error x 1.165 (mean of DPAC's 1.03-1.3).
     'dr4': Release(name='dr4', ref_epoch=2017.5, subdir='Gaia_dr4', results_tag='_dr4',
                    source_table='gaiadr4.all_source_astrometry', photometry_table='gaiadr4.all_source_photometry',
                    flags_table='gaiadr4.all_source_flags', dsc_table='gaiadr4.gaia_source',
                    qso_table='gaiadr4.qso_candidates', galaxy_table='gaiadr4.galaxy_candidates', crf_table='gaiadr4.gaia_crf4',
                    codes_2p=(3,), codes_5p=(), codes_6p=(95,),
-                   required_model='release=dr4;zp=tpb;inflate=1.165',
-                   provisional=('error inflation x1.165 uniform (interim, user 12-02; DR4 systematics model pending)',
+                   required_model='release=dr4;cov=as_given;floor=none;zp=d4k;inflate=none',
+                   provisional=('Gaia DR4 model d4k (user 12-09; replaces the interim x1.165, which stays only as an explicit spec); '
+                                'package version / sha256 in run_config gaia_d4k',
                                 'quality rule dr4_q0 (preliminary pop_fit spec q0, no RUWE; references = q0_ref_ok incl. 2p, '
                                 '2p_flagged rows kept but never references; calibrators = q0_clean incl. 5 sigma C*; re-issue '
                                 'expected after the DR4 systematics model)',
@@ -293,8 +295,16 @@ def model_copy_path(raw, model: str, rel: "str | Release | None" = None) -> Path
             raise SystemExit(f'Gaia table tag tpb (DR4 tentative_parallax_bias) on a Gaia {r.name.upper()} run')
         from .gaia_zp import copy_path_tpb
         return copy_path_tpb(raw)
+    if is_d4k_tag(model):                    # 12-09: d4k copy of the loaded package / domain policy (the tag must be theirs)
+        if r.name != 'dr4':
+            raise SystemExit(f'Gaia table tag {model} (DR4 model d4k) on a Gaia {r.name.upper()} run')
+        from . import gaia_d4k as _d4k
+        c = _d4k.copy_path(raw)
+        if not c.name.endswith(f'_gaiacorr_{model}.csv'):
+            raise SystemExit(f'Gaia table tag {model} is not the loaded d4k package / domain policy ({c.name})')
+        return c
     if r.name == 'dr4':
-        raise SystemExit(f'Gaia DR4 run: table tag {model!r} is not a DR4 table (only tpb copies exist on DR4; no DR3 model '
+        raise SystemExit(f'Gaia DR4 run: table tag {model!r} is not a DR4 table (only d4k / tpb copies exist on DR4; no DR3 model '
                          f'copy may be used)')
     return raw.parent / 'corrected_bp3m' / f'{raw.name[:-4]}_gaiacorr_{model}.csv'
 
@@ -307,4 +317,18 @@ def ensure_model_copy(raw, model: str, rel: "str | Release | None" = None) -> Pa
         from .gaia_zp import build_copy_tpb
         c2 = build_copy_tpb(raw)
         assert Path(c2) == c, (c2, c)
+    elif is_d4k_tag(model):
+        from . import gaia_d4k as _d4k
+        c2 = _d4k.build_copy(raw, verbose=False)
+        assert Path(c2) == c, (c2, c)
     return c
+
+
+def is_d4k_tag(model) -> bool:
+    """12-09: the table tag of a d4k copy (<stem>_gaiacorr_d4k_<version>_<policy>.csv)."""
+    return str(model or '').startswith('d4k_')
+
+
+def is_dr4_copy_tag(model) -> bool:
+    """A DR4 corrected-copy table tag (sidecar names its source cone): d4k (12-09) or the interim tpb."""
+    return model == 'tpb' or is_d4k_tag(model)

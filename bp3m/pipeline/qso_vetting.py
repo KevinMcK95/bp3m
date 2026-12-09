@@ -481,7 +481,8 @@ def _astrometric_cut(
     _six = is_6p[has_5p].values
     _g = merged_5p['phot_g_mean_mag'].to_numpy(float) if 'phot_g_mean_mag' in merged_5p.columns else (
          merged_5p['gmag'].to_numpy(float) if 'gmag' in merged_5p.columns else None)
-    inflate(C, _six, ~_six, gmag=_g, idx=(None, None, 0, 1, 2))
+    from ..gaia_model import d4k_status_of as _d4s
+    inflate(C, _six, ~_six, gmag=_g, idx=(None, None, 0, 1, 2), d4k_status=_d4s(merged_5p))
 
     # Mahalanobis distance
     delta = np.column_stack([

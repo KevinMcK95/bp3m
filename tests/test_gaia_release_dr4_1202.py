@@ -10,12 +10,18 @@ import pandas as pd
 import pytest
 
 
-def _rel(monkeypatch, name):
+def _rel(monkeypatch, name, interim=True):
+    """12-09: the DR4 default model is d4k (tests/test_gaia_d4k_1209.py); these 12-02 tests exercise the interim model, now
+    reachable only by its explicit spec -> BP3M_GAIA_MODEL=DR4_INTERIM on DR4 unless interim=False."""
+    from bp3m.gaia_model import DR4_INTERIM
     if name is None:
         monkeypatch.delenv('BP3M_GAIA_RELEASE', raising=False)
     else:
         monkeypatch.setenv('BP3M_GAIA_RELEASE', name)
-    monkeypatch.delenv('BP3M_GAIA_MODEL', raising=False)
+    if name == 'dr4' and interim:
+        monkeypatch.setenv('BP3M_GAIA_MODEL', DR4_INTERIM)
+    else:
+        monkeypatch.delenv('BP3M_GAIA_MODEL', raising=False)
     monkeypatch.delenv('BP3M_GAIA_FILES', raising=False)
 
 
@@ -51,13 +57,16 @@ def test_dr3_model_unchanged(monkeypatch):
 
 def test_dr4_model_gate(monkeypatch):
     from bp3m import gaia_model as GM
+    _rel(monkeypatch, 'dr4', interim=False)
+    d = GM.current()                                              # 12-09: the DR4 default is d4k
+    assert d.is_d4k and d.spec == GM.DR4_D4K and d.is_default and GM.GaiaModel.parse('release=dr4') == d
     _rel(monkeypatch, 'dr4')
     m = GM.current()
     assert m.release == 'dr4' and m.zp == 'tpb' and m.cov == 'as_given' and m.floor == 'none' and m.inflate_factor == 1.165
-    assert m.spec == 'release=dr4;cov=as_given;floor=none;zp=tpb;inflate=1.165' and m.is_default
+    assert m.spec == 'release=dr4;cov=as_given;floor=none;zp=tpb;inflate=1.165' and not m.is_default and not m.is_d4k
     assert GM.GaiaModel.parse(m.spec) == m
     for bad in ('release=dr4;zp=l21;inflate=1.165', 'release=dr4;cov=fab_scalar;inflate=1.165',
-                'release=dr4;floor=diag;inflate=1.165', 'release=dr4;floor=modes;modes=x.npz;inflate=1.165', 'release=dr4'):
+                'release=dr4;floor=diag;inflate=1.165', 'release=dr4;floor=modes;modes=x.npz;inflate=1.165', 'release=dr4;zp=tpb'):
         with pytest.raises(ValueError):
             GM.GaiaModel.parse(bad)
     for bad in ('zp=tpb', 'cov=as_given;inflate=1.2'):

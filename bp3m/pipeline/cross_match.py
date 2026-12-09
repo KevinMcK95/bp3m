@@ -572,8 +572,12 @@ def xmatch_params(hst_pix_floor=0.5, min_matches=3, zero_pm=False, max_mag_diff=
         # 12-02 second fix (user: DR4 systematics everywhere): gaia_cross_match applied the DR3 Fabricius multipliers + VB21 floors
         # and the raw parallax to DR4 tables; it now uses the DR4 interim model (parallax - tpb, errors x 1.165).  Matches made
         # before (Leo I key 77da3c348e61b03c) are never reused.
-        from bp3m.gaia_model import DR4_INTERIM as _DR4M
-        params_meta['gaia_xmatch_model'] = _DR4M
+        from bp3m.gaia_model import current as _gm_cur, GaiaModel as _GMd, DR4_INTERIM as _DR4M
+        # 12-09: d4k (or the explicit interim, keyed by its 12-02 string so existing interim match files keep their key)
+        params_meta['gaia_xmatch_model'] = (_DR4M if _gm_cur() == _GMd.parse(_DR4M) else _gm_cur().spec.split(';modes=')[0])
+        if _gm_cur().is_d4k:
+            from bp3m import gaia_d4k as _d4k
+            params_meta['gaia_d4k'] = _d4k.load().key()
         # 12-03: the q0 quality rule picks the seed / calibrator stars and the matched tables carry its columns
         # (gaia_quality.MATCH_CARRY_COLS), so DR4 matches made before q0 (RUWE clean_label seeds, no q0 columns) or under another
         # q0 package version are never reused.

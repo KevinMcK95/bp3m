@@ -154,7 +154,8 @@ def build_gaia_cov(df):
     gaia_6p = np.isfinite(df['pseudocolour'].values)
     gaia_5p = np.isfinite(df['pmra'].values) & ~gaia_6p
     gmag = df['gmag'].to_numpy(float) if 'gmag' in df.columns else None
-    return inflate(C, gaia_6p, gaia_5p, gmag=gmag)
+    from ..gaia_model import d4k_status_of
+    return inflate(C, gaia_6p, gaia_5p, gmag=gmag, d4k_status=d4k_status_of(df))
 
 
 def cov2_geom_sigma(C):

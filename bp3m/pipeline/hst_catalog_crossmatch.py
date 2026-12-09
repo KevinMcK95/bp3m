@@ -3318,7 +3318,8 @@ def _build_gaia_cov5(row: pd.Series) -> tuple:
     # Gaia error model (multipliers + floor) from the shared implementation (bp3m.gaia_model), as the solver.
     from ..gaia_model import inflate
     _g = float(row.get('gmag', np.nan)) if 'gmag' in row else np.nan
-    inflate(C[None], [is_6p], [is_5p], gmag=[_g])
+    _st = [row['d4k_status']] if 'd4k_status' in row else None          # 12-09: d4k copy row -> covariance as given
+    inflate(C[None], [is_6p], [is_5p], gmag=[_g], d4k_status=_st)
 
     return C, is_full_astrometry
 
@@ -6161,7 +6162,8 @@ def _plot_gaia_comparison(combined_df: pd.DataFrame, gaia_df: pd.DataFrame,
     has_pm_g = np.isfinite(sig_pmra_g_raw) & (sig_pmra_g_raw > 0)
     # Gaia error model from the shared implementation (bp3m.gaia_model), as the solver.
     from ..gaia_model import inflate_pm_sigma
-    sig_pmra_g, sig_pmdec_g = inflate_pm_sigma(sig_pmra_g_raw, sig_pmdec_g_raw, has_pseudocolour, has_pm_g, gmag=gmag_g)
+    _st_g = (pd.Series(sids).map(gdf_idx['d4k_status']).to_numpy(object) if 'd4k_status' in gdf.columns else None)   # 12-09
+    sig_pmra_g, sig_pmdec_g = inflate_pm_sigma(sig_pmra_g_raw, sig_pmdec_g_raw, has_pseudocolour, has_pm_g, gmag=gmag_g, d4k_status=_st_g)
 
     # Gaia geometric mean PM uncertainty (inflated, matching BP3M)
     sig_pm_g_geom = np.where(

@@ -36,6 +36,9 @@ def load_gaia_data(target, data_dir):
         dfi = __import__('bp3m.gaia_quality', fromlist=['read_gaia_csv']).read_gaia_csv(
             f, dtype={'source_id': np.int64, 'SOURCE_ID': np.int64}, what='cross-match Gaia catalogue')
         _gr.check_stamp(f, 'cross-match Gaia catalogue', df=dfi)   # hard error on a release mismatch
+        if _gr.is_dr4() and __import__('bp3m.gaia_model', fromlist=['current']).current().is_d4k:
+            # 12-09: Gaia DR4 model d4k -- the cross-match corrects each cone itself (exactly bp3m.gaia_d4k.build_copy's values / covariance)
+            dfi, _c = __import__('bp3m.gaia_d4k', fromlist=['correct']).correct(dfi, f)
         if 'SOURCE_ID' in dfi.columns and 'source_id' not in dfi.columns:
             dfi = dfi.rename(columns={'SOURCE_ID': 'source_id'})
         df_list.append(dfi)
@@ -56,7 +59,7 @@ def _dr4_tpb(df):
     """12-02 (user: DR4 corrections everywhere): the DR4 interim parallax correction in the cross-match too, parallax =
     parallax_orig - tentative_parallax_bias, exactly as bp3m.gaia_zp.build_copy_tpb (the table the alignment uses).  A row with a
     parallax but no tentative_parallax_bias is a hard error (as there)."""
-    if 'zp_tpb' in df.columns:                  # already a tpb copy
+    if 'zp_tpb' in df.columns or 'd4k_status' in df.columns:     # already a tpb copy / d4k-corrected (tpb inside)
         return df
     plx = df['parallax'].to_numpy(float); z = df['tentative_parallax_bias'].to_numpy(float)
     has = np.isfinite(plx)
@@ -308,8 +311,10 @@ def construct_gaia_cov(df, zero_pm=False, fill_pm_plx=None):
         # 12-02 (user): DR4 interim model only -- every published (co)variance x 1.165^2, no Fabricius multiplier, no VB21 floor
         # (bp3m.gaia_model.inflate with the DR4 interim model; correlations unchanged).  Before this fix a DR4 cross-match
         # applied the DR3 Fabricius x1.22 / x1.05 multipliers and the VB21 0.026 / 0.011 floors.
-        from bp3m.gaia_model import inflate as _inflate, DR4_INTERIM
-        return _inflate(covs, gaia_6p.to_numpy(bool), gaia_5p.to_numpy(bool), idx=(0, 1, 3, 4, 2), model=DR4_INTERIM)
+        # 12-09: the process's DR4 model (d4k: the table's d4k covariance as given, required to be a d4k table; interim: x1.165)
+        from bp3m.gaia_model import inflate as _inflate, DR4_INTERIM, current as _gm_cur, d4k_status_of as _d4s
+        _m = _gm_cur() if _gm_cur().release == 'dr4' else DR4_INTERIM
+        return _inflate(covs, gaia_6p.to_numpy(bool), gaia_5p.to_numpy(bool), idx=(0, 1, 3, 4, 2), model=_m, d4k_status=_d4s(df))
 
     #inflate Gaia covs according to literature (mult_* are sigma multipliers)
     covs[gaia_6p] *= GAIA_SYS_DICT['mult_6p']**2

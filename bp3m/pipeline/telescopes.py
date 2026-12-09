@@ -46,13 +46,13 @@ _GAIA_USECOLS = {
     "dec_parallax_corr", "dec_pmra_corr", "dec_pmdec_corr", "parallax", "parallax_error", "parallax_pmra_corr", "parallax_pmdec_corr",
     "pmra", "pmra_error", "pmra_pmdec_corr", "pmdec", "pmdec_error", "ref_epoch", "ruwe", "pseudocolour", "gmag", "gmag_error",
     "bpmag", "bpmag_error", "rpmag", "rpmag_error", "bp_rp", "bp_rp_error", "astrometric_excess_noise_sig", "v3_domain",
-    "q0_sol", "q0_astrom_ok", "q0_ref_ok", "q0_clean", "q0_colour_ok", "q0_reason", "phot_class", "z_cstar", "n10", "n10_56"}   # 12-03: DR4 quality q0
+    "q0_sol", "q0_astrom_ok", "q0_ref_ok", "q0_clean", "q0_colour_ok", "q0_reason", "phot_class", "z_cstar", "n10", "n10_56", "d4k_status", "d4k_flags", "d4k_n10_low_conf", "d4k_k_pmra", "d4k_k_pmdec", "d4k_k_plx"}   # 12-03: DR4 quality q0
 _GAIA_COLS = [
     "source_id", "ra", "dec", "ra_error", "dec_error", "ra_dec_corr", "ra_parallax_corr", "ra_pmra_corr", "ra_pmdec_corr",
     "dec_parallax_corr", "dec_pmra_corr", "dec_pmdec_corr", "parallax", "parallax_error", "parallax_pmra_corr", "parallax_pmdec_corr",
     "pmra", "pmra_error", "pmra_pmdec_corr", "pmdec", "pmdec_error", "ref_epoch", "ruwe", "pseudocolour", "gmag", "gmag_error",
     "bpmag", "bpmag_error", "rpmag", "rpmag_error", "bp_rp", "bp_rp_error", "astrometric_excess_noise_sig", "v3_domain",
-    "q0_sol", "q0_astrom_ok", "q0_ref_ok", "q0_clean", "q0_colour_ok", "q0_reason", "phot_class", "z_cstar", "n10", "n10_56"]
+    "q0_sol", "q0_astrom_ok", "q0_ref_ok", "q0_clean", "q0_colour_ok", "q0_reason", "phot_class", "z_cstar", "n10", "n10_56", "d4k_status", "d4k_flags", "d4k_n10_low_conf", "d4k_k_pmra", "d4k_k_pmdec", "d4k_k_plx"]
 
 
 def gaia_tables(data_root, field_name, gaia_csv=None):

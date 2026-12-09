@@ -829,7 +829,7 @@ def load_image_data_flc(data_root, field_name: str,
         "gmag", "gmag_error", "bpmag", "bpmag_error", "rpmag", "rpmag_error",
         "bp_rp", "bp_rp_error", "astrometric_excess_noise_sig",
         "v3_domain",                # 11-11: model copies only (reference domain cut)
-        "q0_sol", "q0_astrom_ok", "q0_ref_ok", "q0_clean", "q0_colour_ok", "q0_reason", "phot_class", "z_cstar", "n10", "n10_56",   # 12-03: DR4 quality q0 (bp3m.gaia_quality)
+        "q0_sol", "q0_astrom_ok", "q0_ref_ok", "q0_clean", "q0_colour_ok", "q0_reason", "phot_class", "z_cstar", "n10", "n10_56", "d4k_status", "d4k_flags", "d4k_n10_low_conf", "d4k_k_pmra", "d4k_k_pmdec", "d4k_k_plx",   # 12-03: DR4 quality q0 (bp3m.gaia_quality)
     }
 
     def _read_gaia_csv(path):
@@ -879,7 +879,7 @@ def load_image_data_flc(data_root, field_name: str,
         "ref_epoch", "ruwe", "pseudocolour", "gmag", "gmag_error",
         "bpmag", "bpmag_error", "rpmag", "rpmag_error", "bp_rp", "bp_rp_error",
         "astrometric_excess_noise_sig", "v3_domain",
-        "q0_sol", "q0_astrom_ok", "q0_ref_ok", "q0_clean", "q0_colour_ok", "q0_reason", "phot_class", "z_cstar", "n10", "n10_56",
+        "q0_sol", "q0_astrom_ok", "q0_ref_ok", "q0_clean", "q0_colour_ok", "q0_reason", "phot_class", "z_cstar", "n10", "n10_56", "d4k_status", "d4k_flags", "d4k_n10_low_conf", "d4k_k_pmra", "d4k_k_pmdec", "d4k_k_plx",
     ]
     gaia_catalog = (
         gaia_raw[__import__('bp3m.gaia_quality', fromlist=['keep_cols']).keep_cols(gaia_cols, gaia_raw.columns)]   # 12-03: + DR4 carry
