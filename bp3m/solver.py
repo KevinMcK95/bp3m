@@ -350,6 +350,31 @@ _EUCLID_TEST3_PT = os.environ.get('BP3M_EUCLID_TEST3_PT') == '1'
 _EUCLID_TEST3_CLASSES = set(c.strip() for c in os.environ.get('BP3M_EUCLID_TEST3_CLASSES', '').split(',') if c.strip()) or ({'pt'} if _EUCLID_TEST3_PT else set())
 assert _EUCLID_TEST3_CLASSES <= {'pt', 'ext'}, f'BP3M_EUCLID_TEST3_CLASSES: unknown class in {_EUCLID_TEST3_CLASSES}'
 _EUCLID_TEST3_PT = _EUCLID_TEST3_PT or bool(_EUCLID_TEST3_CLASSES)   # 11-19 ev7: test 3 on astrometry-only Euclid detections (default off)
+
+
+# 12-09 (Roman-in-BP3M step 0): the exposure-group coupling and the astrometry-only test 3 are image capabilities set by
+# data_loader_ground.build_ground_images from the store (meta 'exposure_group' = (family, unit), 'exposure_group_sigma_env',
+# 'test3_astrom_only'), no longer 'euclid' ground_survey gates.  Image metas built before 12-09 (and the synthetic test metas) carry
+# none of these keys: a ground_survey euclid* meta then maps to exactly the old Euclid gate values.
+_LEGACY_EUCLID_GROUP_SIGMA_ENV = 'BP3M_EUCLID_GROUP_SIGMA'
+
+
+def _image_exposure_group(meta):
+    """((family, unit), sigma env name) of an image's exposure-group coupling, or (None, None)."""
+    if 'exposure_group' in meta:
+        g = meta['exposure_group']
+        if g is None:
+            return None, None
+        return (str(g[0]), int(g[1])), meta.get('exposure_group_sigma_env')
+    if str(meta.get('ground_survey', '')).startswith('euclid'):        # legacy meta (pre-12-09 / synthetic): incl. euclid_<tag>
+        return ('euclid', int(meta['expnum'])), _LEGACY_EUCLID_GROUP_SIGMA_ENV
+    return None, None
+
+
+def _image_test3_astrom_only(meta):
+    if 'test3_astrom_only' in meta:
+        return bool(meta['test3_astrom_only'])
+    return str(meta.get('ground_survey', '')).startswith('euclid')     # legacy meta
 THRESH_CEILING_MULT_DEFAULT = 6.0
 
 
@@ -1483,22 +1508,33 @@ class BP3MSolver:
         the flat-mean precision kron(I_N - 11^T/N, Sigma^-1) ON TOP of each quadrant's own prior (the exposure mean got the own
         prior N times; ~12x too tight at N = 144 without EXPFRAME).  With near-flat own priors (EXPFRAME) the two agree.
         [(solver image indices, sibling-style widths)], groups of >= 2 quadrants."""
-        _egs = os.environ.get('BP3M_EUCLID_GROUP_SIGMA')
-        if not _egs:
-            return []
-        _r, _sc, _sk, _pt = [float(v) for v in _egs.split(',')]
-        w = {'sigma_rot_deg': _r, 'sigma_scale': _sc, 'sigma_skew': _sk, 'sigma_pointing_mas': _pt}
-        _grp = {}
+        # 12-09: the group key / sigma variable come from the image meta (_image_exposure_group); Euclid: family 'euclid',
+        # BP3M_EUCLID_GROUP_SIGMA, exactly the old gate.  Groups are ordered by (family, unit) (Euclid alone: by expnum, as before).
+        _grp, _env_of = {}, {}
         for j_idx, name in enumerate(self.image_names):
             m_ = self.images[name]
             if self._img_data.get(name) is None:
                 continue
-            if str(m_.get('ground_survey', '')).startswith('euclid'):   # incl. tagged euclid_<tag> (11-15)
-                _grp.setdefault(int(m_['expnum']), []).append(j_idx)
-        out = [(np.array(_idx, int), w) for _u, _idx in sorted(_grp.items()) if len(_idx) >= 2]
-        if out:
-            print(f"  Euclid exposure groups (hierarchical): {len(out)} exposures, {sum(len(g[0]) for g in out)} quadrant images "
-                  f"coupled; Sigma = (rot {_r:g} deg, scale {_sc:g}, skew {_sk:g}, pointing {_pt:g} mas)")
+            key, env = _image_exposure_group(m_)
+            if key is None:
+                continue
+            if not env:
+                raise ValueError(f'{name}: exposure group {key} without a sigma variable (exposure_group_sigma_env)')
+            if _env_of.setdefault(key[0], env) != env:
+                raise ValueError(f'exposure-group family {key[0]!r}: images name different sigma variables ({_env_of[key[0]]} vs {env})')
+            _grp.setdefault(key, []).append(j_idx)
+        out = []
+        for fam in sorted(_env_of):
+            _egs = os.environ.get(_env_of[fam])
+            if not _egs:
+                continue
+            _r, _sc, _sk, _pt = [float(v) for v in _egs.split(',')]
+            w = {'sigma_rot_deg': _r, 'sigma_scale': _sc, 'sigma_skew': _sk, 'sigma_pointing_mas': _pt}
+            o_f = [(np.array(_idx, int), w) for _k, _idx in sorted(_grp.items()) if _k[0] == fam and len(_idx) >= 2]
+            if o_f:
+                print(f"  {fam.capitalize()} exposure groups (hierarchical): {len(o_f)} exposures, {sum(len(g[0]) for g in o_f)} detector images "
+                      f"coupled; Sigma = (rot {_r:g} deg, scale {_sc:g}, skew {_sk:g}, pointing {_pt:g} mas) [{_env_of[fam]}]")
+            out += o_f
         return out
 
     def _check_no_align_prior_couplings(self):
@@ -3791,7 +3827,7 @@ class BP3MSolver:
             # (COSMOS v2: 45- and 103-sigma Euclid detections kept; test 4 then removed the stars' HST detections instead).  Same
             # per-image threshold and hysteresis as the alignment stars (admit / expel), the star-level tests, and the never-re-admit
             # ceiling of the initial filter (use_for_astrom_init).  CFHT / LSST / other ground images: unchanged.  Off: unchanged.
-            if (_EUCLID_TEST3 or _EUCLID_TEST3_PT) and str(self.images[img].get('ground_survey', '')).startswith('euclid'):
+            if (_EUCLID_TEST3 or _EUCLID_TEST3_PT) and _image_test3_astrom_only(self.images[img]):
                 _d3 = self._img_data[img]
                 if "use_for_astrom_init" not in _d3:
                     _d3["use_for_astrom_init"] = np.asarray(_d3["use_for_astrom"], dtype=bool).copy()
@@ -4382,7 +4418,7 @@ class BP3MSolver:
         res = self.compute_residuals(r_hat, v_hat)
         eu_max = np.full(self.n_stars, np.nan)
         for img, rd in res.items():
-            if not str(self.images[img].get('ground_survey', '')).startswith('euclid'):
+            if not _image_test3_astrom_only(self.images[img]):      # 12-09: capability (was the 'euclid' gate)
                 continue
             si = np.asarray(rd["sidx"]); sr = np.asarray(rd["sigma_resid"], float)
             m = np.isin(si, lost)

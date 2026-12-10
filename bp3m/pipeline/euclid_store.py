@@ -542,8 +542,68 @@ def calibration_digest(root):
             **{k: c.get(k) for k in ('gaia_release', 'gaia_model_store', 'gaia_model_spec', 'gaia_ref_epoch', 'provisional', 'fp_registration', 'step2') if k in c}}
 
 
-class EuclidStore:
-    """Euclid VIS store (store interface of bp3m.pipeline.ground_stores).  unit = exposure, det = quadrant (0-143)."""
+from bp3m.pipeline.ground_stores import StoreBase as _StoreBase   # noqa: E402  (12-09: capability defaults)
+
+
+class EuclidStore(_StoreBase):
+    """Euclid VIS store (store interface of bp3m.pipeline.ground_stores).  unit = exposure, det = quadrant (0-143).
+
+    Capabilities (12-09 step 0 of the Roman integration; before, these were 'euclid' label-prefix gates in data_loader_ground,
+    the solver and telescopes): filled from the Euclid environment variables, read at call time exactly where the gates read them."""
+    frame = 'sky'
+    exposure_group_family = 'euclid'            # all euclid* labels share one family (the old gate grouped every euclid* image by expnum)
+    group_sigma_env = 'BP3M_EUCLID_GROUP_SIGMA'
+    test3_astrom_only = True                    # BP3M_EUCLID_TEST3 / _TEST3_PT / _TEST3_CLASSES (solver)
+    gaia_list_label = 'euclid'
+    gaia_list_env = 'BP3M_EUCLID_GAIA_LIST'
+    N_QUAD = 144
+
+    def detectors(self, unit):
+        return range(self.N_QUAD)
+
+    def exposure_frame(self):
+        import os as _o
+        return _o.environ.get('BP3M_EUCLID_EXPFRAME') == '1'
+
+    def expand_detectors(self, all_units=False):
+        """(all_dets, all_units): BP3M_EUCLID_ALLQUADS / BP3M_EUCLID_ALLUNITS (11-13 / 11-18), all_units=True = telescope mode
+        without HST (11-24).  Same hard errors as before."""
+        import os as _o
+        _au, _aq = _o.environ.get('BP3M_EUCLID_ALLUNITS') == '1', _o.environ.get('BP3M_EUCLID_ALLQUADS') == '1'
+        if _au and not _aq:
+            raise SystemExit('BP3M_EUCLID_ALLUNITS=1 needs BP3M_EUCLID_ALLQUADS=1 (and BP3M_EUCLID_EXPFRAME=1)')
+        allq = _aq or bool(all_units)
+        if allq and not self.exposure_frame():
+            raise SystemExit('BP3M_EUCLID_ALLQUADS=1 needs BP3M_EUCLID_EXPFRAME=1 (exposure-frame quadrants + exposure groups)')
+        return allq, allq and (_au or bool(all_units))
+
+    def detector_list(self):
+        import os as _o
+        return _o.environ.get('BP3M_EUCLID_QUAD_LIST', '')
+
+    def corr_noise(self):
+        from bp3m.data_loader_ground import load_corr_noise
+        return load_corr_noise()
+
+    def corr_noise_groups(self, unit, det):
+        return int(det), int(self.units.loc[int(unit)].obs)          # (quadrant, Euclid visit)
+
+    def mode_store(self):
+        import os as _o
+        if not _o.environ.get('BP3M_EUCLID_MODES'):
+            return None
+        from bp3m.data_loader_ground import EuclidModeStore
+        return EuclidModeStore(self.root)
+
+    def gaia_2p(self):
+        import os as _o
+        return _o.environ.get('BP3M_EUCLID_GAIA2P') == '1'
+
+    def gaia_only_join_error(self):
+        if not self.exposure_frame():
+            return 'Euclid needs BP3M_EUCLID_EXPFRAME=1 (exposure frame + exposure groups)'
+        return None
+
     label = 'euclid'
     title = 'HST x Euclid VIS cross-match'
     step = '4f'

@@ -55,10 +55,23 @@ _GAIA_COLS = [
     "q0_sol", "q0_astrom_ok", "q0_ref_ok", "q0_clean", "q0_colour_ok", "q0_reason", "phot_class", "z_cstar", "n10", "n10_56", "d4k_status", "d4k_flags", "d4k_n10_low_conf", "d4k_k_pmra", "d4k_k_pmdec", "d4k_k_plx"]
 
 
-def gaia_tables(data_root, field_name, gaia_csv=None):
-    """the run's Gaia tables: gaia_csv (the corrected tables bp3m_run resolved) or the field's sidecar list, + every entry of the Euclid
-    focal-plane list (BP3M_EUCLID_GAIA_LIST, else Gaia/<F>_gaia_files_euclid.json) as the SAME kind of table (the _gaiacorr_<model> copy
-    when the field's tables are model copies) -- the rule of ground_join's ground-only re-admission (11-16 src_1116_g2p)."""
+GAIA_LIST_LABELS = ('euclid',)          # 12-09: stores with a focal-plane Gaia list read by default (step 3 adds 'roman' via the run)
+
+
+def gaia_list_path(data_root, field_name, label, env=None):
+    """12-09: the Gaia focal-plane list of one store label: $<env> when set (Euclid: BP3M_EUCLID_GAIA_LIST), else
+    <field>/<Gaia dir>/<field>_gaia_files_<label>.json (may not exist)."""
+    env = env if env is not None else f'BP3M_{label.upper()}_GAIA_LIST'
+    if os.environ.get(env):
+        return Path(os.environ[env])
+    return Path(data_root) / field_name / _gaia_subdir() / f'{field_name}_gaia_files_{label}.json'
+
+
+def gaia_tables(data_root, field_name, gaia_csv=None, list_labels=GAIA_LIST_LABELS):
+    """the run's Gaia tables: gaia_csv (the corrected tables bp3m_run resolved) or the field's sidecar list, + every entry of each store's
+    focal-plane list (12-09: one list per store label, gaia_list_path; default the Euclid list BP3M_EUCLID_GAIA_LIST, else
+    Gaia/<F>_gaia_files_euclid.json) as the SAME kind of table (the _gaiacorr_<model> copy when the field's tables are model copies) --
+    the rule of ground_join's ground-only re-admission (11-16 src_1116_g2p)."""
     from bp3m.data_loader_flc import resolve_gaia_csvs
     data_root = Path(data_root)
     if gaia_csv is not None:
@@ -68,12 +81,14 @@ def gaia_tables(data_root, field_name, gaia_csv=None):
         files = [Path(p) for p in files]
     if not files:
         raise FileNotFoundError(f'{field_name}: no Gaia tables')
-    eul = Path(os.environ['BP3M_EUCLID_GAIA_LIST']) if os.environ.get('BP3M_EUCLID_GAIA_LIST') else data_root / field_name / _gaia_subdir() / f'{field_name}_gaia_files_euclid.json'
-    if eul.exists():
+    for lab in list_labels:
+        eul = gaia_list_path(data_root, field_name, lab)
+        if not eul.exists():
+            continue
         from bp3m.gaia_release import ensure_model_copy as _gr_copy, check_stamp as _gr_chk
 
-        def _gr_raw(e):
-            _gr_chk(e, 'Euclid Gaia list table')       # 12-03: a raw list table must be of the run's release
+        def _gr_raw(e, _lab=lab):
+            _gr_chk(e, f'{_lab.capitalize()} Gaia list table')       # 12-03: a raw list table must be of the run's release
             return e
         mm = [re.search(r'_gaiacorr_(.+)\.csv$', str(g)) for g in files]
         model = mm[0].group(1) if mm and mm[0] else None
@@ -87,7 +102,7 @@ def gaia_tables(data_root, field_name, gaia_csv=None):
             if c.name in have:
                 continue
             if not c.exists():
-                raise FileNotFoundError(f'Euclid Gaia list entry without its table: {c}')
+                raise FileNotFoundError(f'{lab.capitalize()} Gaia list entry without its table: {c}')
             files.append(c); have.add(c.name)
     missing = [f for f in files if not f.exists()]
     if missing:
@@ -144,10 +159,11 @@ def join_ground_only(data_root, field_name, gaia_catalog, stores):
     imgs, spi = {}, {}
     for st, inflate in stores:
         L = st.label
-        if not L.startswith('euclid'):
-            raise SystemExit(f'telescope mode without HST: the {L} store links through HST matches only -- not supported')
-        if os.environ.get('BP3M_EUCLID_EXPFRAME') != '1':
-            raise SystemExit('telescope mode without HST: Euclid needs BP3M_EUCLID_EXPFRAME=1 (exposure frame + exposure groups)')
+        # 12-09 (Roman step 0): store capability (was: label 'euclid*' + BP3M_EUCLID_EXPFRAME gates; same messages for Euclid / CFHT / LSST)
+        from bp3m.pipeline.ground_stores import cap
+        _why = cap(st, 'gaia_only_join_error')()
+        if _why:
+            raise SystemExit(f'telescope mode without HST: {_why}')
         empty = pd.DataFrame({f'{L}_expnum': pd.Series(dtype='int64'), f'{L}_ext': pd.Series(dtype='int64'),
                               f'{L}_src_index': pd.Series(dtype='int64'), 'star_id': pd.Series(dtype='int64'),
                               'is_gaia': pd.Series(dtype=bool), 'link_ok': pd.Series(dtype=bool), 'gaia_source_id': pd.Series(dtype=str)})
@@ -158,7 +174,7 @@ def join_ground_only(data_root, field_name, gaia_catalog, stores):
             ok = np.isfinite(df.x_hst_err.to_numpy(float)) & np.isfinite(df.y_hst_err.to_numpy(float)) & np.isfinite(df.X.to_numpy(float)) & np.isfinite(df.Y.to_numpy(float))
             if not ok.all():
                 nbad += int((~ok).sum()); gs[n] = df[ok].reset_index(drop=True)
-        print(f'  telescope mode: {L}: {len(gi)} quadrant images from {len(st.units)} store exposures; {nbad} detections with non-finite '
+        print(f'  telescope mode: {L}: {len(gi)} detector images from {len(st.units)} store exposures; {nbad} detections with non-finite '
               f'position / covariance dropped')
         imgs.update(gi); spi.update(gs)
     ids = set()

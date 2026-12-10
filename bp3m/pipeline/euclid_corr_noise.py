@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import numpy as np
 
-__all__ = ['static_kernel', 'star_block', 'star_mean_variance', 'equivalent_factor', 'mode_loadings']
+__all__ = ['static_kernel', 'star_block', 'star_mean_variance', 'star_mean_variance_per_det', 'equivalent_factor', 'mode_loadings']
 
 
 def static_kernel(fx, fy, quad, ell):
@@ -56,6 +56,27 @@ def star_mean_variance(v, fx, fy, quad, visit, s, f, ell):
     rho = static_kernel(fx, fy, quad, ell)
     sv = (np.asarray(visit)[:, None] == np.asarray(visit)[None]).astype(float)
     return 1.0 / sw + (s * s * (w @ rho @ w) + f * f * (w @ sv @ w)) / sw ** 2
+
+
+def star_mean_variance_per_det(v, fx, fy, quad, visit, s, f, ell):
+    """12-09: star_mean_variance with PER-DETECTION parameters (store-supplied groups, e.g. Roman SCA x filter):
+      Cov_ij = v_i d_ij + s_i s_j exp(-(d_ij / ell_i)^2) [same short-range group] + f_i f_j [same visit].
+    Detections of one short-range group must share s and ell (checked).  Constant s, f, ell: equals star_mean_variance up to rounding."""
+    w = 1.0 / np.asarray(v, float)
+    s, f, ell = (np.broadcast_to(np.asarray(a, float), w.shape) for a in (s, f, ell))
+    quad = np.asarray(quad)
+    same = quad[:, None] == quad[None]
+    if np.any(same & ((s[:, None] != s[None]) | (ell[:, None] != ell[None]))):
+        raise ValueError('star_mean_variance_per_det: detections of one short-range group with different s / ell')
+    if np.any(ell <= 0):
+        raise ValueError('ell must be > 0')
+    fx, fy = np.asarray(fx, float), np.asarray(fy, float)
+    d = np.hypot(fx[:, None] - fx[None], fy[:, None] - fy[None])
+    rho = np.exp(-(d / ell[:, None]) ** 2) * same
+    sv = (np.asarray(visit)[:, None] == np.asarray(visit)[None]).astype(float)
+    ws, wf = w * s, w * f
+    sw = w.sum()
+    return 1.0 / sw + (ws @ rho @ ws + wf @ sv @ wf) / sw ** 2
 
 
 def equivalent_factor(v, fx, fy, quad, visit, s, f, ell):

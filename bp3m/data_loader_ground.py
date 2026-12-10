@@ -199,20 +199,32 @@ def apply_corr_noise(stars_per_image, P):
       Cov_ij = V_i d_ij + s^2 exp(-(d_ij/ell)^2) [same quadrant] + f^2 [same Euclid visit (obs)],
     V = store cov / err_scale (the E1x2 detection variance).  The detection sd becomes sqrt(V fac + floor^2); the x-y correlation
     coefficient is kept.  Exact for the inverse-variance star mean; cross-star / cross-epoch structure is not represented."""
-    from bp3m.pipeline.euclid_corr_noise import star_mean_variance
+    from bp3m.pipeline.euclid_corr_noise import star_mean_variance, star_mean_variance_per_det
     keys = [k for k, d in stars_per_image.items() if '_cn_vx' in d.columns]
     if not keys:
         return
     for k in keys:                                                          # 12-07: '_cn_m' only needed (and checked) for f(m)
         if '_cn_m' not in stars_per_image[k].columns:
             stars_per_image[k]['_cn_m'] = np.nan
-    T = pd.concat([stars_per_image[k][['Gaia_id', '_cn_vx', '_cn_vy', '_cn_px', '_cn_py', '_cn_det', '_cn_obs', '_cn_ps', '_cn_m']]
+    # 12-09: grouping keys (_cn_det short-range group, _cn_obs visit) come from the store (corr_noise_groups); with P['groups'] the
+    # parameters are per detection (_cn_sx, _cn_sy, _cn_f, _cn_ell from the store's parameter group, e.g. SCA x filter)
+    _pd = 'groups' in P
+    _pcols = ['_cn_sx', '_cn_sy', '_cn_f', '_cn_ell'] if _pd else []
+    if _pd and 'f_knots_vis' in P:
+        raise SystemExit(f'{CORRNOISE_ENV}: per-group parameters and f(m) together are not supported')
+    T = pd.concat([stars_per_image[k][['Gaia_id', '_cn_vx', '_cn_vy', '_cn_px', '_cn_py', '_cn_det', '_cn_obs', '_cn_ps', '_cn_m'] + _pcols]
                    .assign(_img=k, _row=np.arange(len(stars_per_image[k]))) for k in keys], ignore_index=True)
-    ell, pix = float(P['ell_arcsec']), float(P['pix_arcsec'])
+    ell, pix = (None if _pd else float(P['ell_arcsec'])), float(P['pix_arcsec'])
     fac = np.ones((len(T), 2))
     for _, ii in T.groupby('Gaia_id').indices.items():
         fx, fy = T._cn_px.to_numpy()[ii] * pix, T._cn_py.to_numpy()[ii] * pix
         q, o = T._cn_det.to_numpy()[ii], T._cn_obs.to_numpy()[ii]
+        if _pd:
+            _f, _el = T._cn_f.to_numpy()[ii], T._cn_ell.to_numpy()[ii]
+            for a, col, scol in ((0, '_cn_vx', '_cn_sx'), (1, '_cn_vy', '_cn_sy')):
+                v = T[col].to_numpy()[ii]
+                fac[ii, a] = star_mean_variance_per_det(v, fx, fy, q, o, T[scol].to_numpy()[ii], _f, _el) * (1.0 / v).sum()
+            continue
         if 'f_knots_vis' in P:                                              # 12-07: f(m) at the star's median VIS magnitude
             mm = T._cn_m.to_numpy()[ii]
             if not np.isfinite(mm).any():
@@ -280,50 +292,56 @@ def build_ground_images(field_dir, store, matches: pd.DataFrame,
     tier for plotting (gaia_<L>_hst / gaia_<L> / <L>_hst).
     """
     from ground_to_gaia_xmatch.geometry import gnomonic
+    from bp3m.pipeline.ground_stores import cap
     L, ps = store.label, store.pscale_mas
     images, stars_per_image = {}, {}
     if 'star_id' not in matches.columns:
         matches = assign_faint_star_ids({L: matches})[L]
     _groups = list(matches.groupby([f'{L}_expnum', f'{L}_ext']))
+    # 12-09 (Roman-in-BP3M step 0): every former 'euclid' label gate is a store capability (bp3m.pipeline.ground_stores
+    # StoreBase); EuclidStore fills them from the same BP3M_EUCLID_* variables, CFHT / LSST keep the all-off defaults.
     # 11-13 TEST (src_1113_expgrp, user: fit the WHOLE Euclid focal plane): with BP3M_EUCLID_ALLQUADS=1 (needs BP3M_EUCLID_EXPFRAME=1) every
     # other quadrant of the exposures that touch the field joins with its Gaia-matched stars only (tier gaia_<L>), so the shared exposure
     # transform (solver exposure groups) is fixed over the full focal plane.  Store needs Gaia matches over the full focal plane.
-    if L.startswith('euclid') and os.environ.get('BP3M_EUCLID_ALLUNITS') == '1' and os.environ.get('BP3M_EUCLID_ALLQUADS') != '1':
-        raise SystemExit('BP3M_EUCLID_ALLUNITS=1 needs BP3M_EUCLID_ALLQUADS=1 (and BP3M_EUCLID_EXPFRAME=1)')
     # 11-24 (src_1124_ev16, telescope mode without HST): all_units=True = ALLQUADS + ALLUNITS on an empty match table (bp3m.pipeline.telescopes)
-    _allq = os.environ.get('BP3M_EUCLID_ALLQUADS') == '1' or bool(all_units)
-    if L.startswith('euclid') and _allq:
-        if os.environ.get('BP3M_EUCLID_EXPFRAME') != '1':
-            raise SystemExit('BP3M_EUCLID_ALLQUADS=1 needs BP3M_EUCLID_EXPFRAME=1 (exposure-frame quadrants + exposure groups)')
+    _frame = cap(store, 'frame')
+    if _frame not in ('sky', 'focal_plane'):
+        raise SystemExit(f'{L}: unknown store frame {_frame!r}')
+    _alld, _allu = cap(store, 'expand_detectors')(all_units)
+    if _alld:
         _have = {k for k, _ in _groups}; _empty = matches.iloc[0:0]; _n0 = len(_groups)
         _units = sorted({int(k[0]) for k in _have})
         # 11-18 (src_1118_ev3, user: 3 r_h stores, all telescopes in one joint process), opt-in BP3M_EUCLID_ALLUNITS=1: EVERY exposure of
         # the store joins (Gaia-matched stars only, as the quadrants above), also exposures that touch no HST image.  Off: unchanged.
-        if os.environ.get('BP3M_EUCLID_ALLUNITS') == '1' or all_units:
+        if _allu:
             _units_hst = set(_units)
             _units = sorted(_units_hst | {int(u) for u in store.units.index})
-            print(f'  BP3M_EUCLID_ALLUNITS: {len(_units_hst)} exposures with HST matches + {len(_units) - len(_units_hst)} exposures without '
+            print(f'  {L} all units: {len(_units_hst)} exposures with HST matches + {len(_units) - len(_units_hst)} exposures without '
                   f'(store: {len(store.units)})')
         for _u in _units:
-            for _d in range(144):
+            for _d in store.detectors(_u):
                 if (_u, _d) not in _have:
                     _groups.append(((_u, _d), _empty))
-        print(f'  BP3M_EUCLID_ALLQUADS: {_n0} quadrants with HST matches + {len(_groups) - _n0} Gaia-only quadrants of the same exposures considered')
+        print(f'  {L} all detectors: {_n0} detectors with HST matches + {len(_groups) - _n0} Gaia-only detectors of the same exposures considered')
     # 11-24 (src_1124_ev17, user: COSMOS "a handful of overlapping images (say, no more than 100)"): opt-in BP3M_EUCLID_QUAD_LIST=<csv with
     # unit, det> keeps ONLY those quadrant images of the store (after the ALLQUADS / ALLUNITS expansion); every listed quadrant must be a
     # quadrant of a store exposure (hard error otherwise).  Unset: unchanged.
-    _ql = os.environ.get('BP3M_EUCLID_QUAD_LIST', '')
-    if L.startswith('euclid') and _ql:
+    _ql = cap(store, 'detector_list')()
+    if _ql:
         _QL = pd.read_csv(_ql)
         _want = {(int(u), int(d)) for u, d in zip(_QL['unit'], _QL['det'])}
-        _bad = sorted(k for k in _want if k[0] not in set(int(x) for x in store.units.index) or not 0 <= k[1] < 144)
+        _su = set(int(x) for x in store.units.index)
+        _bad = sorted(k for k in _want if k[0] not in _su or k[1] not in store.detectors(k[0]))
         if _bad:
-            raise SystemExit(f'BP3M_EUCLID_QUAD_LIST {_ql}: quadrants not in the store: {_bad[:5]}')
+            raise SystemExit(f'{L} detector list {_ql}: detectors not in the store: {_bad[:5]}')
         _n_all = len(_groups)
         _groups = [(k, g) for k, g in _groups if (int(k[0]), int(k[1])) in _want]
-        print(f'  BP3M_EUCLID_QUAD_LIST: {len(_groups)} of {_n_all} quadrants kept ({len(_want)} listed, {_ql})')
-    _cn = load_corr_noise() if L.startswith('euclid') else None
-    _md = EuclidModeStore(store.root) if (L.startswith('euclid') and os.environ.get('BP3M_EUCLID_MODES')) else None
+        print(f'  {L} detector list: {len(_groups)} of {_n_all} detectors kept ({len(_want)} listed, {_ql})')
+    _cn = cap(store, 'corr_noise')()
+    _md = cap(store, 'mode_store')()
+    _g2p = cap(store, 'gaia_2p')() and hasattr(store, 'load_detector_2p')
+    _expframe = cap(store, 'exposure_frame')()
+    _egf = cap(store, 'exposure_group_family')
     for (unit, det), grp in _groups:
         post = store.bulk_posterior(int(unit), int(det))
         if post is None:
@@ -349,7 +367,7 @@ def build_ground_images(field_dir, store, matches: pd.DataFrame,
         # 11-16 (src_1116_g2p, user: Gaia 2p + Euclid stars get proper motions for the first time): BP3M_EUCLID_GAIA2P=1 adds the
         # detector's Gaia 2-parameter matches (store.load_detector_2p) as ASTROMETRY-ONLY rows (tier gaia_<L>_2p; never alignment).
         _is2p = np.zeros(len(star_ids), bool)
-        if L.startswith('euclid') and os.environ.get('BP3M_EUCLID_GAIA2P') == '1' and hasattr(store, 'load_detector_2p'):
+        if _g2p:
             m2 = store.load_detector_2p(int(unit), int(det), src.src_index)
             m2 = m2[~m2.src_index.isin(sel.index if sel.index.name == 'src_index' else sel.src_index)] if len(m2) else m2
             m2 = m2[~m2.gaia_source_id.astype(np.int64).isin(star_ids)] if len(m2) else m2
@@ -368,36 +386,54 @@ def build_ground_images(field_dir, store, matches: pd.DataFrame,
         # fought — mass rejections.  With aligned coords at a local tangent
         # the initial transform is IDENTITY and the inflated bulk sigmas act
         # as priors on small corrections around it.
-        ra0_d = float(np.median(sel.ra_al.to_numpy()))
-        dec0_d = float(np.median(sel.dec_al.to_numpy()))
         # 11-13 TEST (src_1113_expgrp, user: exposure-level Euclid alignment with learned quadrant priors): BP3M_EUCLID_EXPFRAME=1
         # projects EVERY quadrant of an exposure about the EXPOSURE pointing (bulk_posterior ra0/dec0) so that identical (a, b, c, d,
         # dra0, ddec0) in two quadrants are literally the same exposure transformation; the solver's BP3M_EUCLID_GROUP_SIGMA coupling then
         # ties the quadrants (shared exposure transform + small deviations).  Individual quadrant priors are made ~flat (the exposure
         # level is then set by the data only: no Gaia star enters twice through the exposure-level Gaia pre-fit).
-        _expframe = L.startswith('euclid') and os.environ.get('BP3M_EUCLID_EXPFRAME') == '1'
-        if _expframe:
+        if _frame == 'focal_plane':
+            # 12-09: the store's own focal-plane X, Y [px of pscale_mas] + covariance [mas^2] in the X, Y axes, taken as they are
+            # (no gnomonic of a pre-aligned sky position, no sign flip); the store's initial transform (bulk_posterior) sets
+            # ra0 / dec0, the pivot and the INITIAL abcd (never a prior mean: the prior mean is the store's rot_deg / scale_ratio)
+            for _k in ('X', 'Y', 'cov_xx', 'cov_yy', 'cov_xy'):
+                if _k not in sel.columns:
+                    raise SystemExit(f'{name}: focal-plane store without column {_k}')
+            for _k in ('ra0', 'dec0', 'abcd', 'rot_deg', 'scale_ratio', 'Xo', 'Yo'):
+                if _k not in post:
+                    raise SystemExit(f'{name}: focal-plane store bulk_posterior without {_k!r}')
             ra0_d, dec0_d = float(post['ra0']), float(post['dec0'])
-        xi, eta = gnomonic(sel.ra_al.to_numpy(), sel.dec_al.to_numpy(),
-                           ra0_d, dec0_d)
-        # per-detection errors: the catalogue covariance (+ the store floor) where
-        # the survey reports one (LSST), else the store's constant floor (CFHT)
-        if 'cov_xx' in sel.columns:
+            _X, _Y = sel.X.to_numpy(float), sel.Y.to_numpy(float)
             f2 = store.pos_floor_mas ** 2
             sx = np.sqrt(sel.cov_xx.to_numpy(float) + f2)
             sy = np.sqrt(sel.cov_yy.to_numpy(float) + f2)
-            # X = -xi flips the sign of the xi-eta covariance
-            rho = np.clip(-sel.cov_xy.to_numpy(float) / (sx * sy), -0.99, 0.99)
+            rho = np.clip(sel.cov_xy.to_numpy(float) / (sx * sy), -0.99, 0.99)
             ex, ey, cxy = sx / ps, sy / ps, rho
         else:
-            ex = ey = store.pos_floor_mas / ps
-            cxy = 0.0
-        # solver data side is plane_project: x along -RA, y along +Dec —
-        # g2g gnomonic xi is east-positive, so negate xi for the pseudo-pixel
-        # X (identity fcm + positive-parity rotation prior then hold exactly)
+            ra0_d = float(np.median(sel.ra_al.to_numpy()))
+            dec0_d = float(np.median(sel.dec_al.to_numpy()))
+            if _expframe:
+                ra0_d, dec0_d = float(post['ra0']), float(post['dec0'])
+            xi, eta = gnomonic(sel.ra_al.to_numpy(), sel.dec_al.to_numpy(),
+                               ra0_d, dec0_d)
+            # solver data side is plane_project: x along -RA, y along +Dec —
+            # g2g gnomonic xi is east-positive, so negate xi for the pseudo-pixel
+            # X (identity fcm + positive-parity rotation prior then hold exactly)
+            _X, _Y = -xi / ps, eta / ps
+            # per-detection errors: the catalogue covariance (+ the store floor) where
+            # the survey reports one (LSST), else the store's constant floor (CFHT)
+            if 'cov_xx' in sel.columns:
+                f2 = store.pos_floor_mas ** 2
+                sx = np.sqrt(sel.cov_xx.to_numpy(float) + f2)
+                sy = np.sqrt(sel.cov_yy.to_numpy(float) + f2)
+                # X = -xi flips the sign of the xi-eta covariance
+                rho = np.clip(-sel.cov_xy.to_numpy(float) / (sx * sy), -0.99, 0.99)
+                ex, ey, cxy = sx / ps, sy / ps, rho
+            else:
+                ex = ey = store.pos_floor_mas / ps
+                cxy = 0.0
         stars_df = pd.DataFrame({
             'Gaia_id': star_ids,
-            'X': -xi / ps, 'Y': eta / ps,
+            'X': _X, 'Y': _Y,
             'x_hst_err': ex,
             'y_hst_err': ey,
             'xy_hst_corr': cxy,
@@ -409,9 +445,9 @@ def build_ground_images(field_dir, store, matches: pd.DataFrame,
         })
         # 12-05 (euclid-cal step 4): correlated-noise equivalent factor (BP3M_EUCLID_CORRNOISE) and Euclid-mode loadings
         # (BP3M_EUCLID_MODES); helper columns are consumed / dropped after the loop.  Both unset: nothing added.
-        if L.startswith('euclid') and (_cn is not None or _md is not None):
+        if _cn is not None or _md is not None:
             if 'cov_xx' not in sel.columns:
-                raise SystemExit(f'{name}: BP3M_EUCLID_CORRNOISE / _MODES need a calibrated store with per-detection covariances')
+                raise SystemExit(f'{name}: correlated noise / modes ({L}) need a calibrated store with per-detection covariances')
             _six = sel.index.to_numpy() if sel.index.name == 'src_index' else sel.src_index.to_numpy()
             if _cn is not None:
                 if 'err_scale' not in sel.columns:
@@ -425,8 +461,16 @@ def build_ground_images(field_dir, store, matches: pd.DataFrame,
                 stars_df['_cn_f2'] = _f2c
                 stars_df['_cn_px'] = sel.x.to_numpy(float)
                 stars_df['_cn_py'] = sel.y.to_numpy(float)
-                stars_df['_cn_det'] = int(det)
-                stars_df['_cn_obs'] = int(store.units.loc[int(unit)].obs)
+                _gq, _gv = store.corr_noise_groups(unit, det)              # Euclid: (quadrant, visit)
+                stars_df['_cn_det'] = _gq
+                stars_df['_cn_obs'] = _gv
+                if 'groups' in _cn:                                         # 12-09: per-group parameters (e.g. Roman SCA x filter)
+                    _pk = store.corr_noise_param_key(unit, det)
+                    if _pk not in _cn['groups']:
+                        raise SystemExit(f'{name}: correlated-noise parameters missing for group {_pk!r} ({_cn.get("path")})')
+                    _gp = _cn['groups'][_pk]
+                    stars_df['_cn_sx'], stars_df['_cn_sy'] = float(_gp['s_x_mas']), float(_gp['s_y_mas'])
+                    stars_df['_cn_f'], stars_df['_cn_ell'] = float(_gp['f_mas']), float(_gp['ell_arcsec'])
                 stars_df['_cn_ps'] = ps
                 if 'f_knots_vis' in _cn and 'cal_mstar' not in sel.columns:
                     raise SystemExit(f'{name}: BP3M_EUCLID_CORRNOISE f(m) needs the store cal_mstar column')
@@ -435,7 +479,7 @@ def build_ground_images(field_dir, store, matches: pd.DataFrame,
                 _ML = _md.loadings(int(unit), int(det), _six)            # (n, 2, K) mas (E, N) per unit latent
                 _em = {}
                 for _k in range(_ML.shape[2]):
-                    _em[f'em_dx_{_k}'] = -_ML[:, 0, _k] / ps      # X = -xi / ps
+                    _em[f'em_dx_{_k}'] = (_ML[:, 0, _k] if _frame == 'focal_plane' else -_ML[:, 0, _k]) / ps      # sky: X = -xi / ps
                     _em[f'em_dy_{_k}'] = _ML[:, 1, _k] / ps
                 stars_df = pd.concat([stars_df, pd.DataFrame(_em, index=stars_df.index)], axis=1)   # one insert (K up to ~130 modes)
         # duplicate star in one detector (should not happen) — keep first
@@ -474,6 +518,18 @@ def build_ground_images(field_dir, store, matches: pd.DataFrame,
             sigma_pointing=float(max(sdx, sdy)),
             n_bulk_stars=post['n_stars'],
         )
+        if _frame == 'focal_plane':
+            _a = [float(v) for v in post['abcd']]
+            images[name].update(Xo=float(post['Xo']), Yo=float(post['Yo']), orig_rot_deg=float(post['rot_deg']),
+                                initial_scale_ratio=float(post['scale_ratio']), rotation_deg=float(post['rot_deg']),
+                                fcm_abcd=np.array(_a + [0.0, 0.0]), store_frame='focal_plane')
+        # 12-09: generic solver hooks (were 'euclid' ground_survey gates): exposure-group coupling key + its sigma variable, and the
+        # opt-in astrometry-only test 3
+        if _egf:
+            images[name]['exposure_group'] = (str(_egf), int(unit))
+            images[name]['exposure_group_sigma_env'] = cap(store, 'group_sigma_env')
+        if cap(store, 'test3_astrom_only'):
+            images[name]['test3_astrom_only'] = True
         stars_per_image[name] = stars_df
     if _cn is not None:
         apply_corr_noise(stars_per_image, _cn)

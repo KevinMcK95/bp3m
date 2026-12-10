@@ -19,6 +19,25 @@ Interface (duck-typed):
   encode(unit, det, src) / decode(source_id) -> (unit, det, src)
   lam_nm(unit)                   effective wavelength of the detector's band [nm]
   image_meta(unit, det)          instrument / detector / filter strings for the image
+
+Capabilities (12-09, Roman-in-BP3M step 0): what used to be Euclid name / prefix gates in data_loader_ground, the solver and
+telescopes is now asked of the store.  StoreBase holds the defaults (all off = the CFHT / LSST behaviour); a store overrides what
+it supports.  Duck-typed stores without StoreBase get the same defaults through cap(store, name).
+  frame                          'sky' (pseudo-pixels = gnomonic of ra_al/dec_al, X = -xi) | 'focal_plane' (the store's own
+                                 X, Y [px of pscale_mas] + cov_xx/cov_yy/cov_xy [mas^2] in the X, Y axes; no projection, no flip)
+  detectors(unit)                every detector of an exposure (the Gaia-only detector expansion)
+  exposure_frame()               project every detector about the exposure pointing; ~flat per-detector priors
+  expand_detectors(all_units)    (all_dets, all_units): add every detector of the HST-touching exposures (and every exposure)
+  detector_list()                path of a csv (unit, det) restricting the images, or ''
+  corr_noise()                   correlated-noise parameters (data_loader_ground.apply_corr_noise) or None
+  corr_noise_groups(unit, det)   (short-range group key, visit key) of the detector's detections
+  mode_store()                   per-detection mode-loading store or None
+  gaia_2p()                      add the detector's Gaia 2p matches as astrometry-only rows
+  exposure_group_family          family tag of the solver's exposure-group coupling (None: no coupling)
+  group_sigma_env                environment variable holding "rot_deg,scale,skew,pointing_mas" of that coupling
+  test3_astrom_only              the solver's opt-in per-detection test 3 on astrometry-only rows applies to this store's images
+  gaia_only_join_error()         None when the store can join a run without HST, else the reason (hard error)
+  gaia_list_label                Gaia focal-plane list <F>_gaia_files_<label>.json of telescopes.gaia_tables (None: no list)
 """
 from __future__ import annotations
 
@@ -28,7 +47,62 @@ import numpy as np
 import pandas as pd
 
 
-class CFHTStore:
+class StoreBase:
+    """Capability defaults (all off): the CFHT / LSST behaviour.  See the module docstring."""
+    frame = 'sky'
+    exposure_group_family = None
+    group_sigma_env = None
+    test3_astrom_only = False
+    gaia_list_label = None
+    gaia_list_env = None
+
+    def detectors(self, unit):
+        raise NotImplementedError(f'{type(self).__name__}: no detector list (detector expansion not supported)')
+
+    def exposure_frame(self):
+        return False
+
+    def expand_detectors(self, all_units=False):
+        if all_units:
+            raise SystemExit(f'{getattr(self, "label", type(self).__name__)}: all_units (every store exposure) not supported by this store')
+        return False, False
+
+    def detector_list(self):
+        return ''
+
+    def corr_noise(self):
+        return None
+
+    def corr_noise_groups(self, unit, det):
+        raise NotImplementedError(f'{type(self).__name__}: no correlated-noise grouping')
+
+    def corr_noise_param_key(self, unit, det):
+        raise NotImplementedError(f'{type(self).__name__}: no per-group correlated-noise parameters')
+
+    def mode_store(self):
+        return None
+
+    def gaia_2p(self):
+        return False
+
+    def gaia_only_join_error(self):
+        return f'the {getattr(self, "label", "?")} store links through HST matches only -- not supported'
+
+
+_CAP_DEFAULTS = {k: getattr(StoreBase, k) for k in ('frame', 'exposure_group_family', 'group_sigma_env', 'test3_astrom_only',
+                                                     'gaia_list_label', 'gaia_list_env')}
+
+
+def cap(store, name):
+    """A capability of store, with the StoreBase default for duck-typed stores that do not define it."""
+    if hasattr(store, name):
+        return getattr(store, name)
+    if name in _CAP_DEFAULTS:
+        return _CAP_DEFAULTS[name]
+    return getattr(StoreBase, name).__get__(store)
+
+
+class CFHTStore(StoreBase):
     """CFHT/UNIONS store (disk-only, never re-downloaded).  Behaviour is the original
     Step 4d code, moved behind the store interface unchanged."""
     label = 'cfht'
@@ -87,7 +161,7 @@ class CFHTStore:
 LSST_LAM_NM = {'u': 367.0, 'g': 483.0, 'r': 622.0, 'i': 755.0, 'z': 869.0, 'y': 971.0}
 
 
-class LSSTStore:
+class LSSTStore(StoreBase):
     """LSST store: one ground_to_gaia_xmatch LSST field root per bp3m field, built by
     bp3m.pipeline.lsst_store from detector-complete downloads around the HST images.
 
@@ -241,4 +315,4 @@ def _is_num(v) -> bool:
         return False
 
 
-__all__ = ['CFHTStore', 'LSSTStore', 'LSST_LAM_NM']
+__all__ = ['StoreBase', 'cap', 'CFHTStore', 'LSSTStore', 'LSST_LAM_NM']
