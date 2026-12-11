@@ -45,7 +45,7 @@ def main():
     inv = pd.concat([pd.read_parquet(RUN / 'inventory' / 'inventory_1209.parquet'), pd.read_parquet(RUN / 'inventory' / 'inventory_1209b_M13extra.parquet')], ignore_index=True)
     inv = inv[inv.dataset.isin(tr)] if 'dataset' in inv else inv
     for d in range(1, RW.N_SCA + 1):
-        sub = inv[inv.det == d] if 'det' in inv else inv.iloc[:0]
+        sub = inv[inv.det.astype(str) == f'WFI{d:02d}'] if 'det' in inv else inv.iloc[:0]   # 12-11 fix: inventory det is 'WFIxx' (j10b/j10c compared to int -> all unsupported)
         refs[f'WFI{d:02d}'] = dict(bam={RW.BAM_BASE: 'base', **{k: v for k, v in RW.BAM_DELTA.items()}},
                                    reference_files={col: sorted(sub[col].dropna().astype(str).unique().tolist()) for col in sub.columns
                                                     if any(t in col.lower() for t in ('distortion', 'epsf', 'psf', 'bam'))},

@@ -75,9 +75,19 @@ def test_equal_to_jsolve_camera_dpix_within_1uas(tmp_path):
     assert np.isnan(C.col).any() and (C.mag < 15).any() and (C.mag > 23).any()      # the fixture covers no-colour and clamped mags
 
 
-@pytest.mark.skipif(not list(PRODUCT_DIR.glob('check_*.parquet')), reason='Roman camera product (check parquet) not shipped yet')
+def _v1_checks():
+    """shipped check parquets of SCHEMA V1 products only (v3 products: tests/test_roman_camera_v3.py)."""
+    out = []
+    for chk in sorted(PRODUCT_DIR.glob('check_*.parquet')):
+        cj = PRODUCT_DIR / f'roman_wfi_camera_{chk.stem[len("check_"):]}.json'
+        if cj.exists() and json.loads(cj.read_text()).get('schema') == RC.SCHEMA['camera_schema']:
+            out.append(chk)
+    return out
+
+
+@pytest.mark.skipif(not _v1_checks(), reason='no schema-v1 Roman camera product (check parquet) shipped')
 def test_equal_to_shipped_check_parquet():
-    chk = sorted(PRODUCT_DIR.glob('check_*.parquet'))[-1]
+    chk = _v1_checks()[-1]
     ver = chk.stem[len('check_'):]
     cam = RC.RomanCamera.from_json(PRODUCT_DIR / f'roman_wfi_camera_{ver}.json', PRODUCT_DIR / f'roman_wfi_errmodel_{ver}.json',
                                    provisional_ok=ver)

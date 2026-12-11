@@ -15,6 +15,21 @@ selection, the error model and the provisional opt-in.  Every missing input is a
   dpix = cam.evaluate(sca, filt, x, y, mag, colour, bam)        # (n, 2) px; corrected pixel = (x + dx, y + dy)
   C = cam.error_model(sca, filt, mag, cov_pipe_mas2)            # (n, 2, 2) mas^2 = a(m)^2 C_pipe + floor^2 I   (once)
   cam.corr_mas(sca, filt)                                        # common (exposure, SCA) offset sd per axis, or None
+
+Schema v3 (12-11, calib_joint_1209/PRODUCT_SCHEMA_v3.md; products v3_1211a, v3_1211b): the loader dispatches on the camera JSON's
+`schema` ('roman_wfi_camera/1' or '/3'); any other schema is refused.  v3 adds:
+  * evaluator jsolve_v3 (vendored verbatim as roman_jsolve_v1211.py, VENDORED_V3): blocks cam, fdel, ph, mag (with cfg.mag_pin_filters
+    columns pinned ~0), coll / colg (colour F087-F146, c clipped to [cfg.col_lo, cfg.col_hi], NaN colour -> colour term 0), e1;
+  * e1_reference: the fixed reference-file term ADDED to BAM-0009 (e1 group) detections only, mode
+      'full' (v3_1211a): e1ref on a per-SCA 17 x 17 pixel grid, cubic, from the sidecar e1ref_pix_<ver>.json/.npz (written by
+             calib j10e; its source sha256 must equal e1_reference.sha256); products without e1_reference.mode are 'full' (j10c era);
+      'sixp' (v3_1211b): only the per-SCA 6p part, coefficients e1_reference.sixp_coef_px[WFIxx] (rows 1, u, v; columns dx, dy px);
+  * bright_cut {filter: mag}: detections brighter than the cut are outside the calibrated range -> evaluate() refuses them
+    (allow_bright=True to evaluate anyway, knowingly); weights.floor_px = the fixed weight floor of the calibration (cam.floor_px);
+  * the v3 error model is REPORTING ONLY and is kept OPAQUE (cam.errmodel_block, versioned by its schema).  error_model() refuses it:
+    the BP3M Roman error model will be new_cov = k^2 raw_cov + floor_cov (k may depend on mag, colour, detector position; floor
+    constant in mag; per detector x filter, x and y separate) -- a later errmodel schema, not yet fitted.
+  cam.check_max_abs_px()     reproduces the product's own check parquet (max |d| px).
 """
 from __future__ import annotations
 
@@ -24,7 +39,8 @@ from pathlib import Path
 
 import numpy as np
 
-__all__ = ['RomanCamera', 'SCHEMA', 'VENDORED', 'CAMERA_BLOCKS', 'N_SCA', 'NPIX', 'apply_error_model']
+__all__ = ['RomanCamera', 'RomanCameraError', 'SCHEMA', 'SCHEMA_V3', 'VENDORED', 'VENDORED_V3', 'CAMERA_BLOCKS', 'CAMERA_BLOCKS_V3',
+           'N_SCA', 'NPIX', 'apply_error_model']
 
 N_SCA = 18
 NPIX = 4088
@@ -65,6 +81,39 @@ SCHEMA = {
 }
 
 
+# ── schema v3 (PRODUCT_SCHEMA_v3.md) ────────────────────────────────────────────────────────────────────────────────────────
+VENDORED_V3 = dict(module='bp3m.pipeline.roman_jsolve_v1211', file='roman_jsolve_v1211.py',
+                   source='/home/jupyter-kmckinnon/data_bootes/bp3m/roman/calib_joint_1209/scripts/jsolve_v3.py',
+                   sha256='78322bf97f6e954e265114a6d8f9a1dc9e8a9a404afba83c924693689a8ec094', vendored='2026-12-11')
+CAMERA_BLOCKS_V3 = ('cam', 'fdel', 'ph', 'mag', 'magb', 'col', 'coll', 'colg', 'e1')
+E1_MODES = ('full', 'sixp')
+MAG_PIN_TOL_PX = 1e-4                                   # pinned mag(u,v) columns (prior BIG) must be ~0
+SCHEMA_V3 = {
+    'camera_schema': 'roman_wfi_camera/3',
+    'errmodel_schemas': ('roman_wfi_errmodel/3',),      # known (opaque, reporting-only) error-model blocks for a v3 camera
+    'provenance_pin': 'v1_1209',
+    'camera': {'schema': str, 'version': str, 'provisional': bool, 'created': str, 'provenance_pin': str, 'gaia_model': dict,
+               'training': dict, 'split_files': list, 'holdout': list, 'references': dict, 'baseline': dict, 'cfg': dict,
+               'blocks': list, 'theta': list, 'magb': dict, 'colour_terms': dict, 'mag_pin': dict, 'bright_cut': dict,
+               'weights': dict, 'e1_reference': dict, 'gauge': str, 'per_exposure_model': dict, 'evaluator': dict,
+               'known_issues': list, 'gates': dict, 'check': dict},
+    'gaia_model': {'epoch': (int, float), 'reference_domain_cut': bool},
+    'training': {'sets': list, 'role': str, 'datasets': list},
+    'split_file': {'path': str, 'sha256': str},
+    'baseline': {'vframe_centre_v2v3_arcsec': list, 'reference_wcs': list},
+    'cfg': {'terms': list, 'cam_nint': int, 'fdeg': int, 'nh': int, 'ref_filt': str, 'filters': list, 'mag_knots': list,
+            'm0': (int, float), 'colour': dict},
+    'cfg_colour_terms': {'c0': (int, float), 'col_lo': (int, float), 'col_hi': (int, float)},
+    'colour': {'name': str, 'blue': str, 'red': str},
+    'reference_sca': {'bam': dict, 'reference_files': dict, 'supported': bool},
+    'weights': {'floor_px': (int, float)},
+    'e1_reference': {'file': str, 'sha256': str},
+    'evaluator': {'module': str, 'function': str, 'sha256': str, 'roman_module': str, 'sha256_roman': str},
+    'check': {'file': str, 'sha256': str},
+    'errmodel': {'schema': str, 'version': str, 'provisional': bool, 'camera_version': str},
+}
+
+
 class RomanCameraError(ValueError):
     pass
 
@@ -98,11 +147,12 @@ def sca_name(sca) -> str:
     return f'WFI{d:02d}'
 
 
-def _jsolve():
+def _jsolve(V=None):
     import importlib
-    mod = importlib.import_module(VENDORED['module'])
+    V = VENDORED if V is None else V
+    mod = importlib.import_module(V['module'])
     f = Path(mod.__file__)
-    if _sha256(f) != VENDORED['sha256']:
+    if _sha256(f) != V['sha256']:
         raise RomanCameraError(f'vendored evaluator {f} was edited (sha256 differs from VENDORED); re-vendor, never edit')
     return mod
 
@@ -111,6 +161,8 @@ class RomanCamera:
     """A loaded, checked Roman WFI camera + error model product (schema v1)."""
 
     def __init__(self, cam: dict, err: dict, paths: dict):
+        self.schema_version = 1
+        self.floor_px = None; self.bright_cut = None; self.e1 = None; self.errmodel_block = None   # v3-only attributes
         self.meta, self.err, self.paths = cam, err, paths
         self.version = cam['version']
         self.provisional = bool(cam['provisional'] or err['provisional'])
@@ -146,6 +198,12 @@ class RomanCamera:
         if errmodel_sha256 is not None and _sha256(ep) != errmodel_sha256:
             raise RomanCameraError(f'{ep}: sha256 differs from the pinned {errmodel_sha256}')
         cam, err = json.loads(cp.read_text()), json.loads(ep.read_text())
+        sch = cam.get('schema') if isinstance(cam, dict) else None
+        if sch == SCHEMA_V3['camera_schema']:
+            return cls._from_json_v3(cp, ep, cam, err, provisional_ok)
+        if sch != SCHEMA['camera_schema']:
+            raise RomanCameraError(f'{cp.name}: unknown camera schema {sch!r} (known: {SCHEMA["camera_schema"]!r}, '
+                                   f'{SCHEMA_V3["camera_schema"]!r})')
         S = SCHEMA
         _need(cam, S['camera'], f'{cp.name}')
         if cam['schema'] != S['camera_schema']:
@@ -250,6 +308,231 @@ class RomanCamera:
             print(f'  RomanCamera: PROVISIONAL product {cam["version"]} accepted (explicit opt-in)')
         return cls(cam, err, dict(camera=str(cp), errmodel=str(ep), camera_sha256=_sha256(cp), errmodel_sha256=_sha256(ep)))
 
+    # ── schema v3 ────────────────────────────────────────────────────────────────────────────────────────────────────────────
+    @classmethod
+    def _from_json_v3(cls, cp: Path, ep: Path, cam: dict, err: dict, provisional_ok):
+        S = SCHEMA_V3
+        _need(cam, S['camera'], f'{cp.name}')
+        if cam['provenance_pin'] != S['provenance_pin']:
+            raise RomanCameraError(f'{cp.name}: provenance pin {cam["provenance_pin"]!r}, expected {S["provenance_pin"]!r}')
+        for k in ('gaia_model', 'training', 'baseline', 'cfg', 'weights', 'e1_reference', 'evaluator', 'check'):
+            _need(cam[k], S[k], f'{cp.name} {k}')
+        if not cam['training']['datasets'] or not cam['split_files'] or not cam['holdout']:
+            raise RomanCameraError(f'{cp.name}: training.datasets, split_files and holdout must be non-empty')
+        for i, sf in enumerate(cam['split_files'] + cam['holdout']):        # v3 paths are absolute
+            _need(sf, S['split_file'], f'{cp.name} split_files/holdout[{i}]')
+            f = Path(sf['path'])
+            if not f.is_absolute() or not f.exists():
+                raise RomanCameraError(f'{cp.name}: split / hold-out file {f} not found (absolute path required)')
+            if _sha256(f) != sf['sha256']:
+                raise RomanCameraError(f'{cp.name}: {f} changed since the calibration (sha256)')
+        cfg = cam['cfg']
+        _need(cfg['colour'], S['colour'], f'{cp.name} cfg.colour')
+        for b, f in (('ref_filt', cfg['ref_filt']), ('colour.blue', cfg['colour']['blue']), ('colour.red', cfg['colour']['red'])):
+            if f not in cfg['filters']:
+                raise RomanCameraError(f'{cp.name}: cfg {b} {f!r} not in cfg.filters')
+        names = [b[0] for b in cam['blocks']]
+        if any(b not in CAMERA_BLOCKS_V3 for b in names) or len(set(names)) != len(names):
+            raise RomanCameraError(f'{cp.name}: blocks {names}: camera blocks {CAMERA_BLOCKS_V3} only, each once')
+        cam_terms = [t for t in cfg['terms'] if t not in EXPOSURE_BLOCKS]
+        if set(cam_terms) != set(names):
+            raise RomanCameraError(f'{cp.name}: cfg.terms camera blocks {cam_terms} != product blocks {names} (a term would be dropped)')
+        if bool(cam['magb'].get('included')) != ('magb' in names):
+            raise RomanCameraError(f'{cp.name}: magb.included={cam["magb"].get("included")} but blocks {names}')
+        if 'coll' in names or 'colg' in names:
+            _need(cfg, S['cfg_colour_terms'], f'{cp.name} cfg (colour blocks)')
+            inc = cam['colour_terms'].get('included', [])
+            if sorted(inc) != sorted(t for t in ('coll', 'colg') if t in names):
+                raise RomanCameraError(f'{cp.name}: colour_terms.included {inc} != colour blocks in {names}')
+        s = 0
+        for b, s0, n in cam['blocks']:
+            if int(s0) != s:
+                raise RomanCameraError(f'{cp.name}: block {b} starts at {s0}, expected {s} (contiguous)')
+            s += int(n)
+        th = np.asarray(cam['theta'], float)
+        if s != len(th) or not np.all(np.isfinite(th)):
+            raise RomanCameraError(f'{cp.name}: theta has {len(th)} values (blocks need {s}) or is non-finite')
+        J = _jsolve(VENDORED_V3)
+        c2 = dict(cfg); c2['terms'] = names
+        des = J.Design(c2, 1, N_SCA, cfg['filters'], 'e1' in names)
+        want = {b: n for b, _s, n in des.blocks}; got = {b: int(n) for b, _s, n in cam['blocks']}
+        if want != got:
+            raise RomanCameraError(f'{cp.name}: block sizes {got} differ from the evaluator layout {want}')
+        pins = list(cfg.get('mag_pin_filters') or [])
+        if sorted(pins) != sorted(cam['mag_pin'].get('filters', [])):
+            raise RomanCameraError(f'{cp.name}: cfg.mag_pin_filters {pins} != mag_pin.filters {cam["mag_pin"].get("filters")}')
+        if pins:
+            if 'mag' not in names:
+                raise RomanCameraError(f'{cp.name}: mag_pin without a mag block')
+            s0 = dict((b, int(a)) for b, a, _n in cam['blocks'])['mag']; K = len(cfg['mag_knots']); nf = len(cfg['filters'])
+            for f in pins:
+                if f not in cfg['filters']:
+                    raise RomanCameraError(f'{cp.name}: pinned filter {f!r} not in cfg.filters')
+                fi = cfg['filters'].index(f)
+                for sca in range(N_SCA):
+                    a = s0 + ((sca * nf + fi) * 2) * K * 2
+                    if np.abs(th[a:a + 4 * K]).max() > MAG_PIN_TOL_PX:
+                        raise RomanCameraError(f'{cp.name}: pinned mag(u,v) columns of {f} WFI{sca + 1:02d} not ~0 '
+                                               f'(max {np.abs(th[a:a + 4 * K]).max():.2e} px > {MAG_PIN_TOL_PX})')
+        bc = {k: float(v) for k, v in cam['bright_cut'].items() if k != 'rule'}
+        if set(bc) != set(cfg['filters']) or not all(np.isfinite(list(bc.values()))):
+            raise RomanCameraError(f'{cp.name}: bright_cut must give a finite cut for every filter of cfg.filters (got {sorted(bc)})')
+        fl = float(cam['weights']['floor_px'])
+        if not fl > 0:
+            raise RomanCameraError(f'{cp.name}: weights.floor_px must be > 0')
+        refs = cam['references']
+        miss = [f'WFI{d:02d}' for d in range(1, N_SCA + 1) if f'WFI{d:02d}' not in refs]
+        if miss:
+            raise RomanCameraError(f'{cp.name}: references missing for {miss}')
+        for k, r in refs.items():
+            _need(r, S['reference_sca'], f'{cp.name} references[{k}]')
+            roles = set(r['bam'].values())
+            if not roles <= set(BAM_ROLES) or 'base' not in roles:
+                raise RomanCameraError(f'{cp.name} references[{k}]: BAM roles {sorted(roles)} (need base, optional e1)')
+            if 'e1' in roles and 'e1' not in names:
+                raise RomanCameraError(f'{cp.name} references[{k}]: an e1 (BAM 0009) group but no e1 terms in the product')
+        # e1 reference-file term
+        er = cam['e1_reference']; ev = cam['evaluator']
+        mode = er.get('mode')
+        if mode is None:                                    # j10c-era product: the documented term is the FULL e1ref_dpix
+            if 'e1ref_dpix(' not in str(ev.get('e1', '')):
+                raise RomanCameraError(f'{cp.name}: e1_reference has no mode and evaluator.e1 does not name e1ref_dpix')
+            mode = 'full'
+        if mode not in E1_MODES:
+            raise RomanCameraError(f'{cp.name}: e1_reference.mode {mode!r} not in {E1_MODES}')
+        e1 = dict(mode=mode)
+        if mode == 'sixp':
+            co = er.get('sixp_coef_px')
+            if not isinstance(co, dict) or sorted(co) != [f'WFI{d:02d}' for d in range(1, N_SCA + 1)]:
+                raise RomanCameraError(f'{cp.name}: e1_reference.sixp_coef_px must give WFI01..WFI18')
+            e1['coef'] = {int(k[3:]): np.asarray(v, float) for k, v in co.items()}
+            if any(c.shape != (3, 2) or not np.isfinite(c).all() for c in e1['coef'].values()):
+                raise RomanCameraError(f'{cp.name}: e1_reference.sixp_coef_px entries must be finite 3 x 2')
+        else:
+            sj = cp.parent / f'e1ref_pix_{cam["version"]}.json'
+            if not sj.exists():
+                raise RomanCameraError(f'{cp.name}: e1 mode full needs the pixel-grid sidecar {sj.name} (calib j10e)')
+            sd = json.loads(sj.read_text())
+            if sd.get('source', {}).get('sha256') != er['sha256'] or sd.get('version') != cam['version']:
+                raise RomanCameraError(f'{sj.name}: sidecar is not for this product (source sha256 / version differ)')
+            sn = cp.parent / sd['file']
+            if not sn.exists() or _sha256(sn) != sd['sha256']:
+                raise RomanCameraError(f'{sj.name}: {sn.name} missing or sha256 differs')
+            z = np.load(sn)
+            e1['g'] = np.asarray(z['g'], float); e1['dx'] = np.asarray(z['dx'], float); e1['dy'] = np.asarray(z['dy'], float)
+            ng = len(e1['g'])
+            if e1['dx'].shape != (N_SCA, ng, ng) or e1['dy'].shape != (N_SCA, ng, ng):
+                raise RomanCameraError(f'{sn.name}: grids must be (18, {ng}, {ng})')
+            e1['sidecar'] = dict(json=str(sj), sha256=_sha256(sj))
+        # frozen evaluator copies, check file
+        if ev['function'] != 'camera_dpix':
+            raise RomanCameraError(f'{cp.name}: evaluator function {ev["function"]!r} (camera_dpix expected)')
+        for key, sk in (('module', 'sha256'), ('roman_module', 'sha256_roman')):
+            f = cp.parent / ev[key]
+            if not f.exists() or _sha256(f) != ev[sk]:
+                raise RomanCameraError(f'{cp.name}: frozen {key} {f.name} missing or sha256 differs from the product record')
+        if ev['sha256'] != VENDORED_V3['sha256']:
+            raise RomanCameraError(f'{cp.name}: the product evaluator ({ev["sha256"][:12]}) is not the vendored v3 one '
+                                   f'({VENDORED_V3["sha256"][:12]}, {VENDORED_V3["file"]}); re-vendor it into bp3m first')
+        ck = cp.parent / cam['check']['file']
+        if not ck.exists() or _sha256(ck) != cam['check']['sha256']:
+            raise RomanCameraError(f'{cp.name}: check file {ck.name} missing or sha256 differs')
+        # error model: versioned, opaque (reporting only in v3)
+        _need(err, S['errmodel'], f'{ep.name}')
+        if err['schema'] not in S['errmodel_schemas']:
+            raise RomanCameraError(f'{ep.name}: error-model schema {err["schema"]!r} unknown for a v3 camera '
+                                   f'(known: {S["errmodel_schemas"]})')
+        if err['camera_version'] != cam['version']:
+            raise RomanCameraError(f'{ep.name}: error model for camera {err["camera_version"]!r}, not {cam["version"]!r}')
+        if cam['provisional'] or err['provisional']:
+            if provisional_ok != cam['version']:
+                raise RomanCameraError(f'Roman camera {cam["version"]} is PROVISIONAL; accept it explicitly with '
+                                       f'provisional_ok={cam["version"]!r} (got {provisional_ok!r})')
+            print(f'  RomanCamera: PROVISIONAL product {cam["version"]} accepted (explicit opt-in)')
+        self = cls.__new__(cls)
+        self.schema_version = 3
+        self.meta, self.err = cam, err
+        self.paths = dict(camera=str(cp), errmodel=str(ep), camera_sha256=_sha256(cp), errmodel_sha256=_sha256(ep), check=str(ck))
+        self.version = cam['version']; self.provisional = bool(cam['provisional'] or err['provisional'])
+        self.cfg = cfg; self.filters = list(cfg['filters'])
+        self.blocks = {b: (int(s0), int(n)) for b, s0, n in cam['blocks']}
+        self.theta_blocks = {b: th[s0:s0 + n] for b, (s0, n) in self.blocks.items()}
+        self.references = dict(refs)
+        self.bright_cut = bc; self.floor_px = fl; self.colour = dict(cfg['colour']); self.e1 = e1
+        self.errmodel_block = dict(schema=err['schema'], use=err.get('use'), payload=err)   # opaque; never applied
+        self._cells = {}
+        return self
+
+    def e1_ref_dpix(self, sca_idx1, x, y):
+        """(n, 2) px: the fixed e1 reference-file term for BAM-0009 detections (sca 1..18), per the product's e1 mode."""
+        d = np.asarray(sca_idx1, int); x = np.asarray(x, float); y = np.asarray(y, float); out = np.zeros((len(d), 2))
+        for s in np.unique(d):
+            m = d == s
+            if self.e1['mode'] == 'sixp':
+                out[m] = np.c_[np.ones(m.sum()), (x[m] - 2043.5) / 2044, (y[m] - 2043.5) / 2044] @ self.e1['coef'][int(s)]
+            else:
+                from scipy.interpolate import RegularGridInterpolator
+                g = self.e1['g']; pts = np.c_[np.clip(y[m], 4, 4083), np.clip(x[m], 4, 4083)]
+                out[m, 0] = RegularGridInterpolator((g, g), self.e1['dx'][int(s) - 1], method='cubic')(pts)
+                out[m, 1] = RegularGridInterpolator((g, g), self.e1['dy'][int(s) - 1], method='cubic')(pts)
+        return out
+
+    def evaluate_raw(self, sca, filt, x, y, mag, colour, is_e1):
+        """v3 camera correction (n, 2) px with the e1 group given directly (is_e1, bool per row) instead of the BAM name: the vendored
+        jsolve_v3.camera_dpix + the e1 reference-file term on is_e1 rows.  No bright-cut / reference checks (evaluate() does those)."""
+        if self.schema_version != 3:
+            raise RomanCameraError('evaluate_raw is for schema v3 products')
+        x = np.asarray(x, float); n = len(x)
+        y, mag, colour = (np.broadcast_to(np.asarray(a, float), (n,)) for a in (y, mag, colour))
+        filt = np.broadcast_to(np.asarray(filt, dtype=object), (n,)); is_e1 = np.broadcast_to(np.asarray(is_e1, bool), (n,))
+        bad = sorted(set(filt.tolist()) - set(self.filters))
+        if bad:
+            raise RomanCameraError(f'filters {bad} not in camera {self.version} ({self.filters})')
+        si = self._sca_index(np.broadcast_to(np.asarray(sca, dtype=object), (n,)))
+        fi = np.array([self.filters.index(f) for f in filt], int)
+        dp = _jsolve(VENDORED_V3).camera_dpix(self.cfg, self.theta_blocks, x, y, si, fi, x - np.round(x), y - np.round(y),
+                                               np.asarray(mag, float), np.asarray(colour, float), np.asarray(is_e1, bool))
+        if is_e1.any():
+            dp[is_e1] += self.e1_ref_dpix(si[is_e1] + 1, x[is_e1], y[is_e1])
+        return dp
+
+    def bright_mask(self, filt, mag):
+        """(n,) bool: detection brighter than the product's bright cut for its filter (outside the calibrated range)."""
+        mag = np.asarray(mag, float); filt = np.broadcast_to(np.asarray(filt, dtype=object), mag.shape)
+        return mag < np.array([self.bright_cut[f] for f in filt], float)
+
+    def _evaluate_v3(self, sca, filt, x, y, mag, colour, bam, allow_bright=False):
+        x = np.asarray(x, float); n = len(x)
+        y, mag = (np.broadcast_to(np.asarray(a, float), (n,)) for a in (y, mag))
+        sca = np.broadcast_to(np.asarray(sca, dtype=object), (n,)); filt = np.broadcast_to(np.asarray(filt, dtype=object), (n,))
+        if not (np.isfinite(x).all() and np.isfinite(y).all()):
+            raise RomanCameraError('non-finite pixel position')
+        if not np.isfinite(mag).all():
+            raise RomanCameraError('non-finite Roman magnitude (the magnitude term is evaluated for every detection)')
+        bad = sorted(set(filt.tolist()) - set(self.filters))
+        if bad:
+            raise RomanCameraError(f'filters {bad} not in camera {self.version} ({self.filters})')
+        br = self.bright_mask(filt, mag)
+        if br.any() and not allow_bright:
+            raise RomanCameraError(f'{int(br.sum())} detections brighter than the bright cut of camera {self.version} '
+                                   f'({ {k: v for k, v in self.bright_cut.items()} }): outside the calibrated range '
+                                   '(cut them, or pass allow_bright=True knowingly)')
+        e1 = self.is_e1(sca, np.broadcast_to(np.asarray(bam, dtype=object), (n,)))
+        return self.evaluate_raw(sca, filt, x, y, mag, colour, e1)
+
+    def check_max_abs_px(self):
+        """max |d| [px] between this loader and the product's own check parquet (det, x, y, filt, mag, col, is_e1, dx, dy)."""
+        import pandas as pd
+        C = pd.read_parquet(self.paths['check'])
+        d = self.evaluate_raw(C.det.to_numpy(), C.filt.to_numpy(), C.x.to_numpy(), C.y.to_numpy(), C.mag.to_numpy(),
+                              C.col.to_numpy(), C.is_e1.to_numpy())
+        return float(np.abs(d - C[['dx', 'dy']].to_numpy()).max())
+
+    def _no_v3_errmodel(self):
+        raise RomanCameraError(f'camera {self.version}: the schema-v3 error model ({self.errmodel_block["schema"]}) is REPORTING ONLY '
+                               'and is not applied in BP3M; the Roman error model new_cov = k^2 raw_cov + floor_cov (per detector x '
+                               'filter, x and y separate) is pending a later error-model schema.  Weights: cam.floor_px.')
+
     # ── camera ───────────────────────────────────────────────────────────────────────────────────────────────────────────────
     def is_e1(self, sca, bam):
         """(n,) bool: the detection's BAM reference is the e1 (BAM 0009) group of its SCA.  A BAM that the product does not list
@@ -275,10 +558,14 @@ class RomanCamera:
     def _sca_index(self, sca):
         return np.array([int(sca_name(s)[3:]) - 1 for s in np.atleast_1d(sca)], int)
 
-    def evaluate(self, sca, filt, x, y, mag, colour, bam):
+    def evaluate(self, sca, filt, x, y, mag, colour, bam, allow_bright=False):
         """Camera correction (n, 2) [detector px] of detections on SCA sca (1..18 or 'WFIxx'), filter filt, catalogue pixel x, y
         (x_psf, y_psf, 0-based), Roman AB mag, native colour (cfg.colour; NaN = no colour -> colour term 0), BAM reference file.
-        Corrected pixel = (x + dx, y + dy).  The evaluator is the vendored jsolve.camera_dpix (the calibration's own code)."""
+        Corrected pixel = (x + dx, y + dy).  The evaluator is the vendored jsolve.camera_dpix (the calibration's own code).
+        Schema v3: the vendored jsolve_v3 + the e1 reference-file term; detections brighter than the bright cut are refused unless
+        allow_bright=True (v1 products have no bright cut)."""
+        if self.schema_version == 3:
+            return self._evaluate_v3(sca, filt, x, y, mag, colour, bam, allow_bright=allow_bright)
         x = np.asarray(x, float); n = len(x)
         y, mag, colour = (np.broadcast_to(np.asarray(a, float), (n,)) for a in (y, mag, colour))
         sca = np.broadcast_to(np.asarray(sca, dtype=object), (n,)); filt = np.broadcast_to(np.asarray(filt, dtype=object), (n,))
@@ -300,6 +587,8 @@ class RomanCamera:
 
     # ── error model ──────────────────────────────────────────────────────────────────────────────────────────────────────────
     def _cell(self, s, f):
+        if self.schema_version == 3:
+            self._no_v3_errmodel()
         k = f'{sca_name(s)}|{f}'
         if k not in self._cells:
             raise RomanCameraError(f'{k}: SCA x filter not calibrated in {self.version} (no error-model cell)')
@@ -307,6 +596,8 @@ class RomanCamera:
 
     def a_of_m(self, sca, filt, mag):
         """a(m): bin b = clip(floor(mag), 14, 25); linear in b between calibrated bins (n >= 20), flat beyond them."""
+        if self.schema_version == 3:
+            self._no_v3_errmodel()
         mag = np.asarray(mag, float)
         if not np.isfinite(mag).all():
             raise RomanCameraError('non-finite Roman magnitude in the error model')
@@ -323,6 +614,8 @@ class RomanCamera:
         """(n, 2, 2) mas^2 = a(m)^2 C_pipe + floor^2 I, C_pipe = the pipeline covariance mapped through the baseline Jacobian to
         focal-plane mas^2 (the caller's mapping).  The floor and a(m) are applied here, once; the correlated (exposure, SCA) term is
         NOT added (corr_mas).  Use apply_error_model on tables: it refuses a table that was already calibrated."""
+        if self.schema_version == 3:
+            self._no_v3_errmodel()
         C = np.asarray(cov_pipe_mas2, float)
         if C.ndim != 3 or C.shape[1:] != (2, 2) or not np.isfinite(C).all():
             raise RomanCameraError('cov_pipe_mas2: finite (n, 2, 2) pipeline covariance in mas^2 required')
