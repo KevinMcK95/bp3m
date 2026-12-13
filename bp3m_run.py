@@ -1133,6 +1133,15 @@ def main():
             raise SystemExit(str(_e_hn))
     else:
         _hn_unc(None)
+    # 12-13 (campaign smoke): --gaia_d4k_package / --gaia_d4k_domain are needed already by the cross-match key below
+    # (xmatch_params loads the d4k package and records the domain policy); export them now (a conflicting env is a hard error)
+    from bp3m import gaia_d4k as _d4k_early
+    for _a_d4k, _e_d4k in (('gaia_d4k_package', _d4k_early.ENV_PACKAGE), ('gaia_d4k_domain', _d4k_early.ENV_DOMAIN)):
+        _v_d4k = getattr(args, _a_d4k, None)
+        if _v_d4k:
+            if os.environ.get(_e_d4k) and os.environ[_e_d4k] != _v_d4k:
+                raise SystemExit(f'--{_a_d4k} {_v_d4k} conflicts with {_e_d4k}={os.environ[_e_d4k]}')
+            os.environ[_e_d4k] = _v_d4k
     # 11-29 (decision 9): keyed cross-match files.  The run's cross-match key (bp3m.pipeline.cross_match.xmatch_params) selects
     # its files in every stage of this process and its workers (bp3m.match_files); --legacy_match_files reads the unkeyed
     # files whatever their params (reproduction of pre-11-29 runs, --skip_crossmatch only)
@@ -1186,7 +1195,9 @@ def main():
             args.gaia_model = _gc_spec(args.gaia_corrected)       # validated against the table by check_model_copies
     if getattr(args, 'gaia_field_modes', False):
         from bp3m.gaia_corrected import MODELS as _gc_models
-        if _gc_models.get(getattr(args, 'gaia_corrected', None) or '', (None,) * 4)[2] != 'v3_noise_cov':
+        from bp3m.gaia_model import GaiaModel as _GM_fm, current as _gm_cur_fm
+        _fm_d4k = (_GM_fm.parse(args.gaia_model) if getattr(args, 'gaia_model', None) else _gm_cur_fm()).is_d4k   # 12-13: d4k modes (Step 2b)
+        if not _fm_d4k and _gc_models.get(getattr(args, 'gaia_corrected', None) or '', (None,) * 4)[2] != 'v3_noise_cov':
             raise SystemExit('--gaia_field_modes needs --gaia_corrected v3real4c* / v3real3* / v3real2p* / v3j2cand (the modes are conditioned in the v3 convention)')
     # 11-30 (user): Gaia field modes are a REQUIREMENT for every model with a correlated field term (the v3 noise-covariance copies,
     # v3j2cand): their per-star covariance excludes the mid / large field GP, which only the modes carry.  Fail before any download.
