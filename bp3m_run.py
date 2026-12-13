@@ -1716,23 +1716,9 @@ def main():
                   "instrument for any obsid — skipping filter for steps 3/4.")
 
     # ── Step 2b: Gaia field modes (--gaia_field_modes; needs the images for their footprints) ──────────────
-    if getattr(args, 'gaia_field_modes', False) and _gm_cur().is_d4k:
-        # 12-09: the d4k correlated field term (large kernel + curl PM field) as field modes on every d4k row of the copies in use
-        from dataclasses import replace as _dc_replace
-        from bp3m.gaia_model import set_current as _gm_setc
-        _cen = (float(np.mean([p[0] for p in args.pointings])), float(np.mean([p[1] for p in args.pointings])))
-        # the tables = the run catalogue's (the d4k copies + the Euclid focal-plane list as d4k copies, bp3m.pipeline.telescopes.gaia_tables):
-        # every d4k row of them gets modes (FieldModes.align hard-errors on a solver source with a PM missing from the file)
-        from bp3m.pipeline.telescopes import gaia_tables as _tel_tables
-        _modes = _d4k.ensure_field_modes([str(p) for p in _tel_tables(output_dir, field, [Path(p) for p in _gaia_override()])], _cen)
-        _gm_setc(_dc_replace(_gm_cur(), floor='modes', modes=str(Path(_modes).resolve())))
-        print(f'  Gaia field modes (d4k field_cov): {Path(_modes).name} -> model {_gm_cur().spec}')
-    elif getattr(args, 'gaia_field_modes', False):
-        # 10-29 (user): modes only for the Gaia sources inside the working images (+ padding), not the whole Gaia box: every
-        # star the solver can see (saturated / unmatched ones too), small files, ~20 s per field, cached and reused
+    def _fm_image_files():
+        # 10-29 (user): the working HST / JWST images whose footprints select the Gaia sources that get field modes
         import glob as _glob
-        from bp3m.gaia_modes import ensure_modes as _gc_modes
-        from bp3m.gaia_model import GaiaModel as _GMod, set_current as _gm_setc
         _imgs = []
         for _tel, _pat in (('HST', '_fl[ct].fits'), ('JWST', '_cal.fits')):
             for _d in sorted(_glob.glob(str(output_dir / field / _tel / 'mastDownload' / _tel / '*'))):
@@ -1744,6 +1730,38 @@ def main():
                     _imgs.append(_f[0])
         if not _imgs and _USE_HST:
             raise SystemExit('--gaia_field_modes: no working images found for their footprints')
+        return _imgs
+
+    def _fm_half_diag(_cen):
+        # 11-02: the field Gaia extent (half-diagonal about _cen, deg) that the footprint selection needs to drop stray footprints
+        # (b0ad81f).  Max over pointings of centre offset + box half-diagonal.
+        from astropy.coordinates import SkyCoord as _SC
+        import astropy.units as _u
+        _c0 = _SC(_cen[0] * _u.deg, _cen[1] * _u.deg)
+        return max(float(_c0.separation(_SC(p[0] * _u.deg, p[1] * _u.deg)).deg) + 0.5 * float(np.hypot(p[2], p[3])) for p in args.pointings)
+
+    if getattr(args, 'gaia_field_modes', False) and _gm_cur().is_d4k:
+        # 12-09: the d4k correlated field term (large kernel + curl PM field) as field modes on every d4k row of the copies in use
+        from dataclasses import replace as _dc_replace
+        from bp3m.gaia_model import set_current as _gm_setc
+        _cen = (float(np.mean([p[0] for p in args.pointings])), float(np.mean([p[1] for p in args.pointings])))
+        # the tables = the run catalogue's (the d4k copies + the Euclid focal-plane list as d4k copies, bp3m.pipeline.telescopes.gaia_tables):
+        # (FieldModes.align hard-errors on a solver source with a PM missing from the file).  12-13: with HST / JWST images only the
+        # d4k rows inside the image footprints + --gaia_modes_pad_arcsec get modes (the v3 10-29 rule; the full-cone file of
+        # smc_gc-ngc_0265 was 13 GB, loaded by every indv worker); without images (Gaia + Euclid / ground) every d4k row, as before.
+        from bp3m.pipeline.telescopes import gaia_tables as _tel_tables
+        _fm_imgs = _fm_image_files() if _USE_HST else None
+        _modes = _d4k.ensure_field_modes([str(p) for p in _tel_tables(output_dir, field, [Path(p) for p in _gaia_override()])], _cen,
+                                         image_files=_fm_imgs or None, half_diag_deg=(_fm_half_diag(_cen) if _fm_imgs else None),
+                                         pad_arcsec=args.gaia_modes_pad_arcsec)
+        _gm_setc(_dc_replace(_gm_cur(), floor='modes', modes=str(Path(_modes).resolve())))
+        print(f'  Gaia field modes (d4k field_cov): {Path(_modes).name} -> model {_gm_cur().spec}')
+    elif getattr(args, 'gaia_field_modes', False):
+        # 10-29 (user): modes only for the Gaia sources inside the working images (+ padding), not the whole Gaia box: every
+        # star the solver can see (saturated / unmatched ones too), small files, ~20 s per field, cached and reused
+        from bp3m.gaia_modes import ensure_modes as _gc_modes
+        from bp3m.gaia_model import GaiaModel as _GMod, set_current as _gm_setc
+        _imgs = _fm_image_files()
         _fm_csvs, _fm_copies = [_gaia_csv_path_for(*p) for p in args.pointings], _gc_copies
         if not _USE_HST:
             # 11-30: Gaia + Euclid / ground (no HST images): modes for EVERY Gaia source of the field tables ('full-table'
@@ -1755,12 +1773,7 @@ def main():
             print(f'  Gaia field modes, telescopes {args.telescopes}: no HST footprints -> full-table modes on {len(_fm_csvs)} Gaia table(s) '
                   f'(the telescope-mode catalogue tables): {[p.name for p in _fm_csvs]}')
         _cen = (float(np.mean([p[0] for p in args.pointings])), float(np.mean([p[1] for p in args.pointings])))
-        # 11-02: the field Gaia extent (half-diagonal about _cen, deg) that ensure_modes needs to drop stray footprints (b0ad81f);
-        # None here made every --gaia_field_modes run with images fail (TypeError).  Max over pointings of centre offset + box half-diagonal.
-        from astropy.coordinates import SkyCoord as _SC
-        import astropy.units as _u
-        _c0 = _SC(_cen[0] * _u.deg, _cen[1] * _u.deg)
-        _hd = max(float(_c0.separation(_SC(p[0] * _u.deg, p[1] * _u.deg)).deg) + 0.5 * float(np.hypot(p[2], p[3])) for p in args.pointings)
+        _hd = _fm_half_diag(_cen)        # 11-02: None here made every --gaia_field_modes run with images fail (TypeError)
         _modes = _gc_modes(_fm_csvs, _fm_copies, _cen, _hd, args.gaia_corrected,
                            lib_dir=args.lib_dir, image_files=_imgs, pad_arcsec=args.gaia_modes_pad_arcsec)
         if getattr(args, 'gaia_popfit_export', None):

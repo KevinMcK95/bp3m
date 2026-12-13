@@ -203,6 +203,26 @@ def image_footprints(image_files, cache_path=None):
     return polys
 
 
+def drop_stray_footprints(polys, centre, half_diag_deg):
+    """10-29: stray images (bad header WCS / other targets: 47 Tuc and M31 folders hold images 80-153 deg away) cannot hold field
+    sources but inflated the QSO cone to the whole sky: drop footprints with no vertex within the field Gaia extent + FOOTPRINT_MARGIN_DEG.
+    Returns (kept polygons, number dropped); no footprint left is a hard error.  (12-13: factored out of ensure_modes, shared with d4k.)"""
+    c0 = _unit([centre[0]], [centre[1]])[0]
+    near = [p for p in polys if np.degrees(np.arccos(np.clip(_unit(p[:, 0], p[:, 1]) @ c0, -1, 1))).min() <= half_diag_deg + FOOTPRINT_MARGIN_DEG]
+    n_drop = len(polys) - len(near)
+    if n_drop:
+        print(f'  field modes: {n_drop} image footprint(s) farther than the field Gaia extent + {FOOTPRINT_MARGIN_DEG} deg dropped', flush=True)
+    if not near:
+        raise SystemExit('field modes: no image footprint overlaps the field Gaia catalogue')
+    return near, n_drop
+
+
+def footprint_key(polys) -> str:
+    """sha256[:16] of the rounded footprint vertices ('full-table' without footprints); part of the mode file name (11-07)."""
+    import hashlib
+    return hashlib.sha256(np.round(np.concatenate([p.ravel() for p in polys]), 7).tobytes()).hexdigest()[:16] if polys else 'full-table'
+
+
 def in_footprints(ra, dec, polys, pad_arcsec):
     """True for sources inside any footprint polygon or within pad_arcsec of its edges (tangent plane per polygon).  Sources are
     swept in declination so each polygon only tests its own band (47 Tuc: 8,800 polygons x 3 M Gaia rows)."""
@@ -464,15 +484,8 @@ def ensure_modes(field_csvs, model_copies, centre, half_diag_deg, model, lib_dir
     n_drop = 0
     if polys and half_diag_deg is None:
         raise ValueError('ensure_modes: half_diag_deg (field Gaia extent, deg) is required when image footprints are given')
-    if polys:      # 10-29: stray images (bad header WCS / other targets: 47 Tuc and M31 folders hold images 80-153 deg away) cannot hold
-        c0 = _unit([centre[0]], [centre[1]])[0]                     # field sources but inflated the QSO cone to the whole sky
-        near = [p for p in polys if np.degrees(np.arccos(np.clip(_unit(p[:, 0], p[:, 1]) @ c0, -1, 1))).min() <= half_diag_deg + FOOTPRINT_MARGIN_DEG]
-        n_drop = len(polys) - len(near)
-        if n_drop:
-            print(f'  field modes: {n_drop} image footprint(s) farther than the field Gaia extent + {FOOTPRINT_MARGIN_DEG} deg dropped', flush=True)
-        if not near:
-            raise SystemExit('field modes: no image footprint overlaps the field Gaia catalogue')
-        polys = near
+    if polys:
+        polys, n_drop = drop_stray_footprints(polys, centre, half_diag_deg)
     r_q = QSO_RADIUS_DEG                                            # QSO cone: must reach QSO_NEAR_DEG beyond every footprint
     if polys:
         V = np.concatenate(polys); c = _unit([centre[0]], [centre[1]])[0]
@@ -482,7 +495,7 @@ def ensure_modes(field_csvs, model_copies, centre, half_diag_deg, model, lib_dir
     qp = download_qso_sample(gdir, stem, float(centre[0]), float(centre[1]), gaia_tap_server, radius_deg=r_q,
                              qso_table=ensure_table(lib_dir, gaia_tap_server))   # local selection from the all-sky table (10-29)
     import hashlib
-    fp_key = (hashlib.sha256(np.round(np.concatenate([p.ravel() for p in polys]), 7).tobytes()).hexdigest()[:16] if polys else 'full-table')
+    fp_key = footprint_key(polys)
     # 11-07: the footprint key is part of the NAME, not only of the sidecar check: image-subset runs of the same field (single filter /
     # pointing tests) used to rebuild and overwrite one file, and a later pop fit on the full set then failed in gaia_modes.align
     # ('N Gaia sources with a PM are not in the mode file'); the masked-export file derives its name from this one and inherits the key.

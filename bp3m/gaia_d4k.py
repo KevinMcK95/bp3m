@@ -625,9 +625,12 @@ MAX_INDUCING = 6000
 TRACE_STEPS = (0.99, 0.995, 0.998, 0.999, 0.9995, 0.9999, 1.0)
 
 
-def build_field_modes(copies, centre, out_npz, spacing_deg=None, check_n=400, seed=0, chunk=400, verbose=True) -> Path:
+def build_field_modes(copies, centre, out_npz, spacing_deg=None, check_n=400, seed=0, chunk=400, verbose=True, footprints=None,
+                      pad_arcsec=None) -> Path:
     """Field-mode npz (bp3m.gaia_model.FieldModes) of the d4k correlated field term for every d4k row of the copies.  K = the smallest
-    trace truncation (TRACE_STEPS) whose reconstruction passes the MODE_TOL check against the exact field_cov."""
+    trace truncation (TRACE_STEPS) whose reconstruction passes the MODE_TOL check against the exact field_cov.
+    12-13: with `footprints` (sky polygons, bp3m.gaia_modes.image_footprints) only the d4k rows inside them or within pad_arcsec
+    of their edges (bp3m.gaia_modes.in_footprints, the v3 10-29 rule) get modes."""
     pkg = load()
     rows = []
     for p in copies:
@@ -637,6 +640,12 @@ def build_field_modes(copies, centre, out_npz, spacing_deg=None, check_n=400, se
     T = pd.concat(rows, ignore_index=True).drop_duplicates('source_id').sort_values('source_id').reset_index(drop=True)
     if len(T) == 0:
         raise D4KError('d4k field modes: no d4k rows in the copies')
+    n_all = len(T)
+    if footprints is not None:
+        from .gaia_modes import in_footprints
+        T = T[in_footprints(T.ra.to_numpy(float), T.dec.to_numpy(float), footprints, pad_arcsec)].reset_index(drop=True)
+        if len(T) == 0:
+            raise D4KError('d4k field modes: no d4k row inside the image footprints')
     n = len(T)
     ra, dec, G = T.ra.to_numpy(float), T.dec.to_numpy(float), T.gmag.to_numpy(float)
     c_ra, c_dec = float(centre[0]), float(centre[1])
@@ -700,23 +709,41 @@ def build_field_modes(copies, centre, out_npz, spacing_deg=None, check_n=400, se
     meta = dict(model='d4k', d4k_package=pkg.provenance(), copies=[str(p) for p in copies], copies_md5=[_md5(p) for p in copies],
                 centre=[c_ra, c_dec], spacing_deg=sp, n_inducing=int(len(zra)), n_sources=int(n), K=K, trace_fraction=float(cum[K - 1]),
                 check_rel_err=err, check_n=int(len(j)), tol=MODE_TOL, conditioning='none (d4k gives the kernel; no QSO conditioning)',
-                M='zero', modes_version=MODES_VERSION, sha256=_sha(out), created=datetime.datetime.now().isoformat(timespec='seconds'))
+                M='zero', modes_version=MODES_VERSION, n_d4k_rows_copies=int(n_all),
+                footprint_key=(None if footprints is None else _fp_key(footprints)), footprint_pad_arcsec=pad_arcsec,
+                n_footprints=(None if footprints is None else len(footprints)), sha256=_sha(out), created=datetime.datetime.now().isoformat(timespec='seconds'))
     Path(str(out) + '.json').write_text(json.dumps(meta, indent=1))
     if verbose:
-        print(f'  d4k field modes {out.name}: {n} sources, K = {K} ({cum[K - 1]:.4f} of the trace), {len(zra)} inducing points '
+        print(f'  d4k field modes {out.name}: {n} sources' + (f' (of {n_all} d4k rows; {len(footprints)} footprints + {pad_arcsec:g}")' if footprints is not None else '') + f', K = {K} ({cum[K - 1]:.4f} of the trace), {len(zra)} inducing points '
               f'(spacing {sp:.3f} deg), check max rel err {err:.1e}', flush=True)
     return out
 
 
-def ensure_field_modes(copies, centre, out_dir=None, verbose=True) -> Path:
+def _fp_key(polys) -> str:
+    from .gaia_modes import footprint_key
+    return footprint_key(polys)
+
+
+def ensure_field_modes(copies, centre, out_dir=None, verbose=True, image_files=None, half_diag_deg=None, pad_arcsec=20.0) -> Path:
+    """12-13: with `image_files` the modes cover only the d4k rows inside the image footprints + pad_arcsec (the v3 10-29 rule:
+    bp3m.gaia_modes.image_footprints / drop_stray_footprints / in_footprints); the footprint key and pad are part of the cache key
+    and the file name.  Without image files (Gaia + Euclid / ground runs) every d4k row of the copies gets modes, as before."""
     pkg = load()
     copies = [Path(os.path.abspath(p)) for p in copies]
-    key = hashlib.sha256(json.dumps([pkg.manifest_sha256, [_md5(p) for p in copies], [round(float(c), 6) for c in centre],
-                                     MODES_VERSION, MODE_TOL]).encode()).hexdigest()[:16]
     d = Path(out_dir) if out_dir else copies[0].parent
-    out = d / f'd4kmodes_{pkg.version}_{key}.npz'
+    polys = None
+    if image_files:
+        from .gaia_modes import image_footprints, drop_stray_footprints
+        if half_diag_deg is None:
+            raise ValueError('ensure_field_modes: half_diag_deg (field Gaia extent, deg) is required with image footprints')
+        polys = image_footprints(image_files, cache_path=d / 'd4k_image_footprints.json')
+        polys, _ = drop_stray_footprints(polys, centre, half_diag_deg)
+    fp = [_fp_key(polys), float(pad_arcsec)] if polys else []         # [] keeps the full-table key (and file) of 12-09 .. 12-13
+    key = hashlib.sha256(json.dumps([pkg.manifest_sha256, [_md5(p) for p in copies], [round(float(c), 6) for c in centre],
+                                     MODES_VERSION, MODE_TOL] + ([fp] if fp else [])).encode()).hexdigest()[:16]
+    out = d / (f'd4kmodes_{pkg.version}_fp{fp[0][:8]}_{key}.npz' if fp else f'd4kmodes_{pkg.version}_{key}.npz')
     if out.exists() and Path(str(out) + '.json').exists():
         meta = json.loads(Path(str(out) + '.json').read_text())
         if meta.get('sha256') == _sha(out):
             return out
-    return build_field_modes(copies, centre, out, verbose=verbose)
+    return build_field_modes(copies, centre, out, verbose=verbose, footprints=polys, pad_arcsec=(float(pad_arcsec) if polys else None))
