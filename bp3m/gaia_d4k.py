@@ -620,6 +620,8 @@ class _Nystrom:
         return np.concatenate(Ws, 1), KL[ar, :, ar, :] + KC[ar, :, ar, :]
 
 
+GRID_REFINE = (1.0, 1 / 1.5, 0.5, 1 / 3)     # 12-13: inducing-grid spacing factors, tried in order
+MAX_INDUCING = 6000
 TRACE_STEPS = (0.99, 0.995, 0.998, 0.999, 0.9995, 0.9999, 1.0)
 
 
@@ -640,34 +642,44 @@ def build_field_modes(copies, centre, out_npz, spacing_deg=None, check_n=400, se
     c_ra, c_dec = float(centre[0]), float(centre[1])
     x, y = _tangent(ra, dec, c_ra, c_dec)
     ext = max(np.ptp(x), np.ptp(y), 0.05)
-    sp = float(spacing_deg) if spacing_deg else max(ext / 24.0, 0.01)
-    zra, zde = _grid(ra, dec, c_ra, c_dec, sp)
-    NY = _Nystrom(pkg, zra, zde, c_ra, c_dec)
-    # pass 1: W^T W and the exact zero-lag blocks
-    WtW = np.zeros((NY.r, NY.r)); Kd = np.zeros((n, 3, 3))
-    for s in range(0, n, chunk):
-        e = min(s + chunk, n)
-        W, kd = NY.chunk(ra[s:e], dec[s:e], G[s:e])
-        WtW += W.T @ W; Kd[s:e] = kd
-    lam, U = np.linalg.eigh(WtW)
-    o = np.argsort(lam)[::-1]; lam, U = np.clip(lam[o], 0, None), U[:, o]
-    cum = np.cumsum(lam) / lam.sum()
+    sp0 = float(spacing_deg) if spacing_deg else max(ext / 24.0, 0.01)
+    # 12-13: refine the inducing grid until the reconstruction passes MODE_TOL (large fields failed at ext/24).  The first passing
+    # spacing is used, so every field that passed before is unchanged.
     rng = np.random.default_rng(seed)
     j = np.sort(rng.choice(n, size=min(check_n, n), replace=False))
     Kex = pkg.V.field_cov(pkg.m, ra[j], dec[j], G[j], c_ra, c_dec)
-    Wj, _ = NY.chunk(ra[j], dec[j], G[j])
-    Wj = Wj.reshape(len(j), 3, -1)
     err, K = None, None
-    for f in TRACE_STEPS:
-        K = int(min(np.searchsorted(cum, f) + 1, len(lam)))
-        Wjk = Wj @ U[:, :K]
-        Kap = np.einsum('ick,jdk->icjd', Wjk, Wjk)
-        Kap[np.arange(len(j)), :, np.arange(len(j)), :] = Kd[j]       # R restores the exact zero-lag blocks
-        err = float(np.abs(Kap - Kex).max() / np.abs(Kex).max())
+    for f_sp in GRID_REFINE:
+        sp = sp0 * f_sp
+        zra, zde = _grid(ra, dec, c_ra, c_dec, sp)
+        if len(zra) > MAX_INDUCING:
+            break
+        NY = _Nystrom(pkg, zra, zde, c_ra, c_dec)
+        # pass 1: W^T W and the exact zero-lag blocks
+        WtW = np.zeros((NY.r, NY.r)); Kd = np.zeros((n, 3, 3))
+        for s in range(0, n, chunk):
+            e = min(s + chunk, n)
+            W, kd = NY.chunk(ra[s:e], dec[s:e], G[s:e])
+            WtW += W.T @ W; Kd[s:e] = kd
+        lam, U = np.linalg.eigh(WtW)
+        o = np.argsort(lam)[::-1]; lam, U = np.clip(lam[o], 0, None), U[:, o]
+        cum = np.cumsum(lam) / lam.sum()
+        Wj, _ = NY.chunk(ra[j], dec[j], G[j])
+        Wj = Wj.reshape(len(j), 3, -1)
+        err, K = None, None
+        for f in TRACE_STEPS:
+            K = int(min(np.searchsorted(cum, f) + 1, len(lam)))
+            Wjk = Wj @ U[:, :K]
+            Kap = np.einsum('ick,jdk->icjd', Wjk, Wjk)
+            Kap[np.arange(len(j)), :, np.arange(len(j)), :] = Kd[j]       # R restores the exact zero-lag blocks
+            err = float(np.abs(Kap - Kex).max() / np.abs(Kex).max())
+            if err <= MODE_TOL:
+                break
         if err <= MODE_TOL:
             break
-    if err > MODE_TOL:
-        raise D4KError(f'd4k field modes: Nystroem reconstruction error {err:.2e} > {MODE_TOL} (spacing {sp:.4f} deg); use a finer grid')
+    if err is None or err > MODE_TOL:
+        raise D4KError(f'd4k field modes: Nystroem reconstruction error {err} > {MODE_TOL} at the finest grid tried '
+                       f'(spacing {sp:.4f} deg, {len(zra)} inducing points, limit {MAX_INDUCING})')
     # pass 2: the K modes per source and the remainder
     Wk = np.zeros((n, 3, K))
     for s in range(0, n, chunk):
