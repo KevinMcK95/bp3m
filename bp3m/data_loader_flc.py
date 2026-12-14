@@ -99,13 +99,16 @@ def _load_one_image(work):
     img_dir = Path(img_dir_str)
     meta = _read_image_meta(img_dir, img_name)
     # a failed / demoted re-match can leave a STALE transformation.csv without matched_gaia.csv
-    _unmatched = meta is None or not (img_dir / "matched_gaia.csv").exists()
-    if _unmatched and (img_dir / "transformation_prealign.csv").exists():
+    from bp3m import match_files as _mf_pre       # d4k-jwst: keyed match / prealign files of the run's key
+    _jwst_dir = str(img_dir.parent).endswith("JWST")      # HST images never take this branch (HST path = d4k line)
+    _unmatched = _jwst_dir and (meta is None or not _mf_pre.path(img_dir, "matched").exists())
+    _pre_p = _mf_pre.prealign_path(img_dir) if _unmatched else None
+    if _unmatched and _pre_p.exists():
         # JWST frame without a Gaia solution but with a sibling-predicted transformation
         # (xmatch_groups.write_jwst_sibling_prealign): admitted with ZERO stars; the solver's
         # link prior (bp3m.jwst_links) ties its transformation to the matched detectors of
         # its visit.  HST prealign files are consumed by v2 only (visit_prealign.load_prealign).
-        _m = _read_image_meta(img_dir, img_name, transformation_file="transformation_prealign.csv")
+        _m = _read_image_meta(img_dir, img_name, transformation_file=_pre_p.name)
         if _m is not None and str(_m.get("telescope", "HST")).upper() == "JWST":
             _m["prealign_only"] = True
             return img_name, _m, _empty_stars_df(), False
@@ -733,7 +736,10 @@ def prealign_only_images(field_dir) -> set:
     out = set()
     for r in image_roots(Path(field_dir)):
         for d in r.iterdir():
-            if d.is_dir() and (d / "transformation_prealign.csv").exists() and not (d / "matched_gaia.csv").exists():
+            if not d.is_dir() or not str(d.parent).endswith("JWST"):     # d4k-jwst: JWST frames only (HST prealign is v2's)
+                continue
+            from bp3m import match_files as _mf_pre
+            if _mf_pre.prealign_path(d).exists() and not _mf_pre.path(d, "matched").exists():
                 out.add(d.name)
     return out
 
@@ -746,7 +752,8 @@ def sibling_only_images(field_dir) -> set:
     out = set()
     for name in prealign_only_images(field_dir):
         try:
-            v = pd.read_csv(find_image_dir(Path(field_dir), name) / "transformation_prealign.csv").set_index("parameter")["value"]
+            from bp3m import match_files as _mf_pre
+            v = pd.read_csv(_mf_pre.prealign_path(find_image_dir(Path(field_dir), name))).set_index("parameter")["value"]
             if str(v.get("prealign_source", "jwst_visit_siblings")) == "jwst_visit_siblings":
                 out.add(name)
         except Exception:

@@ -118,16 +118,36 @@ def _pooled_fit(fp_raw, sky0, G, gvar, cvar):
     return ib, ia, cc, w, float(np.sqrt(np.mean(res ** 2)))
 
 
+def _kf(root: Path) -> dict:
+    """d4k-jwst: this frame's keyed files for the run's key (bp3m.match_files; adopted legacy files are copied to the keyed
+    names first, never rewritten) + 'prealign' (transformation_prealign_<key>.csv)."""
+    from bp3m.pipeline.xmatch_groups import _keyed_for_write
+    from bp3m import match_files as _mf
+    kf = _keyed_for_write(Path(root))
+    kf['prealign'] = Path(root) / _mf.prealign_name(kf['key'])
+    return kf
+
+
 def _status(root: Path) -> dict:
     try:
-        return json.loads((root / 'xmatch_status.json').read_text())
+        return json.loads(_kf(root)['status'].read_text())
     except Exception:
         return {}
 
 
+def _expo_cached(members: list) -> bool:
+    """Step 4d cache (version + key only): every member's keyed status is finalized and records this exposure pass version."""
+    from bp3m import match_files as _mf
+    for m in members:
+        kf = _kf(m['root'])
+        if not _mf.finalized(m['root'], kf['key']) or _status(m['root']).get('exposure_pass_version') != EXPOSURE_XMATCH_VERSION:
+            return False
+    return True
+
+
 def _own_solution_kept(root: Path) -> bool:
-    st = _status(root)
-    if st.get('status') != 'success' or not (root / 'matched_gaia.csv').exists() or not (root / 'transformation.csv').exists():
+    st = _status(root); kf = _kf(root)
+    if st.get('status') != 'success' or not kf['matched'].exists() or not kf['transformation'].exists():
         return False
     if st.get('params', {}).get('exposure_pooled'):
         return False
@@ -153,7 +173,7 @@ def run_exposure_pass(folders: list, gaia_df, params_meta: dict, log=print, forc
             continue
         by_expo.setdefault(p['exposure'], []).append(f)
     tree = gaia_unit_tree(gaia_df) if len(gaia_df) else None
-    n_written = n_kept = n_fail = n_expo = 0
+    n_written = n_kept = n_fail = n_expo = n_cached = 0
     for expo, fs in sorted(by_expo.items()):
         if len(fs) < 2:
             continue
@@ -172,16 +192,18 @@ def run_exposure_pass(folders: list, gaia_df, params_meta: dict, log=print, forc
             members.append(dict(f=f, root=root, name=name, sca=sca, params=pr, cat=cat, keep=_own_solution_kept(root) and not force))
         if len(members) < 2:
             continue
+        if out_dir is None and not force and _expo_cached(members):
+            n_cached += 1; continue
         sw = [m['params'].get('filter') or _filter_of(m['f']['flc']) for m in members if not m['sca'].endswith('5')]
-        kf = sw[0] if sw else 'F150W'
-        if any((m['sca'], kf) not in layout.index for m in members):
-            missing = [m['sca'] for m in members if (m['sca'], kf) not in layout.index]
-            log(f"  [expo] {expo}: no layout row for {missing} in {kf}; skipped"); continue
+        kf_sw = sw[0] if sw else 'F150W'
+        if any((m['sca'], kf_sw) not in layout.index for m in members):
+            missing = [m['sca'] for m in members if (m['sca'], kf_sw) not in layout.index]
+            log(f"  [expo] {expo}: no layout row for {missing} in {kf_sw}; skipped"); continue
         # focal plane + header sky
         pr0 = members[0]['params']; ra_c = float(np.mean([m['params']['ra_cen'] for m in members])); dec_c = float(np.mean([m['params']['dec_cen'] for m in members]))
         fp = []; sky0 = []; cvar = []; owner = []
         for k, m in enumerate(members):
-            u, v = _fp(layout, m['sca'], kf, m['cat'].x_gdc.to_numpy(float), m['cat'].y_gdc.to_numpy(float)); fp.append(np.c_[u, v])
+            u, v = _fp(layout, m['sca'], kf_sw, m['cat'].x_gdc.to_numpy(float), m['cat'].y_gdc.to_numpy(float)); fp.append(np.c_[u, v])
             sky0.append(np.c_[rd2x(m['cat'].ra.to_numpy(float), m['cat'].dec.to_numpy(float), ra_c, dec_c), rd2y(m['cat'].ra.to_numpy(float), m['cat'].dec.to_numpy(float), ra_c, dec_c)] * 3.6e6)
             sc = m['params']['pixel_scale'] * 1e3; cvar.append((m['cat'].e_px.to_numpy(float) * sc) ** 2); owner.append(np.full(len(m['cat']), k))
         offs = np.cumsum([0] + [len(a) for a in fp[:-1]]); fp = np.vstack(fp); sky0 = np.vstack(sky0); cvar = np.concatenate(cvar); owner = np.concatenate(owner)
@@ -199,11 +221,19 @@ def run_exposure_pass(folders: list, gaia_df, params_meta: dict, log=print, forc
         for k, m in enumerate(members):
             mine = owner[ib] == k; n_own = int(mine.sum())
             if m['keep']:
-                n_kept += 1; continue
+                n_kept += 1
+                if out_dir is None:          # d4k-jwst: record the pass on the kept frame too (Step 4d cache)
+                    _sp = _kf(m['root'])['status']; st = _status(m['root'])
+                    if st and st.get('exposure_pass_version') != EXPOSURE_XMATCH_VERSION:
+                        from bp3m import match_files as _mf
+                        st['exposure_pass_version'] = EXPOSURE_XMATCH_VERSION
+                        _mf.guard_write(_sp, 'cross-match status'); _mf.mark_created(_sp)
+                        _sp.write_text(json.dumps(st, indent=2)); _mf.invalidate()
+                continue
             fr = {kk: m['params'][kk] for kk in ('ra_cen', 'dec_cen', 'x_cen', 'y_cen', 'pixel_scale', 'orientat')}
             cat = m['cat']; xr = (float(np.percentile(cat.x_gdc, 1)), float(np.percentile(cat.x_gdc, 99))); yr = (float(np.percentile(cat.y_gdc, 1)), float(np.percentile(cat.y_gdc, 99)))
             gx, gy = np.meshgrid(np.linspace(*xr, 9), np.linspace(*yr, 9)); hx = gx.ravel(); hy = gy.ravel()
-            u, v = _fp(layout, m['sca'], kf, hx, hy); s = _apply(c, np.c_[u, v]); ra_g, dec_g = _untangent(s[:, 0], s[:, 1], ra_c, dec_c); gxf, gyf = sky_to_frame(ra_g, dec_g, fr)
+            u, v = _fp(layout, m['sca'], kf_sw, hx, hy); s = _apply(c, np.c_[u, v]); ra_g, dec_g = _untangent(s[:, 0], s[:, 1], ra_c, dec_c); gxf, gyf = sky_to_frame(ra_g, dec_g, fr)
             X = np.column_stack([hx - fr['x_cen'], hy - fr['y_cen'], np.ones_like(hx)]); px = np.linalg.lstsq(X, gxf, rcond=None)[0]; py = np.linalg.lstsq(X, gyf, rcond=None)[0]
             A_, B_, C_, D_ = px[0], px[1], py[0], py[1]; t = (px[2], py[2])
             # matches on this SCA
@@ -218,13 +248,22 @@ def run_exposure_pass(folders: list, gaia_df, params_meta: dict, log=print, forc
                                     gaia_source_id=sub.source_id.to_numpy(np.int64)[gsel], has_gaia_pms=np.isfinite(sub.pmra.to_numpy(float)[gsel]) if 'pmra' in sub else True,
                                     gaia_ra_prop=ra_p[gsel], gaia_dec_prop=dec_p[gsel], gaia_gmag=gmag, residual_mag=gmag - (mag_hst + zp), residual_x=res[:, 0], residual_y=res[:, 1], residual_sigma=sig,
                                     hst_is_star=cat.is_star_candidate.to_numpy().astype(bool)[sel] if 'is_star_candidate' in cat else True))
+            # d4k-jwst: keyed files of the run's key (match_files); the frame's own per-image solution is kept as a COPY
+            # matched_gaia_single_<key>.csv / transformation_single_<key>.csv; legacy (unkeyed) files are never touched
+            from bp3m import match_files as _mf
+            import shutil as _sh
+            kf = _kf(m['root']); _k = kf['key']
             root = m['root']
             if out_dir is not None:
                 root = Path(out_dir) / m['name']; root.mkdir(parents=True, exist_ok=True)
-            for fn in ('transformation.csv', 'matched_gaia.csv'):
-                src = root / fn; dst = root / fn.replace('.csv', '_single.csv')
+                kf = {w: root / Path(p_).name for w, p_ in kf.items() if w != 'key'} | {'key': _k}
+            else:
+                for _w in ('matched', 'transformation', 'status', 'prealign'):
+                    _mf.guard_write(kf[_w], 'cross-match file')
+            for _w, _stem in (('transformation', 'transformation'), ('matched', 'matched_gaia')):
+                src = kf[_w]; dst = root / f'{_stem}_single_{_k}.csv'
                 if src.exists() and not dst.exists():
-                    src.replace(dst)
+                    _sh.copy2(src, dst); _mf.mark_created(dst)
             ratio = float(np.sqrt(abs(A_ * D_ - B_ * C_))); rot = float(np.degrees(np.arctan2(B_ - C_, A_ + D_)))
             if n_own == 0:
                 # no Gaia star on this SCA: a prealign-only frame (loader admits it with zero stars, the exposure link
@@ -234,27 +273,28 @@ def run_exposure_pass(folders: list, gaia_df, params_meta: dict, log=print, forc
                             initial_scale=m['params'].get('initial_scale', np.nan), initial_scale_header=m['params'].get('initial_scale_header', np.nan),
                             n_match=0, rms_px=rms / (fr['pixel_scale'] * 1e3), n_siblings=float(len(members) - 1), prealign_source='jwst_exposure_pooled',
                             exposure_pooled=1.0, n_match_expo=float(len(ib)), pooled_rms_mas=rms, exposure_xmatch_version=float(EXPOSURE_XMATCH_VERSION))
-                pd.DataFrame({'parameter': list(vals), 'value': list(vals.values())}).to_csv(root / 'transformation_prealign.csv', index=False)
-                for fn in ('transformation.csv', 'matched_gaia.csv'):
-                    if (root / fn).exists(): (root / fn).unlink()
+                pd.DataFrame({'parameter': list(vals), 'value': list(vals.values())}).to_csv(kf['prealign'], index=False); _mf.mark_created(kf['prealign'])
+                for _w in ('transformation', 'matched'):
+                    if kf[_w].exists(): kf[_w].unlink()
                 st = _status(m['root']); st.update(dict(status='failed', reason='no Gaia star on this SCA; exposure-pooled prealign', n_matched=0, timestamp=time.strftime('%Y-%m-%dT%H:%M:%S')))
-                st['params'] = dict(st.get('params') or params_meta, exposure_pooled=True, exposure_xmatch_version=EXPOSURE_XMATCH_VERSION, n_match_expo=int(len(ib)), pooled_rms_mas=round(rms, 3), sw_filter=kf)
-                (root / 'xmatch_status.json').write_text(json.dumps(st, indent=2)); n_written += 1
+                st['params'] = dict(st.get('params') or params_meta, exposure_pooled=True, exposure_xmatch_version=EXPOSURE_XMATCH_VERSION, n_match_expo=int(len(ib)), pooled_rms_mas=round(rms, 3), sw_filter=kf_sw)
+                st['exposure_pass_version'] = EXPOSURE_XMATCH_VERSION
+                kf['status'].write_text(json.dumps(st, indent=2)); _mf.mark_created(kf['status']); _mf.invalidate(); n_written += 1
                 continue
-            out.to_csv(root / 'matched_gaia.csv', index=False)
+            out.to_csv(kf['matched'], index=False); _mf.mark_created(kf['matched'])
             vals = dict(A=A_, B=B_, C=C_, D=D_, xs_o=fr['x_cen'], ys_o=fr['y_cen'], xt_o=t[0], yt_o=t[1], ratio=ratio, rot_deg=rot, on_skew=0.5 * (A_ - D_), off_skew=0.5 * (B_ + C_), zp=zp,
                         ra_cen=fr['ra_cen'], dec_cen=fr['dec_cen'], x_cen=fr['x_cen'], y_cen=fr['y_cen'], pixel_scale=fr['pixel_scale'], orientat=fr['orientat'],
                         n_chance_expected=0.0, chance_fa_prob=0.0, initial_scale=m['params'].get('initial_scale', 1.0), initial_scale_header=m['params'].get('initial_scale_header', m['params'].get('initial_scale', 1.0)),
                         exposure_pooled=1.0, n_match_own=float(n_own), n_match_expo=float(len(ib)), n_sca_expo=float(len(members)), pooled_rms_mas=rms, exposure_xmatch_version=float(EXPOSURE_XMATCH_VERSION))
-            pd.DataFrame({'parameter': list(vals), 'value': list(vals.values())}).to_csv(root / 'transformation.csv', index=False)
-            pre = root / 'transformation_prealign.csv'
-            if pre.exists():
-                pre.unlink()
+            pd.DataFrame({'parameter': list(vals), 'value': list(vals.values())}).to_csv(kf['transformation'], index=False); _mf.mark_created(kf['transformation'])
+            if kf['prealign'].exists():
+                kf['prealign'].unlink()
             st = _status(m['root']); st.update(dict(status='success', reason='', n_matched=n_own, timestamp=time.strftime('%Y-%m-%dT%H:%M:%S')))
-            st['params'] = dict(st.get('params') or params_meta, exposure_pooled=True, exposure_xmatch_version=EXPOSURE_XMATCH_VERSION, n_match_expo=int(len(ib)), pooled_rms_mas=round(rms, 3), sw_filter=kf)
-            (root / 'xmatch_status.json').write_text(json.dumps(st, indent=2)); n_written += 1
+            st['params'] = dict(st.get('params') or params_meta, exposure_pooled=True, exposure_xmatch_version=EXPOSURE_XMATCH_VERSION, n_match_expo=int(len(ib)), pooled_rms_mas=round(rms, 3), sw_filter=kf_sw)
+            st['exposure_pass_version'] = EXPOSURE_XMATCH_VERSION
+            kf['status'].write_text(json.dumps(st, indent=2)); _mf.mark_created(kf['status']); _mf.invalidate(); n_written += 1
     log(f"  [{time.strftime('%H:%M:%S')}] JWST exposure-level alignment: {n_expo} exposures, {n_written} frame(s) given the pooled solution, "
-        f"{n_kept} kept their own (>= {N_OWN_KEEP} matches), {n_fail} exposure(s) without a pooled solution ({time.time() - t0:.0f}s)")
+        f"{n_kept} kept their own (>= {N_OWN_KEEP} matches), {n_fail} exposure(s) without a pooled solution, {n_cached} cached (v{EXPOSURE_XMATCH_VERSION}, key finalized) ({time.time() - t0:.0f}s)")
     return n_written
 
 

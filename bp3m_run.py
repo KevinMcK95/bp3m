@@ -1085,7 +1085,8 @@ def _indv_units(names, field_dir, exposure_joint=True):
             d0 = _fd(field_dir, mem[0]).parent
             for d in sorted(d0.glob(ekey + '_nrc*')):
                 n = d.name
-                if n not in mem and (d / 'transformation_prealign.csv').exists() and not (d / 'matched_gaia.csv').exists():
+                from bp3m import match_files as _mf_u      # d4k-jwst: keyed prealign / match files
+                if n not in mem and _mf_u.prealign_path(d).exists() and not _mf_u.path(d, 'matched').exists():
                     mem.append(n)
         except Exception:
             pass
@@ -2326,7 +2327,7 @@ def main():
                 def _pooled_prealign(_n):
                     # zero-star NIRCam SCA placed by the exposure-level cross-match (xmatch_exposure): fitted in its exposure unit
                     try:
-                        _pp = _find_dir_ix(output_dir / field, _n) / 'transformation_prealign.csv'
+                        _pp = __import__('bp3m.match_files', fromlist=['prealign_path']).prealign_path(_find_dir_ix(output_dir / field, _n))
                         return _pp.exists() and 'jwst_exposure_pooled' in _pp.read_text()
                     except Exception:
                         return False

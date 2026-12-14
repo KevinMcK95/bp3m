@@ -751,16 +751,19 @@ def load_master_v2(
         _prealigned = set()
     try:        # JWST sibling-predicted frames (no Gaia match): their v1 solution refers to transformation_prealign.csv
         from bp3m.data_loader_flc import prealign_only_images as _pre_only_fn
-        _prealigned = set(_prealigned) | _pre_only_fn(field_dir)
+        _jwst_pre = _pre_only_fn(field_dir)          # d4k-jwst: their prealign file is keyed (match_files.prealign_path)
+        _prealigned = set(_prealigned) | _jwst_pre
     except Exception:
-        pass
+        _jwst_pre = set()
     for sub_name in tqdm(sorted(all_sub_names), desc="  Loading image metadata",
                          unit="img", dynamic_ncols=True):
         base = _sub_name_to_base(sub_name)
         if base not in base_meta_cache:
             img_dir = find_image_dir(hst_root, base)
             base_meta_cache[base] = _read_image_meta(
-                img_dir, base, transformation_file=('transformation_prealign.csv' if base in _prealigned else None))
+                img_dir, base, transformation_file=(__import__('bp3m.match_files', fromlist=['prealign_path']).prealign_path(img_dir).name
+                                                    if base in _jwst_pre else
+                                                    'transformation_prealign.csv' if base in _prealigned else None))
         meta = base_meta_cache[base]
         if meta is None:
             skipped_meta.append(sub_name)

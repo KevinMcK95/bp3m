@@ -744,9 +744,10 @@ def _prealign_member_sig(f: dict) -> list:
             return [st.st_size, st.st_mtime_ns]
         except OSError:
             return None
-    return [r.name, file_md5(r / 'xmatch_status.json'), file_md5(r / 'matched_gaia.csv'),
-            file_md5(r / 'transformation.csv'), _st(f['catalog']), _st(f['flc']),
-            file_md5(r / 'transformation_prealign.csv')]
+    m = _mf()      # d4k-jwst: the files of the run's key (keyed status / match / transformation / prealign)
+    return [r.name, file_md5(m.path(r, 'status')), file_md5(m.path(r, 'matched')),
+            file_md5(m.path(r, 'transformation')), _st(f['catalog']), _st(f['flc']),
+            file_md5(m.prealign_path(r))]
 
 
 def _prealign_group_sig(fs: list) -> str:
@@ -780,6 +781,8 @@ def write_jwst_sibling_prealign(folders: list, log=print) -> int:
     _tel = _jwst_tel_dir(folders) if folders else None
     groups = light_groups(folders, (_tel / 'visit_groups_cache.json') if _tel is not None else None)
     _cpath = (_tel / 'jwst_prealign_cache.json') if _tel is not None else None
+    if _cpath is not None and _mf().mode() == 'params':      # d4k-jwst: one cache per field-level key
+        _cpath = _tel / f"jwst_prealign_cache_{_mf().run_key(_mf().params_common())}.json"
     try:
         _cache = json.loads(_cpath.read_text()) if _cpath is not None and _cpath.exists() else {}
     except Exception:
@@ -818,16 +821,16 @@ def _process_prealign_group(fs: list) -> tuple:
     info = classify(ms, {})
     trusted = [m for m in ms if info[m.name]['cls'] == 'trusted']
     for m in ms:
-        pre = m.root / 'transformation_prealign.csv'
+        pre = _mf().prealign_path(m.root)          # d4k-jwst: transformation_prealign_<key>.csv (legacy file never touched)
         if m.ok and info[m.name]['cls'] != 'suspect':
             if pre.exists():
-                pre.unlink(); n_removed += 1
+                _mf().guard_write(pre, 'prealign file'); pre.unlink(); n_removed += 1
             continue
         cons = consensus(m, [s for s in trusted if s is not m])
         if cons is None or cons[1] > PREALIGN_MAX_SPREAD_PX:
             n_nocons += 1
             if pre.exists():
-                pre.unlink(); n_removed += 1
+                _mf().guard_write(pre, 'prealign file'); pre.unlink(); n_removed += 1
             continue
         (M, t), spread, n_sib = cons
         A_, B_, C_, D_ = M[0, 0], M[0, 1], M[1, 0], M[1, 1]
@@ -839,6 +842,7 @@ def _process_prealign_group(fs: list) -> tuple:
                     pixel_scale=fr['pixel_scale'], orientat=fr['orientat'], prealign_anchor=np.nan,
                     initial_scale=fr.get('initial_scale', np.nan), initial_scale_header=fr.get('initial_scale_header', np.nan),
                     n_match=0, rms_px=float(spread), n_siblings=int(n_sib), prealign_source='jwst_visit_siblings')
+        _mf().guard_write(pre, 'prealign file'); _mf().mark_created(pre)
         pd.DataFrame({'parameter': list(vals), 'value': list(vals.values())}).to_csv(pre, index=False)
         n_written += 1
     return n_written, n_removed, n_nocons

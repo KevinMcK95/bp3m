@@ -159,7 +159,30 @@ def recorded() -> dict:
 
 # ── resolution ─────────────────────────────────────────────────────────────────────────────────────────────────────
 def _catalog(img_dir: Path) -> Path:
-    return img_dir / f'{img_dir.name}_flc_catalog.fits'
+    p = img_dir / f'{img_dir.name}_flc_catalog.fits'
+    if not p.exists():          # d4k-jwst: a JWST stage-2 image has only its _cal catalogue (HST images always have the _flc one)
+        q = img_dir / f'{img_dir.name}_cal_catalog.fits'
+        if q.exists():
+            return q
+    return p
+
+
+def prealign_path(img_dir) -> Path:
+    """d4k-jwst: the JWST prealign file (sibling / exposure-pooled transformation of a frame without its own Gaia solution)
+    under the process selection: transformation_prealign_<key>.csv for the run's key in 'params' mode (cross-match, v1 / indv),
+    the unkeyed name otherwise.  The unkeyed files of earlier (pre-d4k) runs are never written."""
+    img_dir = Path(img_dir)
+    m = mode()
+    if m == 'params':
+        return img_dir / prealign_name(resolve(img_dir)['key'])
+    if m == 'recorded':
+        k = _key_of(path(img_dir, 'status'))
+        return img_dir / (prealign_name(k) if k else '.no_recorded_prealign')
+    return img_dir / 'transformation_prealign.csv'
+
+
+def prealign_name(key: str) -> str:
+    return f'transformation_prealign_{key}.csv'
 
 
 def image_params(img_dir, params: dict) -> dict:
