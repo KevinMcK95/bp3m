@@ -914,13 +914,14 @@ def download_hst_images(
             disk_size = st.st_size
 
             # Fast size check: catches empty files and truncated downloads.
-            # d4k-jwst (12-13): the MAST products-table 'size' of JWST _cal files can differ from the served file by
-            # exactly one FITS block (And_XXII_JWST_dev: all 44 frames, +2880 B, fresh downloads identical to the Oct
-            # files); for JWST that one-block difference is accepted when the file passes the full FITS verify below
-            # (never the mtime cache).  HST: unchanged.
+            # d4k-jwst (12-13): the MAST products-table 'size' of JWST _cal files can be SMALLER than the served file by one
+            # or two FITS blocks (And_XXII_JWST_dev: all 44 frames +2880 B, fresh downloads identical to the Oct files;
+            # 955 dry run over the 31 JWST dev fields: 2262 frames +2880 B, 409 frames +5760 B, nothing else); for JWST a
+            # disk size of table + 2880 or + 5760 B is accepted when the file passes the full FITS verify below (never the
+            # mtime cache).  HST: unchanged.
             _jwst_block = (tel_upper == 'JWST' and bool(exp_size) and disk_size > 0
                            and isinstance(exp_size, (int, float, np.integer, np.floating)) and np.isfinite(exp_size)
-                           and abs(int(disk_size) - int(exp_size)) == 2880)
+                           and int(disk_size) - int(exp_size) in (2880, 5760))
             if disk_size == 0 or (exp_size and disk_size != exp_size and not _jwst_block):
                 reason = ("empty" if disk_size == 0
                           else f"size {disk_size} != expected {exp_size}")
