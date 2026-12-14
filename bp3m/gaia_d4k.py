@@ -580,13 +580,22 @@ def _untangent(x, y, c_ra, c_dec):
     return np.degrees(a) % 360.0, np.degrees(d)
 
 
+GRID_KEEP = 3.0            # 12-13: inducing points kept within GRID_KEEP x spacing of a selected source (as gaia_modes.pruned_grid)
+
+
 def _grid(ra, dec, c_ra, c_dec, spacing):
+    """Square inducing grid over the sources' tangent-plane box, PRUNED to the points within GRID_KEEP x spacing of a source (12-13: the
+    cost follows the covered area, not the bounding box; ngc_4605's two pointings 0.8 deg apart gave 5,325 points for 205 sources)."""
+    from scipy.spatial import cKDTree
     x, y = _tangent(ra, dec, c_ra, c_dec)
     pad = spacing
     gx = np.arange(x.min() - pad, x.max() + pad + 1e-12, spacing)
     gy = np.arange(y.min() - pad, y.max() + pad + 1e-12, spacing)
     X, Y = np.meshgrid(gx, gy)
-    return _untangent(X.ravel(), Y.ravel(), c_ra, c_dec)
+    X, Y = X.ravel(), Y.ravel()
+    d, _ = cKDTree(np.c_[x, y]).query(np.c_[X, Y], distance_upper_bound=GRID_KEEP * spacing * (1 + 1e-9))
+    keep = np.isfinite(d)
+    return _untangent(X[keep], Y[keep], c_ra, c_dec)
 
 
 G_INDUCING = 21.0          # any G with non-zero large and curl amplitudes (a2 > 0 above G 20.43): the amplitudes factor out exactly
