@@ -629,7 +629,7 @@ class _Nystrom:
         return np.concatenate(Ws, 1), KL[ar, :, ar, :] + KC[ar, :, ar, :]
 
 
-GRID_REFINE = (1.0, 1 / 1.5, 0.5, 1 / 3)     # 12-13: inducing-grid spacing factors, tried in order
+GRID_REFINE = (1.0, 1 / 1.5, 0.5, 1 / 3, 1 / 4, 1 / 6)     # 12-13: inducing-grid spacing factors, tried in order; 12-14: + 1/4, 1/6 (NGC_3109 failed at 1/3, err 1.25e-3, 306 pts)
 MAX_INDUCING = 6000
 TRACE_STEPS = (0.99, 0.995, 0.998, 0.999, 0.9995, 0.9999, 1.0)
 
