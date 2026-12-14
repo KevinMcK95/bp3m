@@ -914,14 +914,21 @@ def download_hst_images(
             disk_size = st.st_size
 
             # Fast size check: catches empty files and truncated downloads.
-            if disk_size == 0 or (exp_size and disk_size != exp_size):
+            # d4k-jwst (12-13): the MAST products-table 'size' of JWST _cal files can differ from the served file by
+            # exactly one FITS block (And_XXII_JWST_dev: all 44 frames, +2880 B, fresh downloads identical to the Oct
+            # files); for JWST that one-block difference is accepted when the file passes the full FITS verify below
+            # (never the mtime cache).  HST: unchanged.
+            _jwst_block = (tel_upper == 'JWST' and bool(exp_size) and disk_size > 0
+                           and isinstance(exp_size, (int, float, np.integer, np.floating)) and np.isfinite(exp_size)
+                           and abs(int(disk_size) - int(exp_size)) == 2880)
+            if disk_size == 0 or (exp_size and disk_size != exp_size and not _jwst_block):
                 reason = ("empty" if disk_size == 0
                           else f"size {disk_size} != expected {exp_size}")
                 return spec, 'broken', reason, None
 
             # mtime cache hit: file unchanged since last verification — skip FITS open.
             cached = _vcache.get(cache_key)
-            if cached and cached[0] == disk_size and cached[1] == st.st_mtime_ns:
+            if cached and cached[0] == disk_size and cached[1] == st.st_mtime_ns and not _jwst_block:
                 if len(cached) >= 4 and cached[3] == _VERIFY_RULES:
                     return spec, 'cached', cached[2], None
                 # Verdict made under older rules (no-HDRLET rule, no calibration-exposure
