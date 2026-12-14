@@ -679,6 +679,7 @@ def run_alignment_v2(
     prior_sigma_rot_deg: float | None = None,
     prior_sigma_scale: float | None = None,
     prior_sigma_skew: float | None = None,
+    prior_sigma_skew_hst_only: bool = False,
     prior_sigma_pointing: float | None = None,
     prior_sigma_pair_rot_deg: float | None = None,
     prior_sigma_pair_scale: float | None = None,
@@ -896,9 +897,11 @@ def run_alignment_v2(
     # ── Initialise solver ─────────────────────────────────────────────────────
     from bp3m.hst_prior import model_path as _hp_path, check_consistent as _hp_check
     _hp_check(pos_corr_model)   # 11-27: widths only with the correction + gauge_ref they were measured for
+    _skew_hst_only = bool(prior_sigma_skew_hst_only)   # JWST merge: a global skew width never applies to JWST images when set
     if prior_sigma_skew is None and pos_corr_model and _hp_path() is None:      # as run_alignment (2026-09-30); 11-27 not with --hst_prior_model
         from bp3m.instrument_config import SIGMA_SKEW_CORRECTED
         prior_sigma_skew = SIGMA_SKEW_CORRECTED
+        _skew_hst_only = True     # the model corrects HST positions only
         print(f"  skew prior: pos_corr_model applied -> sigma_skew = {prior_sigma_skew:g}")
     SolverClass = BP3MSolverSparse if use_sparse else BP3MSolver
     solver = SolverClass(
@@ -909,6 +912,7 @@ def run_alignment_v2(
         prior_sigma_rot_deg=prior_sigma_rot_deg,
         prior_sigma_scale=prior_sigma_scale,
         prior_sigma_skew=prior_sigma_skew,
+        prior_sigma_skew_hst_only=_skew_hst_only,
         prior_sigma_pointing=prior_sigma_pointing,
         prior_sigma_pair_rot_deg=prior_sigma_pair_rot_deg,
         prior_sigma_pair_scale=prior_sigma_pair_scale,

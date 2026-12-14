@@ -38,6 +38,7 @@ from pathlib import Path
 from multiprocessing import cpu_count
 
 import numpy as np
+import pandas as pd
 
 
 
@@ -146,8 +147,15 @@ def _parse_args():
 
     # ── HST ───────────────────────────────────────────────────────────────────
     h = p.add_argument_group('HST / telescope options')
-    h.add_argument('--telescope', type=str, default='HST',
-                   help='Telescope (default HST; JWST planned)')
+    h.add_argument('--telescope', type=str, nargs='+', default=['HST'],
+                   help='Telescope(s): HST (default), JWST, or both (--telescope HST JWST). '
+                        'Each telescope downloads to its own {field}/{TEL}/ root. '
+                        'JWST is currently supported through Step 2 (MAST download); '
+                        'PSF fitting, cross-matching and alignment follow (JWST work '
+                        'adapted from Liwen Chen\'s bp3m fork).')
+    h.add_argument('--target_name', type=str, nargs='+', default=None,
+                   help='Keep only MAST observations whose target_name contains one of '
+                        'these substrings (case-insensitive), e.g. LMC-ASTROMETRIC-FIELD')
     h.add_argument('--hst_filters', type=str, nargs='+', default=None,
                    help='Required filters, e.g. F814W F606W F850LP '
                         '(default: all filters with PSF+GDC in lib_dir). '
@@ -158,6 +166,12 @@ def _parse_args():
                    help='Minimum average exposure time per image set (s)')
     h.add_argument('--hst_exptime_max', type=float, default=np.inf,
                    help='Maximum average exposure time per image set (s)')
+    h.add_argument('--jwst_im_type', type=str, default='_cal',
+                   help='JWST image product: _cal (default; stage-2 per-detector exposures)')
+    h.add_argument('--jwst_exptime_min', type=float, default=2.0,
+                   help='Minimum effective exposure time per JWST exposure (s)')
+    h.add_argument('--jwst_exptime_max', type=float, default=np.inf,
+                   help='Maximum effective exposure time per JWST exposure (s)')
     h.add_argument('--time_baseline', type=float, default=None,
                    help='Minimum HST–Gaia time baseline in days (default: no limit)')
     h.add_argument('--obs_date_min', type=str, default=None,
@@ -375,6 +389,9 @@ def _parse_args():
                            'run_config.json (v2 / pop fit inherit).')
     _sib.add_argument('--no_hst_sibling_prior', dest='hst_sibling_prior', action='store_false', default=None,
                       help='Explicit opt-out of the default-on sibling prior (logged as a WARNING; recorded as false).')
+    bp.add_argument('--jwst_pos_err_floor', type=float, default=None,
+                    help='Positional systematics floor for JWST detections, in JWST pixels, added in quadrature. '
+                         'Default (d4k-jwst merge): the --bp3m_pos_err_floor value (the legacy JWST default was 0.05 px).')
     bp.add_argument('--bp3m_pos_err_floor', type=float, default=None,
                     help='Per-detection positional systematics floor in pixels, added '
                          'IN QUADRATURE to the HST uncertainties before BP3M '
@@ -394,6 +411,17 @@ def _parse_args():
                     help='Plate skew prior width (default 1e-4 without a correction model, 1e-5 with --pos_corr_model; pre-2026-09-30: 2e-4)')
     bp.add_argument('--prior_sigma_pointing', type=float, default=None,
                     help='Pointing offset prior width in mas (default 5000.0)')
+    bp.add_argument('--no_indv_exposure_joint', action='store_true',
+                    help='Fit every JWST NIRCam SCA alone in --fit_indv_images_only (default since 2026-10-23: the SCAs of '
+                         'one exposure are fitted together, coupled by the exposure link prior and the pooled cross-match)')
+    bp.add_argument('--jwst_link', choices=['none', 'module', 'visit', 'exposure'], default='exposure',
+                    help='Couple the transformation DEVIATIONS of the JWST detectors of one visit (bp3m.jwst_links): '
+                         "'module' ties the SW+LW detectors of a NIRCam module across the dithers (5 mas / 3.6\" / 1e-4), "
+                         "'visit' (default) adds a loose tie across modules and the NIRISS parallel (25 mas); 'none' = independent frames")
+    bp.add_argument('--jwst_link_sigma_module_mas', type=float, default=None,
+                    help='Pointing width (mas) of the visit x module link prior (default 5)')
+    bp.add_argument('--jwst_link_sigma_visit_mas', type=float, default=None,
+                    help='Pointing width (mas) of the whole-visit link prior (default 25)')
     bp.add_argument('--inflate_alpha_max', type=float, default=3.0,
                     help='Per-iteration cap on the alpha error-inflation multiplier (default 3.0; '
                          'pre-2026-08-05 default was 10.0)')
@@ -763,6 +791,10 @@ def _parse_args():
                      help='Skip BP3M alignment (stop after cross-match)')
     ctl.add_argument('--no_plots', action='store_true',
                      help='Suppress all diagnostic plot generation')
+    ctl.add_argument('--indv_jwst_plot_every', type=int, default=20,
+                     help='With --fit_indv_images_only: diagnostic plots for every Nth JWST frame only '
+                          '(1 = every frame, 0 = none; default 20).  Plots were ~10 s of a ~20-40 s JWST '
+                          'indv fit (2026-10-12 profile).  HST images are always plotted unless --no_plots.')
     ctl.add_argument('--plot_residuals', action='store_true',
                      help='Generate per-image HST XY residual maps (slow for large fields; off by default)')
     ctl.add_argument('--plot_influence', action='store_true',
@@ -777,7 +809,22 @@ def _parse_args():
                           'multiple images simultaneously with one core each, which '
                           'gives much higher throughput when fitting >10 images.')
 
-    return p.parse_args()
+    args = p.parse_args()
+    # --telescope HST JWST / --telescope HST,JWST / --telescope jwst -> ['HST', 'JWST'];
+    # args.telescope stays a single string (the first telescope) for the pipeline steps
+    # that still handle one telescope at a time.  (Parsing rule from Liwen Chen's fork.)
+    _tels: list[str] = []
+    for _t in args.telescope:
+        for _u in str(_t).split(','):
+            _u = _u.strip().upper()
+            if _u and _u not in _tels:
+                _tels.append(_u)
+    _bad = [t for t in _tels if t not in ('HST', 'JWST')]
+    if _bad:
+        p.error(f"--telescope: unsupported telescope(s) {_bad}; choose from HST, JWST")
+    args.image_telescopes = _tels or ['HST']   # d4k-jwst merge: NOT args.telescopes (the 11-24 --telescopes mode string)
+    args.telescope = args.image_telescopes[0]
+    return args
 
 
 _FIELD_IDS_ALL = 'all'   # sentinel: download all without prompting
@@ -1017,6 +1064,99 @@ def _mf_resolve_run(output_dir, field, restrict, args):
     else:
         mf.set_field_mode(rk)
         _validate_catalog_if_needed(field, output_dir)          # writes the KEYED field products (new files)
+
+
+def _indv_units(names, field_dir, exposure_joint=True):
+    """[[image, ...], ...]: the NIRCam SCAs of one JWST exposure form one unit (fitted together with the exposure link
+    prior, 2026-10-23); every other image is a unit of its own.  Prealign-only siblings of the exposure (zero Gaia stars,
+    transformation_prealign.csv from the pooled cross-match) are added to their unit: the link prior gives them their
+    geometry.  Order: largest units first (load balance)."""
+    from bp3m.jwst_links import parse_jwst_name
+    from bp3m.data_loader_flc import find_image_dir as _fd
+    units, by_expo = [], {}
+    for n in names:
+        p = parse_jwst_name(n) if exposure_joint else None
+        if p is not None and p['det'].startswith('nrc'):
+            by_expo.setdefault(p['exposure'], []).append(n)
+        else:
+            units.append([n])
+    for ekey, mem in by_expo.items():
+        try:
+            d0 = _fd(field_dir, mem[0]).parent
+            for d in sorted(d0.glob(ekey + '_nrc*')):
+                n = d.name
+                if n not in mem and (d / 'transformation_prealign.csv').exists() and not (d / 'matched_gaia.csv').exists():
+                    mem.append(n)
+        except Exception:
+            pass
+        units.append(sorted(mem))
+    return sorted(units, key=lambda u: -len(u))
+
+
+def _run_indv_unit(names, run_kw, indv_root, cfg_map):
+    """One indv unit: a single image -> _run_indv_one; a NIRCam exposure -> one joint solve of its SCAs in
+    BP3M_indv_results/<exposure>__expo/, then the per-image products the indv consumers read (image_transformations.csv
+    row, k x k C_r block, run_config.json with the image's own matched_gaia_md5, detections / use_for_* arrays, GDC labels)
+    are written to BP3M_indv_results/<image>/ exactly as a single-image fit would.  Returns [(image, err, ...), ...]."""
+    if len(names) == 1:
+        return [_run_indv_one(names[0], run_kw, indv_root, cfg_map[names[0]])]
+    import contextlib, json, shutil, time, traceback
+    from bp3m.jwst_links import parse_jwst_name
+    t0 = time.time(); ekey = parse_jwst_name(names[0])['exposure']; joint = Path(indv_root) / f"{ekey}__expo"
+    joint.mkdir(parents=True, exist_ok=True); err = None
+    with open(joint / "processing_log.txt", "w", buffering=1) as log, contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
+        try:
+            import matplotlib; matplotlib.use("Agg", force=True)
+            from bp3m.pipeline.run_alignment import run_alignment
+            run_alignment(images=list(names), bp3m_dir=joint, extra_run_config={'exposure_joint': ekey, 'exposure_joint_images': list(names), 'indv_fit_version': INDV_FIT_VERSION},
+                          min_align_demote=0, **run_kw)
+        except Exception as exc:
+            traceback.print_exc(); err = f"{type(exc).__name__}: {exc}"
+    if err is not None:
+        return [(n, err, -1, -1, -1, time.time() - t0) for n in names]
+    out = []
+    try:
+        it = pd.read_csv(joint / 'image_transformations.csv'); cfg = json.loads((joint / 'run_config.json').read_text())
+        C = np.load(joint / 'C_r.npy'); order = list(cfg['image_names']); k = C.shape[0] // max(len(order), 1)
+        npz = {fn: dict(np.load(joint / fn)) for fn in ('detections.npz', 'use_for_fit.npz', 'use_for_astrom.npz', 'star_indices.npz') if (joint / fn).exists()}
+    except Exception as exc:
+        return [(n, f"split failed: {type(exc).__name__}: {exc}", -1, -1, -1, time.time() - t0) for n in names]
+    for n in names:
+        d = Path(indv_root) / n; d.mkdir(parents=True, exist_ok=True); t1 = time.time(); e = None; n_fit = n_astrom = n_det = -1
+        with open(d / "processing_log.txt", "w") as log, contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
+            try:
+                print(f"exposure-joint indv fit: {ekey} ({len(names)} SCAs); solver log in {joint.name}/processing_log.txt")
+                rows = it.index[it.image_name.astype(str) == n].tolist()
+                if not rows or n not in order:
+                    raise RuntimeError('image absent from the joint solution (dropped by the loader?)')
+                j = order.index(n); it.iloc[rows].to_csv(d / 'image_transformations.csv', index=False)
+                np.save(d / 'C_r.npy', C[j * k:(j + 1) * k, j * k:(j + 1) * k])
+                c1 = dict(cfg); c1.update(cfg_map.get(n, {})); c1['image_names'] = [n]; c1['n_images'] = 1; c1['exposure_joint'] = ekey; c1['exposure_joint_images'] = list(names)
+                if 'image_priors' in cfg and isinstance(cfg['image_priors'], dict):
+                    c1['image_priors'] = {n: cfg['image_priors'].get(n)}
+                (d / 'run_config.json').write_text(json.dumps(c1, indent=2))
+                for fn, arrs in npz.items():
+                    sub = {kk: v for kk, v in arrs.items() if kk == n or kk.startswith(n + '_')}
+                    if sub: np.savez(d / fn, **sub)
+                for fn in ('stellar_astrometry.csv',):
+                    if (joint / fn).exists(): shutil.copy2(joint / fn, d / fn)
+                try:
+                    from bp3m.pipeline.residual_export import export_gdc_labels, LABEL_FILE
+                    _n = export_gdc_labels(d, run_kw['field_name'], run_kw['output_dir'], n, pos_corr_model=run_kw.get('pos_corr_model'), pos_corr_table=run_kw.get('pos_corr_table'))
+                    print(f"  Saved: {LABEL_FILE}  ({_n} rows)")
+                except Exception:
+                    print("  WARNING: GDC label export failed"); traceback.print_exc()
+                try:
+                    with np.load(d / "use_for_fit.npz") as zf:
+                        n_fit = int(sum(int(np.sum(zf[kk] > 0)) for kk in zf.files)); n_det = int(sum(int(np.asarray(zf[kk]).size) for kk in zf.files))
+                    with np.load(d / "use_for_astrom.npz") as za:
+                        n_astrom = int(sum(int(np.sum(za[kk] > 0)) for kk in za.files))
+                except Exception:
+                    n_fit = n_astrom = n_det = 0
+            except Exception as exc:
+                traceback.print_exc(); e = f"{type(exc).__name__}: {exc}"
+        out.append((n, e, n_fit, n_astrom, n_det, time.time() - t1))
+    return out
 
 
 def main():
@@ -1545,31 +1685,50 @@ def main():
                 from bp3m.pipeline.explore_utils import load_gaia_catalog
                 gaia_df = load_gaia_catalog(_candidates[0])
         _extra_pt = args.pointings[1:] if len(args.pointings) > 1 else None
-        download_hst_images(
-            ra=args.ra, dec=args.dec,
-            search_width=args.search_width, search_height=args.search_height,
-            output_dir=output_dir, field_name=field,
-            hst_filters=args.hst_filters,
-            t_exptime_min=args.hst_exptime_min,
-            t_exptime_max=args.hst_exptime_max,
-            time_baseline_days=args.time_baseline,
-            obs_date_min=args.obs_date_min,
-            obs_date_max=args.obs_date_max,
-            im_type=args.hst_im_type,
-            telescope=args.telescope,
-            instruments=args.instruments,
-            lib_dir=Path(args.lib_dir),
-            gaia_df=gaia_df,
-            field_ids=_parse_field_ids(args.field_ids),
-            quiet=args.quiet,
-            force_redownload=args.force_redownload_hst,
-            mast_refresh_days=args.mast_refresh_days,
-            skip_mast_download=args.skip_mast_download,
-            n_processes=args.n_processes,
-            extra_pointings=_extra_pt,
-            delve_csv_path=delve_csv_path,
-            include_recent=args.include_proprietary,
-        )
+        # One MAST search + download per telescope, each into {field}/{TEL}/ with its
+        # own obs table and manifest (per-telescope exposure-time limits and product).
+        _tel_opts = {
+            'HST':  dict(im_type=args.hst_im_type,  t_exptime_min=args.hst_exptime_min,
+                         t_exptime_max=args.hst_exptime_max),
+            'JWST': dict(im_type=args.jwst_im_type, t_exptime_min=args.jwst_exptime_min,
+                         t_exptime_max=args.jwst_exptime_max),
+        }
+        for _tel in args.image_telescopes:
+            download_hst_images(
+                ra=args.ra, dec=args.dec,
+                search_width=args.search_width, search_height=args.search_height,
+                output_dir=output_dir, field_name=field,
+                hst_filters=args.hst_filters,
+                time_baseline_days=args.time_baseline,
+                obs_date_min=args.obs_date_min,
+                obs_date_max=args.obs_date_max,
+                telescope=_tel,
+                instruments=args.instruments,
+                lib_dir=Path(args.lib_dir),
+                gaia_df=gaia_df,
+                field_ids=_parse_field_ids(args.field_ids),
+                quiet=args.quiet,
+                force_redownload=args.force_redownload_hst,
+                mast_refresh_days=args.mast_refresh_days,
+                skip_mast_download=args.skip_mast_download,
+                n_processes=args.n_processes,
+                extra_pointings=_extra_pt,
+                delve_csv_path=delve_csv_path if _tel == 'HST' else None,
+                include_recent=args.include_proprietary,
+                target_name=args.target_name,
+                **_tel_opts[_tel],
+            )
+
+    # Image product suffix per telescope (Steps 3+ read the images by this suffix)
+    _im_type_of = {'HST': args.hst_im_type, 'JWST': args.jwst_im_type}
+    _im_type_first = _im_type_of[args.telescope]
+    # Positional systematics floor per telescope, in each detector's own pixels
+    # d4k-jwst merge: a per-telescope dict only when the field has JWST images (HST-only runs pass the float, as before);
+    # the JWST floor defaults to the HST one (--bp3m_pos_err_floor)
+    if args.jwst_pos_err_floor is None:
+        args.jwst_pos_err_floor = args.bp3m_pos_err_floor
+    _pos_err_floor_by_tel = ({'HST': args.bp3m_pos_err_floor, 'JWST': args.jwst_pos_err_floor}
+                             if (output_dir / field / 'JWST' / 'mastDownload' / 'JWST').is_dir() else args.bp3m_pos_err_floor)
 
     # Read manifest of selected obsids written by step 2 (persists across runs)
     import json as _json
@@ -1590,9 +1749,9 @@ def main():
         _mast_root = _hst_dir / "mastDownload" / args.telescope.upper()
         _scanned_failed: dict[str, str] = {}
         for _oid in list(_selected_obsids):
-            _flc = _mast_root / _oid / f"{_oid}_{args.hst_im_type.lstrip('_')}.fits"
+            _flc = _mast_root / _oid / f"{_oid}_{_im_type_first.lstrip('_')}.fits"
             if _flc.exists():
-                _reason = _cet(_flc)
+                _reason = _cet(_flc, args.telescope)
                 if _reason:
                     _scanned_failed[_oid] = _reason
         if _scanned_failed:
@@ -1626,10 +1785,10 @@ def main():
         _sel = list(_selected_obsids or [])
         _added = []
         for _d in sorted(_mast_root2.glob('*')) if _mast_root2.exists() else []:
-            _flc = _d / f"{_d.name}_{args.hst_im_type.lstrip('_')}.fits"
+            _flc = _d / f"{_d.name}_{_im_type_first.lstrip('_')}.fits"
             if _d.name in _sel or _d.name in _failed_set or not _flc.exists():
                 continue
-            if _cet2(_flc):
+            if _cet2(_flc, args.telescope):
                 continue
             _sel.append(_d.name); _added.append(_d.name)
         if _added:
@@ -1652,6 +1811,32 @@ def main():
     _bp3m_images = args.bp3m_images
     if _bp3m_images is None and not args.bp3m_all_images and _selected_obsids is not None:
         _bp3m_images = _selected_obsids
+        # joint runs: the working set is the union of every telescope's Step-2 manifest
+        for _tel in args.image_telescopes[1:]:
+            _m_tel = output_dir / field / _tel / f"{field}_selected_obsids.json"
+            try:
+                _extra = _json.loads(_m_tel.read_text()) if _m_tel.exists() else []
+            except Exception:
+                _extra = []
+            _bp3m_images = list(_bp3m_images) + [o for o in _extra if o not in set(_bp3m_images)]
+    # An explicit --bp3m_images list must never resurrect a FAILED observation (2026-10-07: an And XVII
+    # footprint subset carried four EXPTIME=0 'EXCESSIVE DOWNTIME' ACS exposures past the Step-2 filter and
+    # pypass fitted them).  Drop anything listed in any telescope's failed-observation manifest.
+    if args.bp3m_images is not None and _bp3m_images:
+        _failed_all: dict = {}
+        for _tel in args.image_telescopes:
+            _fm = output_dir / field / _tel / f"{field}_failed_obsids.json"
+            try:
+                _fj = _json.loads(_fm.read_text()) if _fm.exists() else {}
+                _failed_all.update(_fj if isinstance(_fj, dict) else {o: 'failed' for o in _fj})
+            except Exception:
+                pass
+        _drop = [o for o in _bp3m_images if o in _failed_all]
+        if _drop:
+            print(f"\nWARNING: --bp3m_images lists {len(_drop)} failed observation(s); dropped from the working set:")
+            for _o in _drop:
+                print(f"    {_o}: {_failed_all[_o]}")
+            _bp3m_images = [o for o in _bp3m_images if o not in _failed_all]
     # _restrict is what we pass as restrict_to_obsids to every step from 3 on.
     _restrict = _bp3m_images  # may be None (→ process all on-disk images)
     if not _USE_HST:                 # 11-24 ev16 telescope mode: no HST image selection reaches any step (the HST manifest is ignored)
@@ -1691,7 +1876,7 @@ def main():
         if not _obsid_to_instdet:
             # Fallback: read FITS headers.
             _mast_root = _hst_dir / "mastDownload" / args.telescope.upper()
-            _im_suffix = args.hst_im_type.lstrip('_') + '.fits'
+            _im_suffix = _im_type_first.lstrip('_') + '.fits'
             for _oid in _restrict:
                 _flc_path = _mast_root / _oid / f"{_oid}_{_im_suffix}"
                 if _flc_path.exists():
@@ -1794,26 +1979,37 @@ def main():
     print(f'  Gaia field modes requirement: {_gm_require_modes("bp3m_run")}')     # 11-30 (user): hard error if missing
 
     # ── Step 3: PSF fitting ───────────────────────────────────────────────────
+    # One pass per telescope (same pypass engine; JWST io layer in pypass.io).  The
+    # first telescope uses the resolved working set; any further telescope its own
+    # Step-2 manifest.
+    def _manifest_obsids(_tel: str):
+        _m = output_dir / field / _tel / f"{field}_selected_obsids.json"
+        try:
+            return _json.loads(_m.read_text()) if _m.exists() else None
+        except Exception:
+            return None
+
     if not args.skip_psf:
         from bp3m.pipeline.psf_fitting import run_psf_fitting
-        run_psf_fitting(
-            output_dir=output_dir, field_name=field,
-            lib_dir=Path(args.lib_dir),
-            telescope=args.telescope,
-            im_type=args.hst_im_type,
-            n_processes=args.n_processes_psf,
-            verbose=not args.quiet,
-            force_refit=args.force_refit_psf,
-            clean_psf=args.clean_psf,
-            apply_psf_delta=args.apply_psf_delta,
-            n_psf_iter=args.n_psf_iter,
-            parallel=not args.single_image,
-            fmin=args.fmin, fmin_thresh=args.fmin_thresh, mag_st_max=args.mag_st_max, hmin=args.hmin,
-            n_passes=args.n_passes, n_discovery_passes=args.n_discovery_passes,
-            max_iter_fit=args.psf_max_iter,
-            sat_threshold=args.sat_threshold, conc_limit=args.conc_limit,
-            restrict_to_obsids=_restrict,
-        )
+        for _tel in args.image_telescopes:
+            run_psf_fitting(
+                output_dir=output_dir, field_name=field,
+                lib_dir=Path(args.lib_dir),
+                telescope=_tel,
+                im_type=_im_type_of[_tel],
+                n_processes=args.n_processes_psf,
+                verbose=not args.quiet,
+                force_refit=args.force_refit_psf,
+                clean_psf=args.clean_psf,
+                apply_psf_delta=args.apply_psf_delta,
+                n_psf_iter=args.n_psf_iter,
+                parallel=not args.single_image,
+                fmin=args.fmin, fmin_thresh=args.fmin_thresh, mag_st_max=args.mag_st_max, hmin=args.hmin,
+                n_passes=args.n_passes, n_discovery_passes=args.n_discovery_passes,
+                max_iter_fit=args.psf_max_iter,
+                sat_threshold=args.sat_threshold, conc_limit=args.conc_limit,
+                restrict_to_obsids=_restrict if _tel == args.telescope else _manifest_obsids(_tel),
+            )
 
     if args.reclassify_stars:
         from bp3m.pipeline.psf_fitting import reclassify_psf_catalogs
@@ -1840,32 +2036,35 @@ def main():
         )
 
     # ── Step 4: Cross-matching ────────────────────────────────────────────────
+    # One pass per telescope.  The learned GDC correction model is HST-only: JWST
+    # images are matched on their Anderson GDC positions alone.
     if not args.skip_crossmatch:
         from bp3m.pipeline.cross_match import run_cross_match
-        run_cross_match(
-            pos_corr_model=args.pos_corr_model,
-            output_dir=output_dir, field_name=field,
-            telescope=args.telescope,
-            im_type=args.hst_im_type,
-            n_processes=args.n_processes,
-            hst_pix_floor=args.cross_match_pix_floor,
-            min_matches=args.min_matches,
-            max_mag_diff=args.max_mag_diff,
-            scale_sweep=args.scale_sweep,
-            discovery_max_offset=args.discovery_max_offset,
-            use_resid_floor=args.auto_resid_floor,
-            force_rematch=args.force_rematch,
-            restrict_to_obsids=_restrict,
-            lib_dir=Path(args.lib_dir) if args.lib_dir else None,
-            run_qso_vetting=False,
-            force_validate=getattr(args, 'force_validate', False),
-            group_pass=not getattr(args, 'no_xmatch_group_pass', False),
-            force_group_pass=getattr(args, 'force_xmatch_group_pass', False),
-            prior_sigma_rot_deg=args.prior_sigma_rot_deg,
-            prior_sigma_scale=args.prior_sigma_scale,
-            prior_sigma_skew=args.prior_sigma_skew,
-            init_resid_max=args.xmatch_init_resid_max,
-        )
+        for _tel in args.image_telescopes:
+            run_cross_match(
+                pos_corr_model=args.pos_corr_model if _tel == 'HST' else None,
+                output_dir=output_dir, field_name=field,
+                telescope=_tel,
+                im_type=_im_type_of[_tel],
+                n_processes=args.n_processes,
+                hst_pix_floor=args.cross_match_pix_floor,
+                min_matches=args.min_matches,
+                max_mag_diff=args.max_mag_diff,
+                scale_sweep=args.scale_sweep,
+                discovery_max_offset=args.discovery_max_offset,
+                use_resid_floor=args.auto_resid_floor,
+                force_rematch=args.force_rematch,
+                restrict_to_obsids=_restrict if _tel == args.telescope else _manifest_obsids(_tel),
+                lib_dir=Path(args.lib_dir) if args.lib_dir else None,
+                run_qso_vetting=False,
+                force_validate=getattr(args, 'force_validate', False),
+                group_pass=not getattr(args, 'no_xmatch_group_pass', False),
+                force_group_pass=getattr(args, 'force_xmatch_group_pass', False),
+                prior_sigma_rot_deg=args.prior_sigma_rot_deg,
+                prior_sigma_scale=args.prior_sigma_scale,
+                prior_sigma_skew=args.prior_sigma_skew,
+                init_resid_max=args.xmatch_init_resid_max,
+            )
 
     # ── 11-28 (A1 A/B finding): --skip_crossmatch reuses the existing matches -- compare their cross-match settings with
     # the ones this run would use (per image; recorded in run_config, loud WARNING; NOT an error: reusing matches is a
@@ -2118,18 +2317,29 @@ def main():
             # fully loading EVERY directory on disk to build a name list (M31: 13,716 dirs, ~1 h per rerun) --
             # is kept for --indv_discover_all_disk / --bp3m_all_images (user wants on-disk discovery).
             _defer_load = (_bp3m_images is not None and not args.indv_discover_all_disk)
+            # image dirs are looked up in every telescope root ({field}/HST/..., {field}/JWST/...;
+            # 2026-10-11: JWST frames get indv fits + GDC label exports exactly like HST images)
+            from bp3m.data_loader_flc import find_image_dir as _find_dir_ix, _image_file as _img_file_ix, \
+                _catalog_file as _cat_file_ix
             if _defer_load:
-                _hst_root_ix = output_dir / field / 'HST' / 'mastDownload' / 'HST'
                 # no matched_gaia.csv -> no Gaia stars -> the full loader would have skipped it too
+                def _pooled_prealign(_n):
+                    # zero-star NIRCam SCA placed by the exposure-level cross-match (xmatch_exposure): fitted in its exposure unit
+                    try:
+                        _pp = _find_dir_ix(output_dir / field, _n) / 'transformation_prealign.csv'
+                        return _pp.exists() and 'jwst_exposure_pooled' in _pp.read_text()
+                    except Exception:
+                        return False
                 _indv_names = [n for n in sorted(set(_bp3m_images))
-                               if __import__('bp3m.match_files', fromlist=['path']).path(_hst_root_ix / n, 'matched').exists()]
+                               if __import__('bp3m.match_files', fromlist=['path']).path(_find_dir_ix(output_dir / field, n), 'matched').exists()
+                               or (not args.no_indv_exposure_joint and _pooled_prealign(n))]
                 _imgs_all, _spi_all = {}, {}
                 if args.restrict_filters or args.restrict_instdet:
                     from astropy.io import fits as _fits_ix
                     from bp3m.data_loader_flc import _get_filter as _gf_ix
                     for _n in _indv_names:
                         try:
-                            _h0 = _fits_ix.getheader(str(_hst_root_ix / _n / f'{_n}_flc.fits'), 0)
+                            _h0 = _fits_ix.getheader(str(_img_file_ix(_find_dir_ix(output_dir / field, _n), _n)), 0)
                             _imgs_all[_n] = {'filter': _gf_ix(_h0), 'instrument': str(_h0.get('INSTRUME', '')).strip(),
                                              'detector': str(_h0.get('DETECTOR', '')).strip()}
                         except Exception:
@@ -2138,9 +2348,14 @@ def main():
                       f"(data loaded later only for images that need fitting; --indv_discover_all_disk for all on-disk)")
             else:
                 _imgs_all, _spi_all, _gaia_all = load_image_data_flc(
-                    output_dir, field, pos_err_floor=args.bp3m_pos_err_floor,
-                    gaia_csv=gaia_csv_path)
+                    output_dir, field, pos_err_floor=_pos_err_floor_by_tel,
+                    gaia_csv=gaia_csv_path, n_processes=args.n_processes)
                 _, _indv_names, _ = build_index_maps(_spi_all, _gaia_all)
+                if not args.no_indv_exposure_joint:
+                    # zero-star NIRCam SCAs placed by the exposure-level cross-match (prealign_only, xmatch_exposure) join
+                    # their exposure unit: the exposure link prior gives them their geometry
+                    _indv_names = sorted(set(_indv_names) | {n for n, m in _imgs_all.items() if m.get('prealign_only') and n.lower().startswith('jw')
+                                                             and 'nrc' in n.lower()})
 
             if _bp3m_images is not None:
                 _req = set(_bp3m_images)
@@ -2160,8 +2375,18 @@ def main():
                         _imgs_all[n].get('detector', '')).upper() in _kid
                 ]
             if args.bp3m_min_stars > 0 and not _defer_load:
+                # per exposure UNIT for NIRCam SCAs (fitted together, 2026-10-23), per frame otherwise
+                from bp3m.jwst_links import parse_jwst_name as _pjn0
+                def _ukey0(_n):
+                    _p = _pjn0(_n) if not args.no_indv_exposure_joint else None
+                    return _p['exposure'] if (_p is not None and _p['det'].startswith('nrc')) else None
+                _ustars0 = {}
+                for _n in _indv_names:
+                    _k = _ukey0(_n)
+                    if _k is not None:
+                        _ustars0[_k] = _ustars0.get(_k, 0) + len(_spi_all.get(_n, []))
                 _indv_names = [n for n in _indv_names
-                               if len(_spi_all[n]) >= args.bp3m_min_stars]
+                               if (_ustars0[_ukey0(n)] if _ukey0(n) is not None else len(_spi_all.get(n, []))) >= args.bp3m_min_stars]
 
             _indv_root = output_dir / field / (args.indv_results_name or "BP3M_indv_results")
 
@@ -2179,7 +2404,7 @@ def main():
                 --use_indv_outputs can verify the joint fit sees the same
                 cross-match outputs (md5, not mtime heuristics)."""
                 import hashlib as _hl
-                _m = __import__('bp3m.match_files', fromlist=['path']).path(output_dir / field / 'HST' / 'mastDownload' / 'HST' / _img_name, 'matched')
+                _m = __import__('bp3m.match_files', fromlist=['path']).path(_find_dir_ix(output_dir / field, _img_name), 'matched')   # d4k-jwst: HST dir as before, JWST dirs too
                 _cfg_mf = {'matched_gaia_file': str(_m)}
                 _cfg = {'indv_fit_version': INDV_FIT_VERSION, 'gaia_csv_md5': _gaia_md5,
                         'indv_run_kw': _indv_kw, 'indv_run_kw_sha': _indv_kw_sha,     # 11-28 (A2): full cache key
@@ -2193,7 +2418,7 @@ def main():
                     _cfg['matched_gaia_mtime'] = _m.stat().st_mtime
                 # distortion table behind the catalogue's x_gdc/y_gdc
                 from bp3m.pipeline.cross_match import catalog_gdc_id as _cgid
-                _cat = _m.parent / f'{_img_name}_flc_catalog.fits'
+                _cat = _cat_file_ix(_m.parent, _img_name) or (_m.parent / f'{_img_name}_flc_catalog.fits')
                 _cfg['gdc_id'] = _cgid(_cat)
                 try:
                     from astropy.io import fits as _fits
@@ -2234,6 +2459,9 @@ def main():
                 prior_sigma_scale=args.prior_sigma_scale,
                 prior_sigma_skew=args.prior_sigma_skew,
                 prior_sigma_pointing=args.prior_sigma_pointing,
+                jwst_link=args.jwst_link,
+                jwst_link_sigma_module_mas=args.jwst_link_sigma_module_mas,
+                jwst_link_sigma_visit_mas=args.jwst_link_sigma_visit_mas,
                 inflate_alpha_max=args.inflate_alpha_max,
                 influence_k=args.influence_k,
                 influence_floor_sr=args.influence_floor_sr,
@@ -2242,7 +2470,7 @@ def main():
                 verbose_tests=args.verbose_tests,
                 use_two_tier=args.two_tier,
                 no_align_prior=args.no_align_prior,
-                pos_err_floor=args.bp3m_pos_err_floor,
+                pos_err_floor=_pos_err_floor_by_tel,
                 plot_residuals=args.plot_residuals,
                 plot_influence=args.plot_influence,
                 gaia_csv=gaia_csv_path,
@@ -2354,20 +2582,43 @@ def main():
             if _defer_load and _indv_names:
                 # full data load ONLY for images that will be fitted; same cuts as the old discovery
                 _imgs_all, _spi_all, _gaia_all = load_image_data_flc(
-                    output_dir, field, pos_err_floor=args.bp3m_pos_err_floor,
-                    gaia_csv=gaia_csv_path, restrict_images=set(_indv_names))
+                    output_dir, field, pos_err_floor=_pos_err_floor_by_tel,
+                    gaia_csv=gaia_csv_path, restrict_images=set(_indv_names),
+                    n_processes=args.n_processes)
                 _, _loaded, _ = build_index_maps(_spi_all, _gaia_all)
                 _loaded = set(_loaded)
                 _n_before = len(_indv_names)
-                _indv_names = [n for n in _indv_names if n in _loaded
-                               and (args.bp3m_min_stars <= 0 or len(_spi_all[n]) >= args.bp3m_min_stars)]
+                # --bp3m_min_stars applies to the exposure UNIT for NIRCam SCAs (2026-10-23: the SCAs of one exposure are
+                # fitted together; a 1-star SCA is constrained by its siblings), per frame otherwise
+                from bp3m.jwst_links import parse_jwst_name as _pjn
+                def _unit_key(_n):
+                    _p = _pjn(_n) if not args.no_indv_exposure_joint else None
+                    return _p['exposure'] if (_p is not None and _p['det'].startswith('nrc')) else None
+                _unit_stars = {}
+                for _n in _indv_names:
+                    _k = _unit_key(_n)
+                    if _k is not None:
+                        _unit_stars[_k] = _unit_stars.get(_k, 0) + len(_spi_all.get(_n, []))
+                _indv_names = [n for n in _indv_names if (n in _loaded or (_unit_key(n) is not None and n in _imgs_all))
+                               and (args.bp3m_min_stars <= 0
+                                    or (_unit_stars[_unit_key(n)] if _unit_key(n) is not None else len(_spi_all.get(n, []))) >= args.bp3m_min_stars)]
                 if len(_indv_names) < _n_before:
                     print(f"  {_n_before - len(_indv_names)} image(s) dropped after loading "
                           f"(no usable Gaia stars or < --bp3m_min_stars)")
 
             from datetime import datetime as _dt
+            _units = _indv_units(_indv_names, output_dir / field, exposure_joint=not args.no_indv_exposure_joint)
+            _n_units = len(_units); _n_joint = sum(1 for _u in _units if len(_u) > 1)
+            for _u in _units:
+                for _n_ in _u:
+                    if _n_ not in _cfg_map:
+                        _cfg_map[_n_] = _indv_extra_cfg(_n_)
+            _indv_names = [_n_ for _u in _units for _n_ in _u]
+            if _n_joint:
+                print(f"  Exposure-joint indv: {_n_joint} NIRCam exposure(s) fitted as one solve each "
+                      f"({sum(len(_u) for _u in _units if len(_u) > 1)} SCAs, link prior '{args.jwst_link}'); --no_indv_exposure_joint for per-SCA fits")
             _n_total = len(_indv_names)
-            _n_proc = max(1, min(args.n_processes, max(_n_total, 1)))
+            _n_proc = max(1, min(args.n_processes, max(_n_units, 1)))
             print("\n" + "─"*50)
             print(f"Individual image fitting: {_n_total} images "
                   f"({_n_proc} process{'es' if _n_proc > 1 else ''})")
@@ -2377,6 +2628,20 @@ def main():
             print("─"*50, flush=True)
 
             _n_ok, _n_fail, _n_done = 0, 0, 0
+
+            # JWST indv campaigns plot a sample of frames (--indv_jwst_plot_every); HST unchanged
+            _kw_noplot = dict(_run_kw, no_plots=True)
+            _jw_names = [n for n in _indv_names
+                         if str(_imgs_all.get(n, {}).get('telescope', '')).upper() == 'JWST'
+                         or n.lower().startswith('jw')]
+            _every = args.indv_jwst_plot_every
+            _jw_noplot = {n for _k, n in enumerate(_jw_names) if _every <= 0 or _k % _every != 0}
+            if _jw_noplot and not args.no_plots:
+                print(f"  Diagnostic plots for {len(_jw_names) - len(_jw_noplot)}/{len(_jw_names)} JWST frame(s) "
+                      f"(--indv_jwst_plot_every {_every})")
+
+            def _kw_for(_img):
+                return _kw_noplot if _img in _jw_noplot else _run_kw
 
             def _indv_report(_res):
                 _img_r, _err, _n_fit, _n_astrom, _n_det, _dt_s = _res
@@ -2404,34 +2669,32 @@ def main():
                 # xmatch hang).  Memory is recycled by rebuilding the whole
                 # pool every _BATCH images instead.
                 _BATCH = 300
-                for _b0 in range(0, _n_total, _BATCH):
-                    _batch = _indv_names[_b0:_b0 + _BATCH]
+                for _b0 in range(0, _n_units, _BATCH):
+                    _batch = _units[_b0:_b0 + _BATCH]
                     with ProcessPoolExecutor(
                             max_workers=min(_n_proc, len(_batch)),
                             mp_context=_mp.get_context("forkserver"),
                             initializer=_indv_pool_init,
                             initargs=({k: os.environ.get(k) for k in ('BP3M_XMATCH_PARAMS', 'BP3M_XMATCH_PARAMS_FIELD',
                                                                       'BP3M_MATCH_RECORD', 'BP3M_LEGACY_MATCH_FILES')},)) as _ex:
-                        _futs = {_ex.submit(_run_indv_one, _img, _run_kw,
+                        _futs = {_ex.submit(_run_indv_unit, _u, _kw_for(_u[0]),
                                             _indv_root,
-                                            _cfg_map[_img]): _img
-                                 for _img in _batch}
+                                            {_i: _cfg_map[_i] for _i in _u}): _u
+                                 for _u in _batch}
                         for _fut in as_completed(_futs):
                             try:
-                                _res = _fut.result()
+                                _ress = _fut.result()
                             except Exception as _exc:
-                                _res = (_futs[_fut],
-                                        f"{type(_exc).__name__}: {_exc}",
-                                        -1, -1, -1, 0.0)
-                            _n_done += 1
-                            if _indv_report(_res):
-                                _n_ok += 1
-                            else:
-                                _n_fail += 1
+                                _ress = [(_i, f"{type(_exc).__name__}: {_exc}", -1, -1, -1, 0.0) for _i in _futs[_fut]]
+                            for _res in _ress:
+                                _n_done += 1
+                                if _indv_report(_res):
+                                    _n_ok += 1
+                                else:
+                                    _n_fail += 1
             else:
-                for _img in _indv_names:
-                    _res = _run_indv_one(_img, _run_kw, _indv_root,
-                                         _cfg_map[_img])
+                for _u in _units:
+                  for _res in _run_indv_unit(_u, _kw_for(_u[0]), _indv_root, {_i: _cfg_map[_i] for _i in _u}):
                     _n_done += 1
                     if _indv_report(_res):
                         _n_ok += 1
@@ -2508,6 +2771,9 @@ def main():
                 prior_sigma_scale=args.prior_sigma_scale,
                 prior_sigma_skew=args.prior_sigma_skew,
                 prior_sigma_pointing=args.prior_sigma_pointing,
+                jwst_link=args.jwst_link,
+                jwst_link_sigma_module_mas=args.jwst_link_sigma_module_mas,
+                jwst_link_sigma_visit_mas=args.jwst_link_sigma_visit_mas,
                 inflate_alpha_max=args.inflate_alpha_max,
                 influence_k=args.influence_k,
                 influence_floor_sr=args.influence_floor_sr,
@@ -2516,7 +2782,7 @@ def main():
                 verbose_tests=args.verbose_tests,
                 use_two_tier=args.two_tier,
                 no_align_prior=args.no_align_prior,
-                pos_err_floor=args.bp3m_pos_err_floor,
+                pos_err_floor=_pos_err_floor_by_tel,
                 use_indv_outputs=args.use_indv_outputs,
                 indv_results_name=args.indv_results_name,
                 test_hysteresis_delta=args.test_hysteresis_delta,
@@ -2616,6 +2882,9 @@ def main():
                 prior_sigma_scale=args.prior_sigma_scale,
                 prior_sigma_skew=args.prior_sigma_skew,
                 prior_sigma_pointing=args.prior_sigma_pointing,
+                jwst_link=args.jwst_link,
+                jwst_link_sigma_module_mas=args.jwst_link_sigma_module_mas,
+                jwst_link_sigma_visit_mas=args.jwst_link_sigma_visit_mas,
                 inflate_alpha_max=args.inflate_alpha_max,
                 influence_k=args.influence_k,
                 influence_floor_sr=args.influence_floor_sr,
@@ -2624,7 +2893,7 @@ def main():
                 verbose_tests=args.verbose_tests,
                 use_two_tier=args.two_tier,
                 no_align_prior=args.no_align_prior,
-                pos_err_floor=args.bp3m_pos_err_floor,
+                pos_err_floor=_pos_err_floor_by_tel,
                 use_indv_outputs=args.use_indv_outputs,
                 indv_results_name=args.indv_results_name,      # 11-28 (A1): the named indv folder (was always the default)
                 extra_run_config={**({'skip_crossmatch_audit': _xm_audit} if _xm_audit is not None else {}),

@@ -232,6 +232,18 @@ def _make_pair_coupling_inv(meta_hi, poly_order=1,
     return C_pair_inv
 
 
+def _make_link_coupling_inv(meta, sigmas: dict, poly_order=1, n_chip=0):
+    """C_link_inv (N_R x N_R) for a JWST exposure/visit link (bp3m.jwst_links): the DEVIATION of a
+    linked frame from its group mean ~ N(0, Sigma) in (rotation, scale, on/off skew, Δα0, Δδ0);
+    poly / chip terms uncoupled.  Same construction as the hi/lo chip-pair prior, linearised at
+    this frame's own header rotation (the detectors of a visit differ by < 1 deg, so the J mismatch
+    between partners is negligible against the widths)."""
+    return _make_pair_coupling_inv(meta, poly_order,
+                                   sigma_pair_rot_deg=sigmas['rot_deg'], sigma_pair_scale=sigmas['scale'],
+                                   sigma_pair_skew=sigmas['skew'], sigma_pair_pointing=sigmas['pointing_mas'],
+                                   n_chip=n_chip)
+
+
 # ── Option-5 health gate + backstop ceiling on the adaptive thresholds ───────
 #
 # _adapt_thresh returns p50 + k*(p50-p16), floored but otherwise UNCAPPED, so a
@@ -400,11 +412,12 @@ class BP3MSolver:
                  star_id_to_idx, image_names, star_in_image,
                  poly_order=1, exclude_2p_from_alignment=False,
                  prior_sigma_rot_deg=None, prior_sigma_scale=None,
-                 prior_sigma_skew=None, prior_sigma_pointing=None,
+                 prior_sigma_skew=None, prior_sigma_pointing=None, prior_sigma_skew_hst_only=False,
                  prior_sigma_pair_rot_deg=None, prior_sigma_pair_scale=None,
                  prior_sigma_pair_skew=None, prior_sigma_pair_pointing=None,
                  use_pair_prior=False, prior_sigma_poly_px=None,
                  fit_chip_offset=False, prior_sigma_chip_px=None,
+                 jwst_link='visit', jwst_link_sigma_module_mas=None, jwst_link_sigma_visit_mas=None,
                  fit_epoch_distortion=False, epoch_dist_order=3,
                  epoch_gap_days=180.0, epoch_dist_sigma_mas=10.0,
                  epoch_breaks=None, epoch_dist_min_images=3,
@@ -439,6 +452,9 @@ class BP3MSolver:
         self._sigma_rot_deg_cli       = prior_sigma_rot_deg
         self._sigma_scale_cli         = prior_sigma_scale
         self._sigma_skew_cli          = prior_sigma_skew
+        # True when prior_sigma_skew came from a learned HST correction model (run_alignment): non-HST
+        # images keep their per-instrument skew width (the model never corrects their positions).
+        self._sigma_skew_hst_only     = bool(prior_sigma_skew_hst_only)
         self._sigma_pointing_cli      = prior_sigma_pointing
         self._sigma_poly_px_cli       = prior_sigma_poly_px
         self._sigma_pair_rot_deg_cli  = prior_sigma_pair_rot_deg
@@ -455,6 +471,14 @@ class BP3MSolver:
         self._prior_sigma_pair_scale    = prior_sigma_pair_scale    if prior_sigma_pair_scale    is not None else _SIGMA_PAIR_SCALE
         self._prior_sigma_pair_skew     = prior_sigma_pair_skew     if prior_sigma_pair_skew     is not None else _SIGMA_PAIR_SKEW
         self._prior_sigma_pair_pointing = prior_sigma_pair_pointing if prior_sigma_pair_pointing is not None else _SIGMA_PAIR_POINTING
+        # JWST exposure / visit linking (bp3m.jwst_links): coupling prior on the deviations of the
+        # detectors of one visit (module level tight, visit level loose); 'none' disables it.
+        self._jwst_link = str(jwst_link or 'none').lower()
+        self._jwst_link_sigma_module_mas = jwst_link_sigma_module_mas
+        self._jwst_link_sigma_visit_mas  = jwst_link_sigma_visit_mas
+        self._link_pairs: list = []          # (i, j, C_link/n, r_prior_i - r_prior_j)
+        self._link_groups: list = []
+        self._linked_images: set = set()     # never demoted to astrometry-only / frozen r
 
         self.images = images
         self.stars_per_image = stars_per_image
@@ -682,6 +706,8 @@ class BP3MSolver:
                   f"(outside the calibration domain) -> untrusted, diffuse prior")
         self.gaia_g  = g["gmag"].to_numpy(float)
         self.gaia_n_hst_used = np.zeros(len(self.gaia_g)).astype(int)
+        # per-telescope detection counts (HST / JWST), same bookkeeping as gaia_n_hst_used
+        self.gaia_n_used_by_tel: dict = {}
         self.gaia_ra  = g["ra"].to_numpy(float)
         self.gaia_dec = g["dec"].to_numpy(float)
         self.gaia_time  = Time(g["Gaia_time"].fillna(_gr.current().ref_epoch).to_numpy(float),format='jyear',scale='tcb')
@@ -1078,6 +1104,18 @@ class BP3MSolver:
 
     # ── Geometry precomputation ────────────────────────────────────────────────
 
+    def _count_used(self, img, star_idx):
+        """Count one used detection per star in *img*: total (gaia_n_hst_used, the
+        historical name) and per telescope (gaia_n_used_by_tel['HST'|'JWST'], from the
+        loader's meta['telescope']; per-telescope columns in stellar_astrometry.csv and
+        telescope-coloured result plots, user 2026-10-07)."""
+        self.gaia_n_hst_used[star_idx] += 1
+        tel = str(self.images[img].get('telescope', 'HST')).upper()
+        arr = self.gaia_n_used_by_tel.get(tel)
+        if arr is None:
+            arr = self.gaia_n_used_by_tel[tel] = np.zeros(len(self.gaia_n_hst_used), dtype=int)
+        arr[star_idx] += 1
+
     def _precompute_geometry(self):
         """
         For each image, precompute all star-level geometric quantities that
@@ -1086,19 +1124,22 @@ class BP3MSolver:
         print("Precomputing geometry...")
         self._img_data = {}
 
-        self.gaia_n_hst_used[:] = 0
+        self.gaia_n_hst_used[:] = 0; self.gaia_n_used_by_tel = {}
 
         for img in self.image_names:
             meta  = self.images[img]
             df    = self.stars_per_image[img]
             mask  = df["Gaia_id"].isin(self.star_id_to_idx)
             df    = df[mask].copy().reset_index(drop=True)
-            if len(df) == 0:
+            if len(df) == 0 and not meta.get("prealign_only", False):
                 self._img_data[img] = None
                 continue
+            # prealign-only JWST frame (data_loader_flc, 2026-10-07): n = 0 — the entry is built with empty
+            # arrays so the header prior and the visit link coupling (bp3m.jwst_links) define its
+            # transformation; _solve_one_pass adds no data terms for n == 0.
 
             n = len(df)
-            sidx = np.array([self.star_id_to_idx[gid] for gid in df["Gaia_id"]])
+            sidx = np.array([self.star_id_to_idx[gid] for gid in df["Gaia_id"]], dtype=int)
 
             ra0, dec0 = meta["ra0"], meta["dec0"]
             # Initialize rolling tangent-point accumulator (reset each fit call)
@@ -1202,7 +1243,8 @@ class BP3MSolver:
                 meta, poly_order=self.poly_order,
                 sigma_rot_deg  = None if _gr_own else self._sigma_rot_deg_cli,
                 sigma_scale    = None if _gr_own else self._sigma_scale_cli,
-                sigma_skew     = None if _gr_own else self._sigma_skew_cli,
+                sigma_skew     = (None if _gr_own or (self._sigma_skew_hst_only and meta.get("telescope", "HST") != "HST")
+                                  else self._sigma_skew_cli),      # JWST merge: an HST-only skew width never applies to JWST
                 # per-image override (v2 visit prealign: pointing known from the visit siblings)
                 sigma_pointing = meta.get("sigma_pointing_override", None if _gr_own else self._sigma_pointing_cli),
                 sigma_poly_px  = getattr(self, '_sigma_poly_px_cli', None),
@@ -1250,7 +1292,7 @@ class BP3MSolver:
                     print(f"    {img}: rejected {n_rej}/{n_before} stars with "
                           f"initial residual > {_INIT_RESID_CLIP_PX:.0f} px")
 
-            self.gaia_n_hst_used[sidx[good_for_fitting]] += 1
+            self._count_used(img, sidx[good_for_fitting])
 
             _em = None
             if getattr(self, 'n_em', 0) and 'em_dx_0' in df.columns:
@@ -1473,6 +1515,46 @@ class BP3MSolver:
                       f"skew={self._prior_sigma_pair_skew}, "
                       f"point={self._prior_sigma_pair_pointing}mas)")
 
+        # ── JWST exposure / visit links (bp3m.jwst_links) ───────────────────────
+        self._link_pairs, self._link_groups, self._linked_images = [], [], set()
+        if self._jwst_link != 'none':
+            from .jwst_links import link_groups as _link_groups
+            self._link_groups = _link_groups(self.image_names, self.images, level=self._jwst_link,
+                                             sigma_module_mas=self._jwst_link_sigma_module_mas,
+                                             sigma_visit_mas=self._jwst_link_sigma_visit_mas)
+            n_pairs = 0
+            for grp in self._link_groups:
+                mem = [i for i in grp['members'] if self._img_data.get(self.image_names[i]) is not None]
+                if len(mem) < 2:
+                    continue
+                n_m = len(mem)
+                for a_i in range(n_m):
+                    i = mem[a_i]; d_i = self._img_data[self.image_names[i]]
+                    C_i = _make_link_coupling_inv(self.images[self.image_names[i]], grp['sigmas'],
+                                                  self.poly_order, self.N_CHIP) / n_m
+                    for j in mem[a_i + 1:]:
+                        d_j = self._img_data[self.image_names[j]]
+                        self._link_pairs.append((i, j, C_i, d_i['r_prior'] - d_j['r_prior']))
+                        n_pairs += 1
+                self._linked_images.update(self.image_names[i] for i in mem)
+            if self._link_groups:
+                n_mod = sum(g['level'] == 'module' for g in self._link_groups)
+                n_vis = sum(g['level'] == 'visit' for g in self._link_groups)
+                n_exp = sum(g['level'] == 'exposure' for g in self._link_groups)
+                if n_exp:
+                    from .jwst_links import LINK_SIGMAS as _LSE
+                    print(f"  JWST exposure link prior: {n_exp} exposure group(s); sigma_point {_LSE['exposure']['pointing_mas']:g} mas, "
+                          f"rot/scale/skew {_LSE['exposure']['rot_deg']:g} deg / {_LSE['exposure']['scale']:g} / {_LSE['exposure']['skew']:g}")
+                from .jwst_links import LINK_SIGMAS as _LS
+                sm = self._jwst_link_sigma_module_mas if self._jwst_link_sigma_module_mas is not None else _LS['module']['pointing_mas']
+                sv = self._jwst_link_sigma_visit_mas if self._jwst_link_sigma_visit_mas is not None else _LS['visit']['pointing_mas']
+                print(f"  JWST link prior ({self._jwst_link}): {n_mod} visit x module group(s)"
+                      + (f" + {n_vis} visit group(s)" if n_vis else "")
+                      + f", {len(self._linked_images)} frames, {n_pairs} pairs; sigma_point module={sm:g} mas"
+                      + (f", visit={sv:g} mas" if n_vis else "")
+                      + f"; rot/scale/skew {_LS['module']['rot_deg']:g} deg / {_LS['module']['scale']:g} / {_LS['module']['skew']:g} (module)")
+                print("    linked frames are never demoted to astrometry-only (their r follows the group)")
+
     def _euclid_group_members(self):
         """Euclid exposure groups (BP3M_EUCLID_GROUP_SIGMA="rot_deg,scale,skew,pointing_mas"): all quadrant images of one
         Euclid exposure (meta ground_survey euclid*, same expnum; pseudo-pixels in the exposure frame with BP3M_EUCLID_EXPFRAME=1).
@@ -1666,7 +1748,7 @@ class BP3MSolver:
         import astropy.units as u
         from astropy.time import Time
 
-        self.gaia_n_hst_used[:] = 0
+        self.gaia_n_hst_used[:] = 0; self.gaia_n_used_by_tel = {}
         nr = self.N_R
         for j_idx, img in enumerate(self.image_names):
             d = self._img_data.get(img)
@@ -1680,7 +1762,7 @@ class BP3MSolver:
             use_astrom = d.get("use_for_astrom", use_align)
             n       = d["n"]
 
-            self.gaia_n_hst_used[sidx[use_align | use_astrom]] += 1
+            self._count_used(img, sidx[use_align | use_astrom])
 
             pscale   = meta["orig_pixel_scale"]
 
@@ -2051,7 +2133,7 @@ class BP3MSolver:
             # Images dropped due to insufficient non-2p alignment stars are
             # excluded entirely: no H_vv, no H_rr data, no Schur correction.
             # Still add the prior so the H_rr block is not zero.
-            if dropped:
+            if dropped or int(d.get("n", 0)) == 0:      # n == 0: prealign-only JWST frame (link prior only)
                 H_rr[cs:cs+nr, cs:cs+nr] += d["C_r_prior_inv"]
                 K_img[img] = None
                 continue
@@ -2121,6 +2203,13 @@ class BP3MSolver:
             H_rr[lo_cs:lo_cs+nr, lo_cs:lo_cs+nr] += C_cp
             H_rr[hi_cs:hi_cs+nr, lo_cs:lo_cs+nr] -= C_cp
             H_rr[lo_cs:lo_cs+nr, hi_cs:hi_cs+nr] -= C_cp
+        # ── JWST exposure / visit links: same block structure on the deviations ──
+        for i_idx, j_idx2, C_lk, _dp in self._link_pairs:
+            i_cs, j_cs = i_idx * nr, j_idx2 * nr
+            H_rr[i_cs:i_cs+nr, i_cs:i_cs+nr] += C_lk
+            H_rr[j_cs:j_cs+nr, j_cs:j_cs+nr] += C_lk
+            H_rr[i_cs:i_cs+nr, j_cs:j_cs+nr] -= C_lk
+            H_rr[j_cs:j_cs+nr, i_cs:i_cs+nr] -= C_lk
 
         # ── Invert H_vv → C_vT ────────────────────────────────────────────────
         try:
@@ -2302,6 +2391,12 @@ class BP3MSolver:
             diff = r_current[hi_cs:hi_cs+nr] - r_current[lo_cs:lo_cs+nr]
             rhs[hi_cs:hi_cs+nr] -= C_cp @ diff
             rhs[lo_cs:lo_cs+nr] += C_cp @ diff
+        # ── JWST links: pull toward the partner's current DEVIATION (r - r_prior) ──
+        for i_idx, j_idx2, C_lk, dprior in self._link_pairs:
+            i_cs, j_cs = i_idx * nr, j_idx2 * nr
+            diff = (r_current[i_cs:i_cs+nr] - r_current[j_cs:j_cs+nr]) - dprior
+            rhs[i_cs:i_cs+nr] -= C_lk @ diff
+            rhs[j_cs:j_cs+nr] += C_lk @ diff
 
         # ── Solve for Δr, then r_hat = r_current + Δr ─────────────────────────
         # Diagonal preconditioning: the (a,b,c,d) columns have scale ~2048 px
@@ -3036,7 +3131,7 @@ class BP3MSolver:
                                 self._align_demoted.discard(_img)
                                 print(f"    {_img}: re-promoted to alignment "
                                       f"({_n_fit} admitted stars)")
-                        elif _n_fit < min_align_demote:
+                        elif _n_fit < min_align_demote and _img not in self._linked_images:
                             self._align_demoted.add(_img)
                             print(f"    {_img}: only {_n_fit} alignment stars "
                                   f"— demoted to astrometry-only (r frozen)")
@@ -3634,7 +3729,7 @@ class BP3MSolver:
         resid_hst      = self.compute_residuals(r_hat, v_hat)
         _MEDIAN_CHI2_2 = 2.0 * np.log(2.0)
 
-        self.gaia_n_hst_used[:] = 0
+        self.gaia_n_hst_used[:] = 0; self.gaia_n_used_by_tel = {}
         info = []
         n_use_changed = 0
 
@@ -3878,7 +3973,7 @@ class BP3MSolver:
 
             self._img_data[img]["use_for_fit"] = np.asarray(new_use)
             use_any = new_use | new_use_astrom
-            self.gaia_n_hst_used[sidx[use_any]] += 1
+            self._count_used(img, sidx[use_any])
             n_astrom_only = int((use_any & ~new_use).sum())
             info.append((img, int(new_use.sum()), len(new_use), alpha_j, alpha_raw, n_astrom_only))
 

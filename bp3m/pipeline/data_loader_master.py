@@ -249,8 +249,11 @@ def _band_of(hst_root: Path, sub_name: str) -> str:
     base = _sub_name_to_base(sub_name)
     if base not in _BAND_CACHE:
         from astropy.io import fits
-        h = fits.getheader(hst_root / base / f"{base}_flc.fits", 0)
-        filt = next((str(h.get(k, '')).strip() for k in ('FILTER', 'FILTER1', 'FILTER2')
+        from bp3m.data_loader_flc import find_image_dir, _image_file
+        _d = find_image_dir(hst_root, base)
+        h = fits.getheader(_image_file(_d, base) or _d / f"{base}_flc.fits", 0)
+        # PUPIL covers JWST NIRISS imaging (FILTER=CLEAR, band in PUPIL)
+        filt = next((str(h.get(k, '')).strip() for k in ('FILTER', 'PUPIL', 'FILTER1', 'FILTER2')
                      if str(h.get(k, '')).strip().upper().startswith('F')), '?')
         _BAND_CACHE[base] = f"{str(h.get('DETECTOR', '?')).strip()}/{filt}"
     return _BAND_CACHE[base]
@@ -390,6 +393,7 @@ def load_master_v2(
         pos_corr_model = None
     _ensure_bp3m()
     from bp3m.data_loader_flc import _read_image_meta  # private but stable
+    from bp3m.data_loader_flc import find_image_dir, _image_file, _catalog_file
 
     data_root  = Path(data_root)
     field_dir  = data_root / field_name
@@ -697,6 +701,19 @@ def load_master_v2(
     if _BAND_SPLIT_SI:
         valid_recs = _split_recs_by_band(valid_recs, hst_root)
 
+    # v2 (2026-10-07): sibling-predicted JWST frames without a Gaia match or an epoch anchor are excluded from the
+    # solve -- they add no PM information and their 20-100 mas placement drags anchored siblings through the
+    # visit links.  BP3M_KEEP_SIBLING_FRAMES=1 keeps them (diagnostics).
+    try:
+        import os as _os
+        if _os.environ.get('BP3M_KEEP_SIBLING_FRAMES', '0') != '1':
+            from bp3m.data_loader_flc import sibling_only_images as _sib_only
+            _sib = _sib_only(field_dir)
+            if _sib:
+                print(f"  {len(_sib)} sibling-predicted JWST frame(s) without Gaia match / epoch anchor excluded from the v2 solve")
+                exclude_images = set(str(x) for x in (exclude_images or [])) | _sib
+    except Exception as _e_sib:
+        print(f"  (sibling-only frame exclusion skipped: {_e_sib})")
     if exclude_images:
         _ex = {str(x) for x in exclude_images}; kept = []; n_drop_det = 0
         for rec in valid_recs:
@@ -732,11 +749,16 @@ def load_master_v2(
                             - _override)
     except Exception:
         _prealigned = set()
+    try:        # JWST sibling-predicted frames (no Gaia match): their v1 solution refers to transformation_prealign.csv
+        from bp3m.data_loader_flc import prealign_only_images as _pre_only_fn
+        _prealigned = set(_prealigned) | _pre_only_fn(field_dir)
+    except Exception:
+        pass
     for sub_name in tqdm(sorted(all_sub_names), desc="  Loading image metadata",
                          unit="img", dynamic_ncols=True):
         base = _sub_name_to_base(sub_name)
         if base not in base_meta_cache:
-            img_dir = hst_root / base
+            img_dir = find_image_dir(hst_root, base)
             base_meta_cache[base] = _read_image_meta(
                 img_dir, base, transformation_file=('transformation_prealign.csv' if base in _prealigned else None))
         meta = base_meta_cache[base]
@@ -801,13 +823,14 @@ def load_master_v2(
     def _get_fits(sub_name: str) -> tuple[dict | None, int]:
         base = _sub_name_to_base(sub_name)
         if base not in fits_cache:
-            cat_path = hst_root / base / f"{base}_flc_catalog.fits"
+            _idir = find_image_dir(hst_root, base)
+            cat_path = _catalog_file(_idir, base) or _idir / f"{base}_flc_catalog.fits"
             fits_cache[base] = _load_fits_catalog(cat_path)
             if _POSITION_OVERRIDES and fits_cache[base] is not None:
                 _n_ov = _apply_overrides(base, fits_cache[base], fits_cache[base].get("_jac"))
                 if _n_ov:
                     print(f"    position overrides (model-based galaxy centres): {base}: {_n_ov} rows")
-            psf_path = hst_root / base / "psf_params.json"
+            psf_path = find_image_dir(hst_root, base) / "psf_params.json"
             if psf_path.exists():
                 with open(psf_path) as f:
                     hw = int(json.load(f).get("half_width", 3))
@@ -896,6 +919,13 @@ def load_master_v2(
         flux_arr    = np.full(n, np.nan)
         cidx        = np.full(n, -1, dtype=int)
 
+        # positional floor in this image's own pixels (pos_err_floor may be per telescope)
+        if isinstance(pos_err_floor, dict):
+            _mt = (base_meta_cache.get(_sub_name_to_base(sub_name)) or {}).get("telescope", "HST")
+            _floor_img = float(pos_err_floor.get(str(_mt).upper(), pos_err_floor.get("HST", _MIN_POS_ERR_PX)))
+        else:
+            _floor_img = float(pos_err_floor)
+
         for k, r in enumerate(recs_img):
             ci = r["cat_idx"]
             gaia_ids[k]   = r["Gaia_id"]
@@ -909,8 +939,8 @@ def load_master_v2(
             cxx = fits_data["cov_xx"][ci]
             cyy = fits_data["cov_yy"][ci]
             cxy = fits_data["cov_xy"][ci]
-            sx = np.sqrt(max(cxx, 0.0) + pos_err_floor**2)
-            sy = np.sqrt(max(cyy, 0.0) + pos_err_floor**2)
+            sx = np.sqrt(max(cxx, 0.0) + _floor_img**2)
+            sy = np.sqrt(max(cyy, 0.0) + _floor_img**2)
             denom = sx * sy
             rho = float(np.clip(cxy / denom if denom > 0 else 0.0, -0.9999, 0.9999))
 
@@ -981,15 +1011,23 @@ def load_master_v2(
             _sel = np.isfinite(X) & np.isfinite(Y) & (cidx >= 0)
             if _sel.any():
                 if _base not in _pcm_hdr:
-                    _pcm_hdr[_base] = _pcm.read_header(hst_root / _base / f"{_base}_flc.fits")
+                    _ipath = _image_file(find_image_dir(hst_root, _base), _base)
+                    # the learned GDC model is HST-only: no correction for JWST exposures
+                    from astropy.io import fits as _fits_pcm
+                    _inst = str(_fits_pcm.getheader(_ipath, 0).get('INSTRUME', '')).strip().upper() if _ipath else ''
+                    _pcm_hdr[_base] = (_pcm.read_header(_ipath)
+                                       if _ipath is not None and _inst not in ('NIRCAM', 'NIRISS', 'MIRI') else None)
                 _ci = cidx[_sel]
                 _cols = [fits_data["x"][_ci], fits_data["y"][_ci], fits_data["chip_ext"][_ci], fits_data["mag"][_ci]]
                 _names = ["x", "y", "chip_ext", "mag"]
                 if fits_data.get("sky") is not None:
                     _cols.append(fits_data["sky"][_ci]); _names.append("sky")
-                _mb = _pcm.bias(np.rec.fromarrays(_cols, names=_names), _pcm_hdr[_base])
-                from bp3m.pos_corr_basis import record_status as _pc_rec      # 11-28 (H9): per-image outcome
-                _pc_rec(images.get(sub_name), _pcm, _mb)
+                if _pcm_hdr[_base] is not None:
+                    _mb = _pcm.bias(np.rec.fromarrays(_cols, names=_names), _pcm_hdr[_base])
+                    from bp3m.pos_corr_basis import record_status as _pc_rec      # 11-28 (H9): per-image outcome
+                    _pc_rec(images.get(sub_name), _pcm, _mb)
+                else:   # JWST exposure: the learned GDC model is HST-only
+                    _mb = None
                 if _mb is not None:
                     X[_sel] = X[_sel] - _mb[0]
                     Y[_sel] = Y[_sel] - _mb[1]

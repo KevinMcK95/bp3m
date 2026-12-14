@@ -1,4 +1,5 @@
 import os
+import re
 import glob
 import argparse
 import warnings
@@ -16,6 +17,7 @@ from scipy.spatial import KDTree
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from .miracle_match import miracle_match, rd2x, rd2y
 from .catalog_matcher import fit_affine_weighted, fit_4p_weighted, apply_affine, compute_mahalanobis, compute_logprob_cost, find_offset, find_scale_and_offset
+from . import jwst_saturation as _jsat
 from bp3m.instrument_config import get_instrument_config, SIGMA_ROT_DEG, SIGMA_SCALE, SIGMA_SKEW
 from bp3m.astro_utils import (GAIA_SYS_DICT, get_tele_position,
                               get_parallax_factors, propagate_gaia_positions)
@@ -125,6 +127,35 @@ def get_chip_config(instrume, detector):
 
 
 ORIENTAT_FIT_MAX_DEG = 1.0      # never move the orientation further than this from ORIENTAT
+SCALE_FIT_MAX_FRAC = 5e-3       # never move the JWST scale prior centre further than this from config x VA_SCALE
+
+
+def _scale_in_gdc_frame(catalog_file, ra_cen, dec_cen):
+    """Plate scale (mas per GDC pixel) of the GDC-corrected frame implied by the catalogue's header WCS:
+    affine fit of the tangent-plane offsets of the pypass RA/Dec (full header WCS incl. its SIP distortion)
+    against x_gdc/y_gdc.  The GDC tables map raw pixels into a frame with its own linear term relative to
+    the header CD matrix (NIRCam +2..7e-4 SW / +1.5..2e-3 LW, NIRISS -1..-4e-4, MIRI -3e-4 in scale and
+    0.1-0.2 deg in rotation, 2026-10-07: M92/M4/Draco), so the per-exposure prior centre must be measured
+    in the GDC frame rather than taken as a per-detector constant x VA_SCALE (that mispredicted NIRISS by
+    up to 3e-4).  None if it cannot be determined."""
+    t = fits.getdata(catalog_file)
+    ra = np.asarray(t['ra'], float); de = np.asarray(t['dec'], float)
+    xg = np.asarray(t['x_gdc'], float); yg = np.asarray(t['y_gdc'], float)
+    ok = np.isfinite(ra) & np.isfinite(de) & np.isfinite(xg) & np.isfinite(yg)
+    if ok.sum() < 10:
+        return None
+    idx = np.where(ok)[0]
+    if len(idx) > 3000:
+        idx = idx[np.linspace(0, len(idx) - 1, 3000).astype(int)]
+    xi = rd2x(ra[idx], de[idx], ra_cen, dec_cen) * 3.6e6      # mas
+    eta = rd2y(ra[idx], de[idx], ra_cen, dec_cen) * 3.6e6
+    X = np.column_stack([xg[idx], yg[idx], np.ones(len(idx))])
+    try:
+        M = np.linalg.lstsq(X, np.column_stack([xi, eta]), rcond=None)[0][:2].T
+    except np.linalg.LinAlgError:
+        return None
+    s = float(np.sqrt(abs(np.linalg.det(M))))
+    return s if np.isfinite(s) and s > 0 else None
 
 
 def _orientat_in_gdc_frame(catalog_file, ra_cen, dec_cen, x_cen, y_cen, pixel_scale, orientat):
@@ -185,23 +216,49 @@ def get_hst_params(flc_file, catalog_file=None):
                     primary_y_offset = 0.0
                     break
         primary_hdr = sci_hdrs.get(primary_extver, ext_header)
+        _is_jwst = instrument.strip().upper() in ('NIRCAM', 'NIRISS', 'MIRI')
         ra_cen  = primary_hdr.get('CRVAL1', 0.0)
         dec_cen = primary_hdr.get('CRVAL2', 0.0)
         x_cen   = primary_hdr.get('CRPIX1', naxis1 / 2.0)
         y_cen   = primary_hdr.get('CRPIX2', naxis2 / 2.0) + primary_y_offset
-        orientat = primary_hdr.get('ORIENTAT', 0.0)
+        # Orientation of +y at the reference pixel: HST writes ORIENTAT; JWST _cal headers
+        # do not, but the CD matrix carries the same angle (atan2(CD1_2, CD2_2); checked
+        # against PA_APER on NIRCam A/B, NIRISS and MIRI frames, 2026-10).
+        orientat = primary_hdr.get('ORIENTAT', None)
+        if orientat is None:
+            try:
+                orientat = float(np.degrees(np.arctan2(float(primary_hdr['CD1_2']), float(primary_hdr['CD2_2']))))
+            except Exception:
+                orientat = float(primary_hdr.get('PA_APER', 0.0) or 0.0)
         _icfg = get_instrument_config(instrument, detector)
         pixel_scale   = _icfg["pixel_scale"]
-        # scale prior centre = instrument constant x this exposure's velocity-aberration factor (as bp3m.data_loader_flc)
+        # scale prior centre = instrument constant x this exposure's velocity-aberration factor (as bp3m.data_loader_flc);
+        # JWST writes the same quantity as VA_SCALE in the SCI header
         try:
-            _vaf = float(primary_hdr.get('VAFACTOR', header0.get('VAFACTOR', 1.0)) or 1.0)
+            _vaf = float(primary_hdr.get('VAFACTOR', primary_hdr.get('VA_SCALE', header0.get('VAFACTOR', 1.0))) or 1.0)
         except (TypeError, ValueError):
             _vaf = 1.0
         if not np.isfinite(_vaf) or abs(_vaf - 1.0) > 5e-4:
             _vaf = 1.0
         initial_scale = _icfg["initial_scale"] * _vaf
 
-        expstart = header0.get('EXPSTART', 51544); obs_epoch_mjd = expstart
+        if _is_jwst:
+            # JWST: mid-exposure epoch (EXPMID = MJD-AVG = EPH_TIME of the observatory
+            # ephemeris in the header) and the observatory's barycentric position
+            # (JWST_X/Y/Z, km, equatorial ICRS; from Liwen Chen's bp3m fork).  L2 is
+            # ~0.01 AU from Earth: a <=1% correction to the parallax factor.
+            obs_epoch_mjd = float(header0.get('EXPMID', 0.0) or 0.0) or 0.5 * (
+                float(header0.get('EXPSTART', 51544)) + float(header0.get('EXPEND', header0.get('EXPSTART', 51544))))
+            try:
+                tele_xyz = np.array([float(primary_hdr['JWST_X']), float(primary_hdr['JWST_Y']),
+                                     float(primary_hdr['JWST_Z'])]) / 149597870.7
+                if not np.all(np.isfinite(tele_xyz)) or not (0.5 < np.linalg.norm(tele_xyz) < 1.5):
+                    tele_xyz = None
+            except Exception:
+                tele_xyz = None
+        else:
+            expstart = header0.get('EXPSTART', 51544); obs_epoch_mjd = expstart
+            tele_xyz = None
 
     # When catalogs contain CHIP{ext}_CRPIX1_GDC / CHIP{ext}_CRPIX2_GDC keys,
     # override (ra/dec/x/y)_cen with those GDC-corrected positions averaged across
@@ -244,12 +301,32 @@ def get_hst_params(flc_file, catalog_file=None):
                 orientat = _ori
         except Exception:
             pass
+    # JWST: the scale prior centre is the GDC frame's own plate scale from the header WCS (SIP), not the
+    # per-detector constant x VA_SCALE (2026-10-07; see _scale_in_gdc_frame).  Propagates through
+    # transformation.csv ('initial_scale') to the v1/v2/pop-fit loaders and the prealign writers.
+    initial_scale_header = initial_scale
+    scale_source = 'config_va'
+    if _is_jwst and catalog_file is not None:
+        try:
+            _s = _scale_in_gdc_frame(catalog_file, ra_cen, dec_cen)
+            if _s is not None:
+                _isr = _s / 1000.0 / pixel_scale
+                if abs(_isr - initial_scale_header) <= SCALE_FIT_MAX_FRAC:
+                    initial_scale = float(_isr); scale_source = 'wcs_gdc'
+        except Exception:
+            pass
 
     return {"ra_cen": ra_cen, "dec_cen": dec_cen, "x_cen": x_cen, "y_cen": y_cen,
             "pixel_scale": pixel_scale, "initial_scale": initial_scale,
+            "initial_scale_header": initial_scale_header, "scale_source": scale_source,
+            "wcsname": str(primary_hdr.get('WCSNAME', '') or ''),
+            # d4k-jwst merge: the header scan / provenance windows are part of the JWST-only prototype (None for HST)
+            "header_scan_arcsec": header_scan_window_arcsec(primary_hdr.get('WCSNAME', ''), 'JWST') if _is_jwst else None,
+            "near_header_arcsec": near_header_arcsec(primary_hdr.get('WCSNAME', ''), 'JWST') if _is_jwst else None,
             "obs_epoch_mjd": obs_epoch_mjd, "orientat": orientat, "orientat_header": orientat_header,
             "naxis1": naxis1, "naxis2": naxis2,
             "instrument": instrument, "detector": detector,
+            "tele_xyz": tele_xyz,     # observatory barycentric position (AU) or None -> Earth
             "chip_dims": {ext: (h.get('NAXIS1'), h.get('NAXIS2')) for ext, h in sci_hdrs.items()}}
 
 def construct_gaia_cov(df, zero_pm=False, fill_pm_plx=None):
@@ -329,7 +406,13 @@ def construct_gaia_cov(df, zero_pm=False, fill_pm_plx=None):
 
     return covs
 
-def propagate_gaia_with_cov(df, target_mjd, zero_pm=False, fill_pm_plx=None):
+def propagate_gaia_with_cov(df, target_mjd, zero_pm=False, fill_pm_plx=None, tele_xyz=None):
+    """Gaia positions and 2x2 sky covariance propagated to target_mjd.
+
+    tele_xyz: observer barycentric position (AU, ICRS) for the parallax factors; None
+    uses the Earth centre (HST's 6.9e3 km orbit is negligible; JWST passes its header
+    ephemeris position, see get_hst_params).
+    """
     ref_epoch = df['ref_epoch'].iloc[0] if 'ref_epoch' in df.columns else 2016.0
     t_hst = Time(target_mjd, format='mjd')
     dt = (t_hst.jyear - ref_epoch)
@@ -351,8 +434,10 @@ def propagate_gaia_with_cov(df, target_mjd, zero_pm=False, fill_pm_plx=None):
 
     # Canonical propagation + parallax factors from bp3m.astro_utils — do NOT
     # re-derive this physics inline (see propagate_gaia_positions docstring).
-    with solar_system_ephemeris.set('builtin'):
-        tele_xyz = get_tele_position(t_hst, curr_id='earth')
+    if tele_xyz is None:
+        with solar_system_ephemeris.set('builtin'):
+            tele_xyz = get_tele_position(t_hst, curr_id='earth')
+    tele_xyz = np.asarray(tele_xyz, dtype=float)
     p_ra_cosdec, p_dec = get_parallax_factors(
         df['ra'].values, df['dec'].values, tele_xyz)
     ra_prop, dec_prop = propagate_gaia_positions(
@@ -657,147 +742,152 @@ def _run_4p_discovery(hst_d, gaia_f, params, max_mag_diff, scale_sweep=False, di
                 ds_range=(-0.02, 0.02) if scale_sweep else (0.0, 0.0), n_scales=41 if scale_sweep else 1,
                 return_histogram=True
             )
-            dx_off, dy_off, _peak_score = offset_peaks[0]
-            xg_tier = xg_s + best_ds * (xg_s - params['x_cen']) + dx_off
-            yg_tier = yg_s + best_ds * (yg_s - params['y_cen']) + dy_off
+            # every top peak of the tier's offset histogram seeds its own 4P solution (2026-10-08): with the
+            # deterministic KDE a chance peak can outrank the true one in every tier; the random draws used to
+            # surface the true one only some of the time.  Candidates are then clustered and chance-tested.
+            for dx_off, dy_off, _peak_score in offset_peaks[:(DISCOVERY_PEAKS_PER_TIER if _PROTO else 1)]:
+                if _PROTO and _peak_score <= 0:
+                    continue
+                xg_tier = xg_s + best_ds * (xg_s - params['x_cen']) + dx_off
+                yg_tier = yg_s + best_ds * (yg_s - params['y_cen']) + dy_off
 
-            # Try 40px (tight prior) then 100px (header fallback)
-            valid_seed = False
-            for cur_rad in [40.0, 100.0]:
-                tree_h_tier = KDTree(np.column_stack([hst_d['x'][h_idx_tier], hst_d['y'][h_idx_tier]]))
-                dists, h_idxs_tier = tree_h_tier.query(np.column_stack([xg_tier, yg_tier]), k=1, distance_upper_bound=cur_rad)
-                valid_idx = dists < cur_rad
-                if np.sum(valid_idx) >= 3:
-                    valid_seed = True
-                    break
-            if not valid_seed:
-                _dbg['valid_seed_fail'] += 1
-                if debug_verbose and _dbg['valid_seed_fail'] <= 3:
-                    n40 = np.sum(dists < 40.0)
-                    n100 = np.sum(dists < 100.0)
-                    print(f"    DBG valid_seed fail q<{qlim} m<{mlim:.1f}: "
-                          f"peak=({dx_off:.1f},{dy_off:.1f}) score={_peak_score:.3f}, "
-                          f"n_hst={np.sum(h_mask)}, @40px={n40}, @100px={n100}")
-                continue
+                # Try 40px (tight prior) then 100px (header fallback)
+                valid_seed = False
+                for cur_rad in [40.0, 100.0]:
+                    tree_h_tier = KDTree(np.column_stack([hst_d['x'][h_idx_tier], hst_d['y'][h_idx_tier]]))
+                    dists, h_idxs_tier = tree_h_tier.query(np.column_stack([xg_tier, yg_tier]), k=1, distance_upper_bound=cur_rad)
+                    valid_idx = dists < cur_rad
+                    if np.sum(valid_idx) >= 3:
+                        valid_seed = True
+                        break
+                if not valid_seed:
+                    _dbg['valid_seed_fail'] += 1
+                    if debug_verbose and _dbg['valid_seed_fail'] <= 3:
+                        n40 = np.sum(dists < 40.0)
+                        n100 = np.sum(dists < 100.0)
+                        print(f"    DBG valid_seed fail q<{qlim} m<{mlim:.1f}: "
+                              f"peak=({dx_off:.1f},{dy_off:.1f}) score={_peak_score:.3f}, "
+                              f"n_hst={np.sum(h_mask)}, @40px={n40}, @100px={n100}")
+                    continue
 
-            # Greedy 1-to-1 cleanup using log-probability cost
-            h_v_full = h_idx_tier[h_idxs_tier[valid_idx]]
-            g_v_seed = np.where(valid_idx)[0]
-            dx = hst_d['x'][h_v_full] - xg_tier[g_v_seed]
-            dy = hst_d['y'][h_v_full] - yg_tier[g_v_seed]
-            C_tot_seed = Cg_s[g_v_seed] + hst_d['C'][h_v_full]
-            costs_seed = compute_logprob_cost(dx, dy, C_tot_seed)
-            mdf_seed = pd.DataFrame({'g_seed': g_v_seed, 'h_full': h_v_full, 'c': costs_seed})\
-                         .sort_values('c').drop_duplicates('h_full').drop_duplicates('g_seed')
-            if len(mdf_seed) < 3:
-                _dbg['dedup<3'] += 1
-                if debug_verbose and _dbg['dedup<3'] <= 3:
-                    print(f"    DBG dedup<3 q<{qlim} m<{mlim:.1f}: {np.sum(valid_idx)} pairs → {len(mdf_seed)} after dedup")
-                continue
+                # Greedy 1-to-1 cleanup using log-probability cost
+                h_v_full = h_idx_tier[h_idxs_tier[valid_idx]]
+                g_v_seed = np.where(valid_idx)[0]
+                dx = hst_d['x'][h_v_full] - xg_tier[g_v_seed]
+                dy = hst_d['y'][h_v_full] - yg_tier[g_v_seed]
+                C_tot_seed = Cg_s[g_v_seed] + hst_d['C'][h_v_full]
+                costs_seed = compute_logprob_cost(dx, dy, C_tot_seed)
+                mdf_seed = pd.DataFrame({'g_seed': g_v_seed, 'h_full': h_v_full, 'c': costs_seed})\
+                             .sort_values('c').drop_duplicates('h_full').drop_duplicates('g_seed')
+                if len(mdf_seed) < 3:
+                    _dbg['dedup<3'] += 1
+                    if debug_verbose and _dbg['dedup<3'] <= 3:
+                        print(f"    DBG dedup<3 q<{qlim} m<{mlim:.1f}: {np.sum(valid_idx)} pairs → {len(mdf_seed)} after dedup")
+                    continue
 
-            h_b_idx = mdf_seed['h_full'].values
-            g_b_full_idx = seed_idx[mdf_seed['g_seed'].values]
-            xh_b, yh_b = hst_d['x'][h_b_idx], hst_d['y'][h_b_idx]
-            xg_b, yg_b = gaia_f['x'][g_b_full_idx], gaia_f['y'][g_b_full_idx]
-            mag_diffs = gaia_f['mag'][g_b_full_idx] - hst_d['mag'][h_b_idx]
-            curr_keep = np.ones(len(xh_b), dtype=bool)
-            if np.sum(gaia_f['has_pms'][g_b_full_idx]) >= 3:
-                curr_keep = gaia_f['has_pms'][g_b_full_idx].copy()
-            zp = np.median(mag_diffs[curr_keep])
-            cur_M = np.eye(2)
-
-            # Iterative 4P fit with sigma rejection
-            for _ in range(5):
-                res_4p, _, C_params, _ = fit_4p_weighted(
-                    xh_b[curr_keep], yh_b[curr_keep],
-                    xg_b[curr_keep], yg_b[curr_keep],
-                    hst_d['C'][h_b_idx[curr_keep]],
-                    gaia_f['C'][g_b_full_idx[curr_keep]],
-                    initial_M=cur_M,
-                    scale_prior=params['initial_scale'],
-                    scale_sigma=sigma_scale if sigma_scale is not None else SIGMA_SCALE,
-                    rot_sigma=np.radians(sigma_rot_deg if sigma_rot_deg is not None else SIGMA_ROT_DEG))
-                A, B, C, D, xs_o, ys_o, xt_o, yt_o = res_4p
-                cur_M = np.array([[A, B], [C, D]])
-
-                xh_p, yh_p = apply_affine(xh_b, yh_b, A, B, C, D, xs_o, ys_o, xt_o, yt_o)
-                dx_v, dy_v = xg_b - xh_p, yg_b - yh_p
-                C_proj = np.einsum('ij,njk,lk->nil', cur_M, hst_d['C'][h_b_idx], cur_M)
-                dxh_v, dyh_v = xh_b - xs_o, yh_b - ys_o
-                J = np.zeros((len(dxh_v), 2, 4))
-                J[:, 0, 0], J[:, 0, 1], J[:, 0, 2] = dxh_v, -dyh_v, 1.0
-                J[:, 1, 0], J[:, 1, 1], J[:, 1, 3] = dyh_v, dxh_v, 1.0
-                C_model = np.einsum('nij,jk,nlk->nil', J, C_params, J)
-                # Add a 1px discovery floor so chi2/cost are on a consistent
-                # scale regardless of Gaia quality (5p vs 2p) or star brightness.
-                # Correct matches have small pixel residuals → negative costs;
-                # false matches have large residuals → positive costs.
-                # The floor does not affect sigma rejection (which uses ds_4p).
-                _disc_floor = np.eye(2)[np.newaxis] * 1.0**2
-                C_tot_v = gaia_f['C'][g_b_full_idx] + C_proj + C_model + _disc_floor
-                sigs_v = compute_mahalanobis(dx_v, dy_v, C_tot_v)
-                costs_v = compute_logprob_cost(dx_v, dy_v, C_tot_v)
-                chi2 = np.sum(sigs_v[curr_keep])
-                cost = np.sum(costs_v[curr_keep])
-
-                ds_4p = np.sqrt(dx_v**2 + dy_v**2)
-                finite_dists = np.isfinite(ds_4p)
-                p16, p50 = np.nanpercentile(ds_4p[finite_dists & curr_keep], [16, 50])
-                thresh = min(max(p50 + 3*(p50-p16), 1), cur_rad)
-                if not np.isfinite(thresh):
-                    thresh = cur_rad
-
-                # Discovery sigma-rejection uses only the pixel-distance threshold.
-                # Gaia formal uncertainties (~0.01px) are far smaller than the
-                # multi-pixel residuals expected from a noisy 4-5 pair 4P fit, so a
-                # Mahalanobis threshold (sigs_v < 5) would always reject all pairs.
-                # The scale/rotation sanity check below catches spurious transforms.
-                good_v = (ds_4p < thresh) & (np.abs(mag_diffs - zp) < max_mag_diff)
-                if np.sum(good_v) < 3:
-                    break
-                if np.all(curr_keep == good_v):
-                    break
-                curr_keep[:] = good_v
+                h_b_idx = mdf_seed['h_full'].values
+                g_b_full_idx = seed_idx[mdf_seed['g_seed'].values]
+                xh_b, yh_b = hst_d['x'][h_b_idx], hst_d['y'][h_b_idx]
+                xg_b, yg_b = gaia_f['x'][g_b_full_idx], gaia_f['y'][g_b_full_idx]
+                mag_diffs = gaia_f['mag'][g_b_full_idx] - hst_d['mag'][h_b_idx]
+                curr_keep = np.ones(len(xh_b), dtype=bool)
+                if np.sum(gaia_f['has_pms'][g_b_full_idx]) >= 3:
+                    curr_keep = gaia_f['has_pms'][g_b_full_idx].copy()
                 zp = np.median(mag_diffs[curr_keep])
+                cur_M = np.eye(2)
 
-            g_b_full_idx = g_b_full_idx[curr_keep]
-            h_b_idx = h_b_idx[curr_keep]
-            if np.sum(good_v) < 3:
-                _dbg['sigma_rej<3'] += 1
-                if debug_verbose and _dbg['sigma_rej<3'] <= 3:
-                    print(f"    DBG sigma_rej<3 q<{qlim} m<{mlim:.1f}: "
-                          f"{len(mdf_seed)} pairs → {np.sum(good_v)} after rejection "
-                          f"(dists={np.round(np.sqrt(dx_v**2+dy_v**2),1).tolist()})")
-                continue
+                # Iterative 4P fit with sigma rejection
+                for _ in range(5):
+                    res_4p, _, C_params, _ = fit_4p_weighted(
+                        xh_b[curr_keep], yh_b[curr_keep],
+                        xg_b[curr_keep], yg_b[curr_keep],
+                        hst_d['C'][h_b_idx[curr_keep]],
+                        gaia_f['C'][g_b_full_idx[curr_keep]],
+                        initial_M=cur_M,
+                        scale_prior=params['initial_scale'],
+                        scale_sigma=sigma_scale if sigma_scale is not None else SIGMA_SCALE,
+                        rot_sigma=np.radians(sigma_rot_deg if sigma_rot_deg is not None else SIGMA_ROT_DEG))
+                    A, B, C, D, xs_o, ys_o, xt_o, yt_o = res_4p
+                    cur_M = np.array([[A, B], [C, D]])
 
-            scale_fit = np.sqrt(A*D - B*C)
-            rot_fit = np.degrees(np.arctan2(B - C, A + D))
-            _scale_ok = 0.98*params['initial_scale'] <= scale_fit <= 1.02*params['initial_scale']
-            _rot_ok = abs(rot_fit) < 0.2
-            if not (_scale_ok and _rot_ok):
-                _dbg['scale_rot_fail'] += 1
-                if debug_verbose and _dbg['scale_rot_fail'] <= 5:
-                    print(f"    DBG scale/rot fail q<{qlim} m<{mlim:.1f}: "
-                          f"scale={scale_fit:.4f} (need {0.98*params['initial_scale']:.4f}–{1.02*params['initial_scale']:.4f}), "
-                          f"rot={rot_fit:.3f}° (need |rot|<0.2°)")
-            if _scale_ok and _rot_ok:
-                red_chi2 = chi2 / (2*len(h_b_idx) - 4)
-                red_cost = cost / len(h_b_idx)
-                zp_tier = np.median(gaia_f['mag'][g_b_full_idx] - hst_d['mag'][h_b_idx])
-                discovered.append({
-                    'A': A, 'B': B, 'C': C, 'D': D,
-                    'xs_o': xs_o, 'ys_o': ys_o, 'xt_o': xt_o, 'yt_o': yt_o,
-                    'n_match': len(h_b_idx), 'red_chi2': red_chi2, 'red_cost': red_cost,
-                    'q': qlim, 'm': mlim, 'zp': zp_tier,
-                    'h_v': h_b_idx, 'g_v': g_b_full_idx,
-                    'best_ds': best_ds,
-                    'offset_peaks': offset_peaks,
-                    'offset_hist': tier_hist, 'offset_xed': tier_xed, 'offset_yed': tier_yed,
-                })
-                peaks_str = "  |  ".join(f"dx={dx:.1f},dy={dy:.1f}(s={s:.2f})" for dx, dy, s in offset_peaks)
-                print(f"    q<{qlim} m<{mlim:.1f}: {len(h_b_idx)} stars, red_chi2={red_chi2:.3f}, "
-                      f"red_cost={red_cost:.2f}, zp={zp_tier:.3f}, scale={scale_fit:.6f}, rot={rot_fit:.4f} | "
-                      f"offsets(ds={best_ds:+.4f}): {peaks_str}")
+                    xh_p, yh_p = apply_affine(xh_b, yh_b, A, B, C, D, xs_o, ys_o, xt_o, yt_o)
+                    dx_v, dy_v = xg_b - xh_p, yg_b - yh_p
+                    C_proj = np.einsum('ij,njk,lk->nil', cur_M, hst_d['C'][h_b_idx], cur_M)
+                    dxh_v, dyh_v = xh_b - xs_o, yh_b - ys_o
+                    J = np.zeros((len(dxh_v), 2, 4))
+                    J[:, 0, 0], J[:, 0, 1], J[:, 0, 2] = dxh_v, -dyh_v, 1.0
+                    J[:, 1, 0], J[:, 1, 1], J[:, 1, 3] = dyh_v, dxh_v, 1.0
+                    C_model = np.einsum('nij,jk,nlk->nil', J, C_params, J)
+                    # Add a 1px discovery floor so chi2/cost are on a consistent
+                    # scale regardless of Gaia quality (5p vs 2p) or star brightness.
+                    # Correct matches have small pixel residuals → negative costs;
+                    # false matches have large residuals → positive costs.
+                    # The floor does not affect sigma rejection (which uses ds_4p).
+                    _disc_floor = np.eye(2)[np.newaxis] * 1.0**2
+                    C_tot_v = gaia_f['C'][g_b_full_idx] + C_proj + C_model + _disc_floor
+                    sigs_v = compute_mahalanobis(dx_v, dy_v, C_tot_v)
+                    costs_v = compute_logprob_cost(dx_v, dy_v, C_tot_v)
+                    chi2 = np.sum(sigs_v[curr_keep])
+                    cost = np.sum(costs_v[curr_keep])
+
+                    ds_4p = np.sqrt(dx_v**2 + dy_v**2)
+                    finite_dists = np.isfinite(ds_4p)
+                    p16, p50 = np.nanpercentile(ds_4p[finite_dists & curr_keep], [16, 50])
+                    thresh = min(max(p50 + 3*(p50-p16), 1), cur_rad)
+                    if not np.isfinite(thresh):
+                        thresh = cur_rad
+
+                    # Discovery sigma-rejection uses only the pixel-distance threshold.
+                    # Gaia formal uncertainties (~0.01px) are far smaller than the
+                    # multi-pixel residuals expected from a noisy 4-5 pair 4P fit, so a
+                    # Mahalanobis threshold (sigs_v < 5) would always reject all pairs.
+                    # The scale/rotation sanity check below catches spurious transforms.
+                    good_v = (ds_4p < thresh) & (np.abs(mag_diffs - zp) < max_mag_diff)
+                    if np.sum(good_v) < 3:
+                        break
+                    if np.all(curr_keep == good_v):
+                        break
+                    curr_keep[:] = good_v
+                    zp = np.median(mag_diffs[curr_keep])
+
+                g_b_full_idx = g_b_full_idx[curr_keep]
+                h_b_idx = h_b_idx[curr_keep]
+                if np.sum(good_v) < 3:
+                    _dbg['sigma_rej<3'] += 1
+                    if debug_verbose and _dbg['sigma_rej<3'] <= 3:
+                        print(f"    DBG sigma_rej<3 q<{qlim} m<{mlim:.1f}: "
+                              f"{len(mdf_seed)} pairs → {np.sum(good_v)} after rejection "
+                              f"(dists={np.round(np.sqrt(dx_v**2+dy_v**2),1).tolist()})")
+                    continue
+
+                scale_fit = np.sqrt(A*D - B*C)
+                rot_fit = np.degrees(np.arctan2(B - C, A + D))
+                _scale_ok = 0.98*params['initial_scale'] <= scale_fit <= 1.02*params['initial_scale']
+                _rot_ok = abs(rot_fit) < 0.2
+                if not (_scale_ok and _rot_ok):
+                    _dbg['scale_rot_fail'] += 1
+                    if debug_verbose and _dbg['scale_rot_fail'] <= 5:
+                        print(f"    DBG scale/rot fail q<{qlim} m<{mlim:.1f}: "
+                              f"scale={scale_fit:.4f} (need {0.98*params['initial_scale']:.4f}–{1.02*params['initial_scale']:.4f}), "
+                              f"rot={rot_fit:.3f}° (need |rot|<0.2°)")
+                if _scale_ok and _rot_ok:
+                    red_chi2 = chi2 / (2*len(h_b_idx) - 4)
+                    red_cost = cost / len(h_b_idx)
+                    zp_tier = np.median(gaia_f['mag'][g_b_full_idx] - hst_d['mag'][h_b_idx])
+                    discovered.append({
+                        'A': A, 'B': B, 'C': C, 'D': D,
+                        'xs_o': xs_o, 'ys_o': ys_o, 'xt_o': xt_o, 'yt_o': yt_o,
+                        'n_match': len(h_b_idx), 'red_chi2': red_chi2, 'red_cost': red_cost,
+                        'q': qlim, 'm': mlim, 'zp': zp_tier,
+                        'h_v': h_b_idx, 'g_v': g_b_full_idx,
+                        'best_ds': best_ds,
+                        'offset_peaks': offset_peaks,
+                        'offset_hist': tier_hist, 'offset_xed': tier_xed, 'offset_yed': tier_yed,
+                    })
+                    peaks_str = "  |  ".join(f"dx={dx:.1f},dy={dy:.1f}(s={s:.2f})" for dx, dy, s in offset_peaks)
+                    print(f"    q<{qlim} m<{mlim:.1f}: {len(h_b_idx)} stars, red_chi2={red_chi2:.3f}, "
+                          f"red_cost={red_cost:.2f}, zp={zp_tier:.3f}, scale={scale_fit:.6f}, rot={rot_fit:.4f} | "
+                          f"offsets(ds={best_ds:+.4f}): {peaks_str}")
 
     if not discovered:
         if debug_verbose:
@@ -909,7 +999,24 @@ def chance_significance(n_real, counts):
 
 
 DISCOVERY_AGREE_PX = 3.0    # two tier solutions agree if they map the footprint within this
-MAX_DISCOVERY_CANDIDATES = 4   # distinct discovery clusters evaluated end to end
+MAX_DISCOVERY_CANDIDATES = 6   # distinct discovery clusters evaluated end to end (4 -> 6 with 3 peaks per tier, 2026-10-08)
+DISCOVERY_PEAKS_PER_TIER = 3   # offset-histogram peaks per tier that seed a 4P solution
+# d4k-jwst merge: the 2026-10-08 cross-match prototype (deterministic KDE, 3 peaks per tier, 6 candidates, header scan,
+# header-provenance plausibility, low-N triangles) applies to JWST images only; HST images keep the d4k-line matcher
+# (seeded MC KDE, 1 peak per tier, 4 candidates, none of the extra seeds / gates).  Set per image by process_single_image.
+MAX_DISCOVERY_CANDIDATES_HST = 4
+_PROTO = False
+
+
+def _set_proto(on: bool):
+    global _PROTO
+    _PROTO = bool(on)
+    from . import catalog_matcher as _cmod
+    _cmod.DETERMINISTIC_KDE = bool(on)
+
+
+def _max_candidates():
+    return MAX_DISCOVERY_CANDIDATES if _PROTO else MAX_DISCOVERY_CANDIDATES_HST
 
 
 def _select_discovery(discovered, params):
@@ -953,7 +1060,7 @@ def _select_discovery(discovered, params):
     pick = reps[0][1]
     pick['_alternatives'] = [r[1] for r in reps[1:]]
     print(f"  Discovery selection: {len(discovered)} tier solutions in {len(reps)} distinct clusters "
-          f"(support {[r[0] for r in reps[:MAX_DISCOVERY_CANDIDATES]]}); candidates go through refinement + "
+          f"(support {[r[0] for r in reps[:_max_candidates()]]}); candidates go through refinement + "
           f"chance test, the most significant wins")
     return pick
 
@@ -1077,9 +1184,187 @@ PLAUS_NSIG = 5.0              # ... plus this many fitted sigmas (low-N solution
 CR_SEED_CONC = 1.05          # concentration above which a detection is too sharp for the PSF
 CR_SEED_QFIT = 0.10          # ... only when the PSF fit is also poor (qfit above this)
 GUESS_SEED_RADIUS_PX = 1.5   # direct association radius around a guess-predicted Gaia position
+# Header-first seed (2026-10-08, legacy_bulge_00: 966 of 2277 images -- mostly deep 2012-14 ACS frames with
+# ~90k detections -- failed because the offset-histogram vote had no peak above the chance floor, although
+# their Gaia-tied header WCS was within ~1 px).  When the header WCS is Gaia-tied (WCSNAME contains GAIA),
+# associate Gaia and HST directly at the header prediction first; the normal gates (refinement, plausibility,
+# chance test) decide, and discovery runs only if that fails.  Env BP3M_XMATCH_HEADER_FIRST=0 disables it.
+HEADER_SEED_RADIUS_PX = 2.0
+HEADER_PLAUS_FAP = 1e-10
+TRIANGLES = os.environ.get('BP3M_XMATCH_TRIANGLES', '1') != '0'
+TRI_REQUIRE = os.environ.get('BP3M_XMATCH_TRI_REQUIRE', '1') != '0'   # low-N solutions need triangle support
+TRI_AGREE_PX = 4.0           # a solution 'has triangle support' if it maps the header centre within this of one
+TRI_STRONG_FAP = 1e-12       # without triangle support, a low-N vote solution needs this chance probability      # beyond the header-label window a solution must beat this chance probability
+HEADER_FIRST = os.environ.get('BP3M_XMATCH_HEADER_FIRST', '1') != '0'
+# Header-neighbourhood scan (2026-10-08): instead of trusting the header point, score every offset within a
+# window set by the header's WCS provenance with a TIGHT association (1 px cells, magnitude-consistent), take the
+# peak, and hand it to the direct-association seed.  Windows from the archive census of solid solutions
+# (chance P < 1e-10; 67k images): Gaia-tied p99 0.34", 2MASS 0.33", GSC2.4.2 0.48-2.7", GSC2.4.0 2.9",
+# HSC 3.0 8.3"; JWST (FGS on GSC 3.2) 2.0" (commissioning-era M92 2.6").  Headers without an a-posteriori
+# solution (bare IDC_*, OPUS: p99 38") keep the offset-histogram discovery.
+def near_header_arcsec(wcsname, telescope='HST'):
+    """Radius within which a low-N solution is a priori plausible for this header provenance (about twice the
+    90th percentile of solid solutions, archive census 2026-10-08); None = no such prior (unfitted headers)."""
+    w = str(wcsname or '').upper()
+    if telescope == 'JWST':
+        return 1.0
+    if 'GAIA' in w or '2MASS' in w:
+        return 0.5
+    if 'GSC242' in w:
+        return 0.7
+    if 'GSC240' in w:
+        return 2.5
+    if 'HSC' in w:
+        return 1.0
+    return None
 
 
-def _guess_direct_seed(guess_affine, params, hst_d, gaia_f, max_mag_diff, min_matches):
+def header_scan_window_arcsec(wcsname, telescope='HST'):
+    w = str(wcsname or '').upper()
+    if telescope == 'JWST':
+        return 3.0
+    if 'GAIA' in w or '2MASS' in w:
+        return 1.0
+    if 'GSC242' in w:
+        return 3.0
+    if 'GSC240' in w:
+        return 5.0
+    if 'HSC' in w:
+        return 10.0
+    return None
+
+
+def _header_scan_offset(hst_d, gaia_f, window_px, max_mag_diff, min_peak=5):
+    """(dx, dy, n_peak, n_bg) of the best HST-minus-guess offset within +-window_px, from a tight 3-D
+    (dx, dy, dm) histogram of all Gaia-HST pairs in the window (1 px x 1 px x 0.5 mag cells, 2x2x2 summed);
+    None if the peak has fewer than min_peak pairs."""
+    hx, hy, hm = np.asarray(hst_d['x'], float), np.asarray(hst_d['y'], float), np.asarray(hst_d['mag'], float)
+    gx, gy, gm = np.asarray(gaia_f['xguess'], float), np.asarray(gaia_f['yguess'], float), np.asarray(gaia_f['mag'], float)
+    ok = np.isfinite(hx) & np.isfinite(hy) & np.isfinite(hm)
+    hx, hy, hm = hx[ok], hy[ok], hm[ok]
+    if len(hx) == 0 or len(gx) == 0:
+        return None
+    tree = KDTree(np.column_stack([hx, hy]))
+    lists = tree.query_ball_point(np.column_stack([gx, gy]), r=float(window_px) * 1.415)
+    gi = np.repeat(np.arange(len(gx)), [len(l) for l in lists])
+    hi = np.fromiter((j for l in lists for j in l), int, count=len(gi))
+    if len(gi) < min_peak:
+        return None
+    dx, dy, dm = hx[hi] - gx[gi], hy[hi] - gy[gi], gm[gi] - hm[hi]
+    sel = (np.abs(dx) <= window_px) & (np.abs(dy) <= window_px) & np.isfinite(dm)
+    dx, dy, dm = dx[sel], dy[sel], dm[sel]
+    if len(dx) < min_peak:
+        return None
+    nb = int(np.ceil(window_px)) * 2 + 1
+    eb = np.linspace(-window_px - 0.5, window_px + 0.5, nb + 1)
+    mlo, mhi = np.nanpercentile(dm, 1), np.nanpercentile(dm, 99)
+    mb = np.arange(mlo - 0.5, mhi + 1.0, 0.5)
+    H, _ = np.histogramdd(np.column_stack([dx, dy, dm]), bins=(eb, eb, mb))
+    S = H.copy()
+    S[:-1] += H[1:]; S[:, :-1] += S[:, 1:].copy(); S[:, :, :-1] += S[:, :, 1:].copy()
+    k = np.unravel_index(int(np.argmax(S)), S.shape)
+    n_peak = int(S[k])
+    if n_peak < min_peak:
+        return None
+    m = (dx >= eb[k[0]]) & (dx < eb[min(k[0] + 2, nb)]) & (dy >= eb[k[1]]) & (dy < eb[min(k[1] + 2, nb)]) \
+        & (dm >= mb[k[2]]) & (dm < mb[min(k[2] + 2, len(mb) - 1)])
+    n_bg = float(np.median(S[S > 0])) if np.any(S > 0) else 0.0
+    return float(np.median(dx[m])), float(np.median(dy[m])), n_peak, n_bg
+
+
+# Low-N geometric candidates (2026-10-08, user: GaiaHub's triangle matching for N_trust < ~20).  With few trusted
+# Gaia stars the offset vote rests on 3-4 coincident pairs; a matched TRIANGLE (shape, size, orientation and
+# magnitudes all consistent) is far harder to produce by chance.  Rotation and scale are held near the header
+# (Gaia guesses are already in the header pixel frame), so the invariants are absolute side lengths and the
+# orientation of the longest side, not only ratios.
+TRI_MAX_TRUST = 20           # use triangles when the clean 5p Gaia count in the footprint is below this
+TRI_N_GAIA = 20              # brightest Gaia stars used to form triangles
+TRI_N_HST = 120              # brightest HST sources used to form triangles
+TRI_LEN_TOL = 0.004          # fractional side-length tolerance (scale near header + position errors)
+TRI_ROT_TOL_DEG = 0.5        # orientation tolerance of the longest side
+TRI_MIN_SIDE_PX = 30.0       # ignore tiny triangles (orientation undefined)
+TRI_DM_TOL = 1.0             # the three Gaia-HST magnitude differences must agree within this
+
+
+def _tri_build(x, y, idx):
+    """Triangles over points idx: canonical vertex order (A opposite the shortest side, C opposite the longest),
+    side lengths (L1<=L2<=L3), longest-side angle, parity; triangles with two nearly equal sides are skipped."""
+    from itertools import combinations
+    T = np.array(list(combinations(idx, 3)), int)
+    if len(T) == 0:
+        return None
+    P = np.stack([np.column_stack([x[T[:, k]], y[T[:, k]]]) for k in range(3)], axis=1)   # (n,3,2)
+    opp = np.stack([np.hypot(*(P[:, 2] - P[:, 1]).T), np.hypot(*(P[:, 0] - P[:, 2]).T), np.hypot(*(P[:, 1] - P[:, 0]).T)], 1)
+    o = np.argsort(opp, axis=1)                                     # vertex order by length of the opposite side
+    L = np.take_along_axis(opp, o, 1)
+    ok = (L[:, 0] >= TRI_MIN_SIDE_PX) & (np.diff(L, axis=1).min(axis=1) > 2 * TRI_LEN_TOL * L[:, 2])
+    T, P, o, L = T[ok], P[ok], o[ok], L[ok]
+    V = np.take_along_axis(T, o, 1)                                 # (A, B, C) original indices
+    Pa, Pb, Pc = (np.take_along_axis(P, o[:, k][:, None, None].repeat(2, 2), 1)[:, 0] for k in range(3))
+    ang = np.degrees(np.arctan2(*(Pb - Pa)[:, ::-1].T))            # longest side is A-B (opposite C)
+    par = np.sign((Pb - Pa)[:, 0] * (Pc - Pa)[:, 1] - (Pb - Pa)[:, 1] * (Pc - Pa)[:, 0])
+    return dict(V=V, L=L, ang=ang, par=par)
+
+
+def _triangle_offsets(hst_d, gaia_f, seed_mask, max_mag_diff, top=3):
+    """Offset hypotheses (dx, dy, n_tri, n_support) from geometrically matched Gaia/HST triangles, best first."""
+    gx, gy, gm = gaia_f['xguess'], gaia_f['yguess'], gaia_f['mag']
+    hx, hy, hm = np.asarray(hst_d['x'], float), np.asarray(hst_d['y'], float), np.asarray(hst_d['mag'], float)
+    q = np.asarray(hst_d.get('qfit', np.zeros(len(hx))), float)
+    okh = np.isfinite(hx) & np.isfinite(hy) & np.isfinite(hm) & ~(q > 0.5)
+    if okh.sum() < 3:
+        return []
+    # Gaia stars predicted INSIDE the detector footprint, 5p and 2p alike: the clean-5p 'trusted' set of a sparse
+    # field is mostly bright stars just off the chip, while the stars that match are faint 2p ones (jb5x36tpq:
+    # 6 of 7 trusted stars off-chip, 4 of 5 matches non-trusted).
+    pad = 30.0
+    x0, x1, y0, y1 = hx[okh].min() - pad, hx[okh].max() + pad, hy[okh].min() - pad, hy[okh].max() + pad
+    gi = np.where(np.isfinite(gx) & np.isfinite(gy) & np.isfinite(gm) & (gx > x0) & (gx < x1) & (gy > y0) & (gy < y1))[0]
+    if len(gi) < 3:
+        return []
+    gi = gi[np.argsort(gm[gi])][:TRI_N_GAIA]
+    hi = np.where(okh)[0]
+    hi = hi[np.argsort(hm[hi])][:TRI_N_HST]
+    G, H = _tri_build(gx, gy, gi), _tri_build(hx, hy, hi)
+    if G is None or H is None or len(G['L']) == 0 or len(H['L']) == 0:
+        return []
+    tree = KDTree(H['L'])
+    hyp = []
+    for k in range(len(G['L'])):
+        cand = tree.query_ball_point(G['L'][k], r=TRI_LEN_TOL * G['L'][k, 2] * 1.8)
+        for j in cand:
+            if np.any(np.abs(H['L'][j] / G['L'][k] - 1) > TRI_LEN_TOL * 2) or H['par'][j] != G['par'][k]:
+                continue
+            da = (H['ang'][j] - G['ang'][k] + 180) % 360 - 180
+            if abs(da) > TRI_ROT_TOL_DEG:
+                continue
+            ga, ha = G['V'][k], H['V'][j]
+            dm = gm[ga] - hm[ha]
+            if np.ptp(dm) > TRI_DM_TOL:
+                continue
+            hyp.append((float(np.mean(hx[ha] - gx[ga])), float(np.mean(hy[ha] - gy[ga])), float(np.median(dm))))
+    if not hyp:
+        return []
+    Hy = np.array(hyp)
+    key = np.round(Hy[:, :2] / 2.0).astype(int)
+    _, inv, cnt = np.unique(key, axis=0, return_inverse=True, return_counts=True)
+    order = np.argsort(-cnt)
+    tree_h = KDTree(np.column_stack([hx[okh], hy[okh]])); hm_ok = hm[okh]
+    out = []
+    for c in order[:10]:
+        m = inv.ravel() == c
+        dx, dy, zp = (float(np.median(Hy[m, i])) for i in range(3))
+        d, j = tree_h.query(np.column_stack([gx + dx, gy + dy]), k=1, distance_upper_bound=2.5)
+        okp = np.isfinite(d)
+        sup = int(np.sum(okp & (np.abs((gm - hm_ok[np.minimum(j, len(hm_ok) - 1)]) - zp) < TRI_DM_TOL)))
+        out.append((dx, dy, int(cnt[c]), sup))
+    out.sort(key=lambda r: (-r[3], -r[2]))
+    return [r for r in out if r[3] >= 3][:top]
+
+
+
+def _guess_direct_seed(guess_affine, params, hst_d, gaia_f, max_mag_diff, min_matches,
+                       radius_px=GUESS_SEED_RADIUS_PX):
     """Seed pairs straight from a trusted guess transform (visit-group completion): each Gaia
     source's predicted HST position takes the nearest HST source within GUESS_SEED_RADIUS_PX
     (widened by its propagated Gaia error), one-to-one, magnitude-consistent.  Bypasses the
@@ -1088,7 +1373,7 @@ def _guess_direct_seed(guess_affine, params, hst_d, gaia_f, max_mag_diff, min_ma
     M, t = np.asarray(guess_affine[0], float), np.asarray(guess_affine[1], float)
     c = np.array([params['x_cen'], params['y_cen']])
     h = np.einsum('ij,nj->ni', np.linalg.inv(M), np.column_stack([gaia_f['x'], gaia_f['y']]) - t) + c
-    rad = np.maximum(GUESS_SEED_RADIUS_PX, 3.0 * np.asarray(gaia_f['err'], float))
+    rad = np.maximum(radius_px, 3.0 * np.asarray(gaia_f['err'], float))
     tree = KDTree(np.column_stack([hst_d['x'], hst_d['y']]))
     d, j = tree.query(h, k=4, distance_upper_bound=float(np.max(rad)))
     rows = []
@@ -1131,7 +1416,7 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
     solution or the sibling-transferred header error).  The Gaia guess positions are then taken from
     it and the 4P offset search is narrowed to +-guess_max_offset px; every gate is unchanged."""
     start_time = time.time()
-    image_name = os.path.basename(hst['flc']).replace("_flc.fits", "")
+    image_name = re.sub(r'_(flc|flt|cal)\.fits$', '', os.path.basename(hst['flc']))
     log_file, original_stdout = os.path.join(hst['root'], "processing_log.txt"), sys.stdout
     sys.stdout = FileLogger(log_file, log_mode)
     if log_mode == "a":
@@ -1144,6 +1429,7 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
             print(f"Finished {image_name}: Failed to load parameters.", file=original_stdout)
             return
         params['min_matches'] = min_matches
+        _set_proto(str(params.get('instrument', '')).strip().upper() in ('NIRCAM', 'NIRISS', 'MIRI'))   # d4k-jwst merge
         try:
             _photplam = float(fits.getval(hst['flc'], 'PHOTPLAM', ext=1))
         except Exception:
@@ -1152,6 +1438,13 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
             except Exception:
                 _photplam = np.nan
         _chance_mag_win = CHANCE_MAG_WIN_UV if (np.isfinite(_photplam) and _photplam < 4000.0) else CHANCE_MAG_WIN
+        _abg_win = None
+        if str(params.get('instrument', '')).strip().upper() in ('NIRCAM', 'NIRISS', 'MIRI'):
+            _h0 = fits.getheader(hst['flc'], 0)
+            _jfilt = _jsat.jwst_filter_name(_h0)
+            _abg_win = _jsat.jwst_abg_window(params['instrument'], params['detector'], _jfilt)
+            if str(params['instrument']).strip().upper() == 'MIRI':
+                _chance_mag_win = _jsat.MIRI_CHANCE_MAG_WIN
 
         # --- Propagate Gaia to HST epoch and project to pixel frame ---
         from bp3m.astro_utils import field_typical_astrometry
@@ -1170,7 +1463,7 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
                   f"±{_fill.get('pm_sig', float('nan')):.2f} mas/yr  "
                   f"plx={_fill['plx']:+.3f} ±{_fill.get('plx_sig', float('nan')):.2f} mas")
         ra_prop, dec_prop, Ct = propagate_gaia_with_cov(
-            gaia_df, params['obs_epoch_mjd'], zero_pm=zero_pm,
+            gaia_df, params['obs_epoch_mjd'], zero_pm=zero_pm, tele_xyz=params.get('tele_xyz'),
             fill_pm_plx=_fill)
         dx_deg_full = rd2x(ra_prop, dec_prop, params['ra_cen'], params['dec_cen'])
         dy_deg_full = rd2y(ra_prop, dec_prop, params['ra_cen'], params['dec_cen'])
@@ -1252,6 +1545,38 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
             print(f'  Dropping {(~_valid).sum()} NaN/inf rows from HST catalog')
             hst_cat = hst_cat[_valid]
             _orig_row_idx = _orig_row_idx[_valid]
+        # JWST saturated stars (2026-10-12, gaia_cross_match.jwst_saturation): DQ-SATURATED cluster centroids
+        # (anchors, below) and removal of the spike / wing detections around them; the core detection stays
+        _is_jwst_img = str(params.get('instrument', '')).strip().upper() in ('NIRCAM', 'NIRISS', 'MIRI')
+        _sat_g = None            # saturated-cluster centroids in the GDC frame
+        _n_sat_drop = 0
+        _is_core = np.zeros(len(hst_cat), bool)     # saturated-core detections (biased photometry)
+        if _is_jwst_img:
+            _scx, _scy, _sreq = _jsat.saturated_clusters(hst['flc'])
+            if len(_scx):
+                _r2g = _jsat.raw_to_gdc(hst_cat['x'], hst_cat['y'], hst_cat['x_gdc'], hst_cat['y_gdc'])
+                if _r2g is not None:
+                    _sat_g = _r2g(_scx, _scy)
+                _drop, _core, _fitted = _jsat.near_saturation(hst_cat['x'], hst_cat['y'], _scx, _scy, _sreq)
+                _n_sat_drop = int(_drop.sum())
+                _is_core = _core
+                print(f'  JWST saturated clusters: {len(_scx)}; {_n_sat_drop} catalogue sources within '
+                      f'max({_jsat.JWST_SAT_EXCL_PX:.0f} px, {_jsat.JWST_SAT_EXCL_REQ:.0f} r_eq) of one dropped '
+                      f'(spike / wing detections), {int(_core.sum())} core detections kept '
+                      f'({"fitted cores" if _fitted else "masked cores"})')
+                if _n_sat_drop:
+                    hst_cat = hst_cat[~_drop]
+                    _orig_row_idx = _orig_row_idx[~_drop]
+                    _is_core = _is_core[~_drop]
+        if _is_jwst_img:
+            _psig = np.sqrt(np.maximum(hst_cat['cov_xx_gdc'].astype(float), hst_cat['cov_yy_gdc'].astype(float)))
+            _bad_sig = ~(_psig <= _jsat.JWST_MAX_POS_SIG_PX)
+            if _bad_sig.any():
+                print(f'  {int(_bad_sig.sum())} detections with position error > {_jsat.JWST_MAX_POS_SIG_PX:g} px '
+                      f'(unconverged fits) dropped')
+                hst_cat = hst_cat[~_bad_sig]
+                _orig_row_idx = _orig_row_idx[~_bad_sig]
+                _is_core = _is_core[~_bad_sig]
         x_hst      = hst_cat['x_gdc'].astype(float)
         y_hst      = hst_cat['y_gdc'].astype(float)
         # Learned GDC correction (same applier and sign as the BP3M loaders: corrected = x_gdc - bias),
@@ -1276,6 +1601,14 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
                 f"Delete the catalog so py1pass will re-run."
             )
         mag_hst = hst_cat['mag_st_gdc'].astype(float)
+        mag_system = 'ST'
+        if _is_jwst_img and not np.any(np.isfinite(mag_hst)) and 'mag_ab_gdc' in hst_cat.dtype.names:   # d4k-jwst: JWST only
+            # JWST catalogs have no STMAG (no F_lambda zero point in the headers); the
+            # calibrated magnitude is AB from PIXAR_SR.  It plays the same role here
+            # (zero-point estimate, magnitude window, residual_mag) and is written to
+            # the usual hst_mag_st_gdc column with hst_mag_system = 'AB'.
+            mag_hst = hst_cat['mag_ab_gdc'].astype(float)
+            mag_system = 'AB'
         # 12-06: an FLC calibrated with PHOTCORR=OMIT has PHOTFLAM = 0, so every ST magnitude is NaN (lmc_gc-ngc_1844
         # ibca21azq / ibca21b0q, program 11914). The magnitude-matched discovery cannot run: the image is unusable data
         # (status 'failed', the field goes on), not a code error. No instrumental-magnitude fallback (no-fallback rule).
@@ -1286,6 +1619,7 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
             return
         mag_st_hst  = mag_hst   # kept for output saving below
         mag_ab_hst  = hst_cat['mag_ab'].astype(float)     if 'mag_ab'      in hst_cat.dtype.names else None
+        mag_ab_gdc_hst = hst_cat['mag_ab_gdc'].astype(float) if 'mag_ab_gdc' in hst_cat.dtype.names else None
         C_pix_hst = np.zeros((len(x_hst), 2, 2))
         C_pix_hst[:, 0, 0] = hst_cat['cov_xx_gdc'].astype(float) + hst_pix_floor**2
         C_pix_hst[:, 1, 1] = hst_cat['cov_yy_gdc'].astype(float) + hst_pix_floor**2
@@ -1309,6 +1643,25 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
             # 12-04: 2p_flagged rows are matched in the final pass but never fit the transform / zp nor count in the chance test
             'fit_ok': None if bool(np.all(_g_count_in)) else np.asarray(_g_count_in, bool),
         }
+        # JWST saturated-core anchors: the header offset measured from the saturated clusters of bright Gaia
+        # stars (independent of the catalogue's spike / wing detections).  Seeds the match below and gates every
+        # candidate solution: one that does not put the anchors on their cores is rejected.
+        _anc = None
+        if _sat_g is not None:
+            _hok = np.isfinite(x_hst) & np.isfinite(y_hst)
+            _fp = (x_hst[_hok].min(), x_hst[_hok].max(), y_hst[_hok].min(), y_hst[_hok].max()) if _hok.any() else (0, 0, 0, 0)
+            _awin = float(params.get('header_scan_arcsec') or 3.0) / float(params['pixel_scale'])
+            _anc = _jsat.anchor_offset(_sat_g[0], _sat_g[1], xg_guess_in, yg_guess_in, g_mag_in, _awin, _fp)
+            if _anc is None:
+                print(f"  Saturated-core anchors: no significant offset peak (+-{_awin:.0f} px, G < {_jsat.JWST_ANCHOR_GMAX:g})")
+            else:
+                print(f"  Saturated-core anchors: header offset dx={_anc['dx']:+.2f} dy={_anc['dy']:+.2f} px from "
+                      f"{_anc['n_peak']} of {_anc['n_pairs']} bright-Gaia / cluster pairs (P={_anc['fap']:.1e}); "
+                      f"{len(_anc['anchors'][0])} anchors")
+        if _anc is not None and guess_affine is None:
+            # centre the guesses (and so every offset search) on the anchored header offset
+            gaia_field['xguess'] = xg_guess_in + _anc['dx']
+            gaia_field['yguess'] = yg_guess_in + _anc['dy']
         if guess_affine is not None:
             _M, _t = np.asarray(guess_affine[0], float), np.asarray(guess_affine[1], float)
             _c = np.array([params['x_cen'], params['y_cen']])
@@ -1405,6 +1758,59 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
                       f"-> 6P refinement")
             else:
                 print("  Guess-seeded association found < 3 pairs -> narrowed 4P discovery")
+        _scan_seed = None
+        _extra_seeds = []
+        if best is None and _anc is not None:
+            # direct association at the anchored offset: an extra candidate next to the discovery ones (which now
+            # search around the same offset); the anchor gate then decides between them
+            _s0 = float(params['initial_scale']); _c0 = np.array([params['x_cen'], params['y_cen']])
+            _anc_seed = _guess_direct_seed((_s0 * np.eye(2), _c0 - _s0 * np.array([_anc['dx'], _anc['dy']])), params,
+                                           hst_data_all_disc, gaia_field, max_mag_diff, max(3, int(min_matches)),
+                                           radius_px=HEADER_SEED_RADIUS_PX)
+            if _anc_seed is not None:
+                _anc_seed['_full_idx'] = True
+                _anc_seed['q'], _anc_seed['m'] = 'anchor', float('nan')
+                _extra_seeds.append(_anc_seed)
+                print(f"  Anchor-seeded association: {_anc_seed['n_match']} Gaia-HST pairs within {HEADER_SEED_RADIUS_PX} px "
+                      f"of the anchored prediction (zp={_anc_seed['zp']:.3f}) -> extra candidate")
+            else:
+                print("  Anchor-seeded association found < 3 pairs (discovery searches around the anchored offset)")
+        _tri, _n_trust = [], None
+        _win_as = params.get('header_scan_arcsec')
+        if best is None and guess_affine is None and HEADER_FIRST and _win_as:
+            _win_px = float(_win_as) / float(params['pixel_scale'])
+            _off = _header_scan_offset(hst_data_all_disc, gaia_field, _win_px, max_mag_diff)
+            if _off is None:
+                print(f"  Header scan ({params['wcsname'] or 'JWST'}; +-{_win_as}\" = +-{_win_px:.0f} px): no peak -> 4P discovery")
+            else:
+                _dx, _dy, _npk, _nbg = _off
+                _s0 = float(params['initial_scale'])
+                _c0 = np.array([params['x_cen'], params['y_cen']])
+                _scan_seed = _guess_direct_seed((_s0 * np.eye(2), _c0 - _s0 * np.array([_dx, _dy])), params, hst_data_all_disc,
+                                                gaia_field, max_mag_diff, max(5, int(min_matches)), radius_px=HEADER_SEED_RADIUS_PX)
+                print(f"  Header scan ({params['wcsname'] or 'JWST'}; +-{_win_as}\" = +-{_win_px:.0f} px): peak at "
+                      f"dx={_dx:+.2f} dy={_dy:+.2f} px with {_npk} pairs (median occupied cell {_nbg:.1f}); "
+                      + (f"{_scan_seed['n_match']} direct pairs -> extra candidate (chosen by chance probability against discovery)"
+                         if _scan_seed is not None else "< 5 direct pairs -> discovery only"))
+                if _scan_seed is not None:
+                    _scan_seed['_full_idx'] = True
+                    _scan_seed['q'], _scan_seed['m'] = 'scan', float('nan')
+                    _extra_seeds.append(_scan_seed)
+        _hx_ok = np.isfinite(x_hst) & np.isfinite(y_hst)
+        _n_trust = int(np.sum((gaia_field['xguess'] > x_hst[_hx_ok].min()) & (gaia_field['xguess'] < x_hst[_hx_ok].max())
+                              & (gaia_field['yguess'] > y_hst[_hx_ok].min()) & (gaia_field['yguess'] < y_hst[_hx_ok].max())))
+        if _PROTO and best is None and guess_affine is None and TRIANGLES and 3 <= _n_trust < TRI_MAX_TRUST:
+            _tri = _triangle_offsets(hst_data_all_disc, gaia_field, in_clean & in_has_pms, max_mag_diff)
+            _s0 = float(params['initial_scale']); _c0 = np.array([params['x_cen'], params['y_cen']])
+            print(f"  Triangle candidates ({_n_trust} Gaia in the footprint < {TRI_MAX_TRUST}): "
+                  + (', '.join(f"dx={a:+.1f} dy={b:+.1f} px ({n} triangles, {sp} stars)" for a, b, n, sp in _tri) or 'none'))
+            for _a, _b, _ntri, _sup in _tri:
+                _sd = _guess_direct_seed((_s0 * np.eye(2), _c0 - _s0 * np.array([_a, _b])), params, hst_data_all_disc,
+                                         gaia_field, max_mag_diff, 3, radius_px=2.5)
+                if _sd is not None:
+                    _sd['_full_idx'] = True
+                    _sd['q'], _sd['m'] = f'tri{_ntri}', float('nan')
+                    _extra_seeds.append(_sd)
         for _tier_name, _seed_mask, _hst_d, _stars_only in ([] if best is not None else _disc_tiers):
             _n_seed = int(_seed_mask.sum())
             if _n_seed < 3:
@@ -1427,6 +1833,8 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
                 _used_stars_only = _stars_only
                 break
             print(f"  4P Discovery failed [{_tier_name}] — trying next tier...")
+        if best is None and _extra_seeds:
+            best, used_tier = _extra_seeds.pop(0), 'header scan / triangle / anchor seed (discovery failed at all tiers)'
         if best is None:
             print(f"Finished {image_name}: 4P Discovery failed at all tiers.", file=original_stdout)
             return
@@ -1439,7 +1847,7 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
             # Seed indices from 4P discovery index into the HST dataset used for that
             # tier.  For the stars-only round, remap to full-array indices; for the
             # all-sources round they are already full-array indices.
-            if _used_stars_only:
+            if _used_stars_only and not cand.get('_full_idx'):
                 best_all = {**cand, 'h_v': star_indices[cand['h_v']]}
             else:
                 best_all = cand
@@ -1534,6 +1942,17 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
                 print(f"  Residual sigma of the counted matches: {_rs:.3f} px (gate {RESID_RMS_MAX_PX} px)")
                 if not (_rs <= RESID_RMS_MAX_PX):   # 12-05 fix 6
                     return dict(ok=False, reason=f'residual sigma {_rs:.2f} px > {RESID_RMS_MAX_PX} px — wrong solution rejected.')
+            # JWST absolute photometric gate: the matched stars' AB - G must look like stars, not like the
+            # spike / wing detections of saturated stars (5-8 mag too faint).  Measured on the matches that are not
+            # saturated cores: a fitted partially saturated core reads up to ~2 mag faint (M4 NIRISS F150W: +3.4),
+            # and frames whose every match is a core (all Gaia stars saturated) are left to the anchor gate.
+            _nc = ~_is_core[final_mdf['h'].values]
+            _abg = (float(-np.median(final_mdf['mag_diff'].values[_nc])) if mag_system == 'AB' and _nc.sum() >= 3
+                    else float('nan'))
+            if _abg_win is not None and np.isfinite(_abg) and not (_abg_win[0] <= _abg <= _abg_win[1]):
+                print(f"  AB - G of the matches = {_abg:+.2f} outside [{_abg_win[0]:+.2f}, {_abg_win[1]:+.2f}] for {_jfilt}")
+                return dict(ok=False, reason=f'matched stars AB - G = {_abg:+.2f} mag outside the {_jfilt} window '
+                                             f'[{_abg_win[0]:+.2f}, {_abg_win[1]:+.2f}] (saturated-star artefacts?) — rejected.')
 
             # --- Chance-coincidence test: the same solution shifted by tens of px ---
             _cnt_f = _g_count_in[final_mdf['g'].values]   # 12-04: the window centre comes from COUNTED rows only (not 2p_flagged)
@@ -1569,13 +1988,77 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
                         _lam=_lam, _fap=_fap, n_win=_n_win)
 
 
-        _cands = [best] + list(best.get('_alternatives', []))[:MAX_DISCOVERY_CANDIDATES - 1]
+        _cands = [best] + list(best.get('_alternatives', []))[:_max_candidates() - 1]
+        _cands = _cands + [c for c in _extra_seeds if c is not best]
         _results = []
         for _k, _cand in enumerate(_cands):
             if len(_cands) > 1:
                 print(f"  --- candidate {_k + 1}/{len(_cands)}: q<{_cand['q']} m<{_cand['m']:.1f} ({_cand['n_match']} seeds) ---")
             _results.append(_evaluate(_cand))
         _good = [r for r in _results if r['ok']]
+        if _anc is not None and _good:
+            _agree = []
+            for r in _good:
+                _med, _frac = _jsat.anchor_agreement(r['A'], r['B'], r['C'], r['D'], r['xs_o'], r['ys_o'], r['xt_o'],
+                                                     r['yt_o'], x_g_in, y_g_in, _anc['anchors'])
+                r['_anc_med'], r['_anc_frac'] = _med, _frac
+                if _med < _jsat.JWST_ANCHOR_TOL_PX and _frac >= _jsat.JWST_ANCHOR_MIN_FRAC:
+                    _agree.append(r)
+                else:
+                    print(f"  Rejected: solution puts the {len(_anc['anchors'][0])} saturated-core anchors {_med:.1f} px "
+                          f"(median) from their cores ({100 * _frac:.0f}% within {_jsat.JWST_ANCHOR_TOL_PX:g} px)")
+            if not _agree:
+                _results = [dict(reason=f"no solution agrees with the saturated-core anchors (header offset "
+                                        f"{_anc['dx']:+.1f},{_anc['dy']:+.1f} px from {len(_anc['anchors'][0])} anchors)")]
+            _good = _agree
+        # header-provenance plausibility (2026-10-08): a solution farther from the header than its WCS label ever
+        # shows in solid solutions (the scan window) must be highly significant; marginal far-off solutions in
+        # sparse fields (archive census: 933 suspect 'successes', e.g. Gaia-tied headers at 2-6") are rejected.
+        if _win_as and _good:
+            _ps = float(params['pixel_scale'])
+            def _off_as(r):
+                return float(np.hypot(r['xt_o'] - r['xs_o'], r['yt_o'] - r['ys_o'])) * _ps
+            # (an anchor-confirmed solution is exempt: the saturated cores measured where the header really is)
+            _implaus = [r for r in _good if _off_as(r) > float(_win_as) and r['_fap'] > HEADER_PLAUS_FAP and _anc is None]
+            if _implaus:
+                for r in _implaus:
+                    print(f"  Rejected: {_off_as(r):.2f}\" from a {params['wcsname'] or 'JWST'} header (window {_win_as}\") "
+                          f"with only P={r['_fap']:.1e} against chance")
+                _good = [r for r in _good if r not in _implaus]
+                if not _good:
+                    _results = [dict(reason=f"solution {_off_as(_implaus[0]):.2f}\" from a {params['wcsname'] or 'JWST'} header "
+                                            f"(window {_win_as}\") and only P={_implaus[0]['_fap']:.1e} against chance — implausible")]
+        # (anchor agreement is the stronger geometric confirmation: no triangle requirement then)
+        if _PROTO and TRIANGLES and TRI_REQUIRE and _good and _n_trust is not None and _n_trust < TRI_MAX_TRUST and _anc is None:
+            _c0 = np.array([params['x_cen'], params['y_cen']]); _s0 = float(params['initial_scale'])
+            def _gc(r):
+                return np.array([r['A'] * (_c0[0] - r['xs_o']) + r['B'] * (_c0[1] - r['ys_o']) + r['xt_o'],
+                                 r['C'] * (_c0[0] - r['xs_o']) + r['D'] * (_c0[1] - r['ys_o']) + r['yt_o']])
+            _tri_pts = [_c0 - _s0 * np.array([a, b]) for a, b, _n, _sp in _tri]
+            _sup = [r for r in _good if any(np.hypot(*(_gc(r) - tp)) < TRI_AGREE_PX for tp in _tri_pts)]
+            if _sup:
+                # a geometrically confirmed solution exists: it wins over vote-only ones
+                if len(_sup) < len(_good):
+                    print(f"  Triangle check ({_n_trust} Gaia in the footprint): {len(_good) - len(_sup)} vote-only "
+                          f"solution(s) dropped in favour of {len(_sup)} triangle-supported one(s)")
+                _good = _sup
+            else:
+                # no triangle support: only very significant vote solutions survive (690-image test: genuine low-N
+                # solutions had P <= 4e-14, the spurious 'suspects' P >= 1.7e-10)
+                # ... or lie where the header provenance says it should (COSMOS 2026-10-09: genuine 3-5-match
+                # solutions 0.1-0.7\" from GSC/HSC/Gaia-tied headers were dropped; the false locks sit 1.1-2.8\" out)
+                _near = params.get('near_header_arcsec'); _ps = float(params['pixel_scale'])
+                def _oa(r):
+                    return float(np.hypot(r['xt_o'] - r['xs_o'], r['yt_o'] - r['ys_o'])) * _ps
+                _strong = [r for r in _good if r['_fap'] <= TRI_STRONG_FAP or (_near is not None and _oa(r) <= _near)]
+                if len(_strong) < len(_good):
+                    print(f"  Triangle check ({_n_trust} Gaia in the footprint): no triangle support; "
+                          f"{len(_good) - len(_strong)} vote-only solution(s) with P > {TRI_STRONG_FAP:.0e} and > "
+                          f"{_near}\" from the header dropped")
+                if not _strong:
+                    _results = [dict(reason=f"no triangle-supported solution, no vote solution with P <= {TRI_STRONG_FAP:.0e} "
+                                            f"and none within {_near}\" of the header ({_n_trust} Gaia in the footprint)")]
+                _good = _strong
         if not _good:
             print(f"Finished {image_name}: {_results[0]['reason']}", file=original_stdout)
             return
@@ -1632,6 +2115,10 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
             output['hst_mag_st_gdc'] = mag_st_hst[final_matches['h_idx'].values]
         if mag_ab_hst is not None:
             output['hst_mag_ab']     = mag_ab_hst[final_matches['h_idx'].values]
+        if _is_jwst_img:      # d4k-jwst merge: JWST columns only (HST matched files unchanged)
+            if mag_ab_gdc_hst is not None:
+                output['hst_mag_ab_gdc'] = mag_ab_gdc_hst[final_matches['h_idx'].values]
+            output['hst_mag_system']  = np.full(len(final_matches), mag_system)   # system of hst_mag_st_gdc
         output['gaia_source_id'] = gaia_df.iloc[in_field]['source_id'].to_numpy(dtype=np.int64)[final_matches['g_idx'].values]
         output['has_gaia_pms']   = has_gaia_pms[in_field][final_matches['g_idx'].values]
         output['gaia_ra_prop']   = ra_in[final_matches['g_idx'].values]
@@ -1664,6 +2151,18 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
                                params['x_cen'], params['y_cen'],
                                params['pixel_scale'], params['orientat']]
         trans_out.add_row(['n_chance_expected', _lam]); trans_out.add_row(['chance_fa_prob', _fap])
+        # scale prior centre used here (numeric only: read_transformation float()s every value)
+        if _is_jwst_img:      # d4k-jwst merge: JWST rows only (HST transformation files unchanged)
+            trans_out.add_row(['initial_scale', params['initial_scale']])
+            trans_out.add_row(['initial_scale_header', params.get('initial_scale_header', params['initial_scale'])])
+            # JWST saturated-star guards (numeric; NaN = not applicable)
+            trans_out.add_row(['n_near_sat_dropped', float(_n_sat_drop)])
+            trans_out.add_row(['n_sat_anchors', float(len(_anc['anchors'][0])) if _anc is not None else 0.0])
+            trans_out.add_row(['sat_anchor_dx', _anc['dx'] if _anc is not None else float('nan')])
+            trans_out.add_row(['sat_anchor_dy', _anc['dy'] if _anc is not None else float('nan')])
+            trans_out.add_row(['sat_anchor_resid_px', float(_pick.get('_anc_med', float('nan')))])
+            trans_out.add_row(['ab_minus_g', float(-np.median(final_matches['mag'].values - final_matches['mag_hst'].values))
+                               if mag_system == 'AB' else float('nan')])
         trans_out.write(os.path.join(hst['root'], "transformation.csv"), format='ascii.csv', overwrite=True)
         print(f"Finished {image_name}: Found {len(final_matches)} matches in {time.time()-start_time:.2f}s.", file=original_stdout)
 

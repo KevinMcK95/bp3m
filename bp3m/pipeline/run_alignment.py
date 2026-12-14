@@ -100,6 +100,9 @@ def run_alignment(  # noqa: C901
     exclude_2p_from_alignment: bool = False,
     fit_chip_offset: bool = False,
     prior_sigma_chip_px: float | None = None,
+    jwst_link: str = 'visit',
+    jwst_link_sigma_module_mas: float | None = None,
+    jwst_link_sigma_visit_mas: float | None = None,
     gaia_csv: "Path | list | None" = None,
     verbose_tests: bool = False,
     use_delve: bool = False,
@@ -245,6 +248,7 @@ def run_alignment(  # noqa: C901
             image_names = [
                 n for n in image_names
                 if int(stars_per_image[n]["use_for_alignment"].sum()) >= bp3m_min_stars
+                or imgs[n].get("prealign_only", False)      # JWST frames held by the visit link prior (never set for HST)
             ]
             dropped = before - len(image_names)
             if dropped:
@@ -356,11 +360,13 @@ def run_alignment(  # noqa: C901
     # Skew prior: with a learned GDC correction the ACS time-dependent skew is
     # removed and the Phase D width applies; without one the raw TDD (~1e-4) must
     # stay free (instrument_config, 2026-09-30).  CLI --prior_sigma_skew overrides.
+    _skew_hst_only = False   # d4k-jwst merge: the GDC model corrects HST positions only
     from bp3m.hst_prior import model_path as _hp_path, check_consistent as _hp_check
     _hp_check(pos_corr_model)   # 11-27: widths only with the correction + gauge_ref they were measured for
     if prior_sigma_skew is None and pos_corr_model and _hp_path() is None:   # 11-27: with --hst_prior_model the per-detector skew width applies
         from bp3m.instrument_config import SIGMA_SKEW_CORRECTED
         prior_sigma_skew = SIGMA_SKEW_CORRECTED
+        _skew_hst_only = True     # the model corrects HST positions only
         print(f"  skew prior: pos_corr_model applied -> sigma_skew = {prior_sigma_skew:g}")
     if use_sparse and fit_epoch_distortion:
         raise ValueError("--fit_epoch_distortion is not supported with --sparse yet")
@@ -372,6 +378,7 @@ def run_alignment(  # noqa: C901
                           prior_sigma_rot_deg=prior_sigma_rot_deg,
                           prior_sigma_scale=prior_sigma_scale,
                           prior_sigma_skew=prior_sigma_skew,
+                          prior_sigma_skew_hst_only=_skew_hst_only,
                           prior_sigma_pointing=prior_sigma_pointing,
                           prior_sigma_pair_rot_deg=prior_sigma_pair_rot_deg,
                           prior_sigma_pair_scale=prior_sigma_pair_scale,
@@ -380,6 +387,9 @@ def run_alignment(  # noqa: C901
                           use_pair_prior=use_pair_prior,
                           fit_chip_offset=fit_chip_offset,
                           prior_sigma_chip_px=prior_sigma_chip_px,
+                          jwst_link=jwst_link,
+                          jwst_link_sigma_module_mas=jwst_link_sigma_module_mas,
+                          jwst_link_sigma_visit_mas=jwst_link_sigma_visit_mas,
                           fit_epoch_distortion=fit_epoch_distortion,
                           epoch_dist_order=epoch_dist_order,
                           epoch_gap_days=epoch_gap_days,
@@ -1240,7 +1250,19 @@ def _save_results(output_dir, solver, images, gaia_catalog, image_names,
 
     # 2. Stellar astrometry
     g = gaia_catalog.copy()
-    g['n_hst_used'] = solver.gaia_n_hst_used  # detections used for alignment OR astrometry
+    # n_images_used: detections used for alignment OR astrometry over every telescope;
+    # n_hst_used / n_jwst_used: the per-telescope split (an HST-only run keeps
+    # n_hst_used == n_images_used, as before the JWST integration).
+    # d4k-jwst merge: the extra columns only when a non-HST telescope is in the solve (HST-only output unchanged)
+    _by_tel = getattr(solver, 'gaia_n_used_by_tel', {}) or {}
+    if any(_t != 'HST' for _t in _by_tel):
+        g['n_images_used'] = solver.gaia_n_hst_used
+        g['n_hst_used'] = _by_tel['HST'] if 'HST' in _by_tel else np.zeros(solver.n_stars, dtype=int)
+        for _tel, _arr in _by_tel.items():
+            if _tel != 'HST':
+                g[f'n_{_tel.lower()}_used'] = _arr
+    else:
+        g['n_hst_used'] = solver.gaia_n_hst_used  # detections used for alignment OR astrometry
 
     # Per-star alignment detection count
     n_align = np.zeros(solver.n_stars, dtype=int)
@@ -1564,6 +1586,11 @@ def _save_results(output_dir, solver, images, gaia_catalog, image_names,
             'sigma_pair_skew':         solver._prior_sigma_pair_skew,
             'sigma_pair_pointing_mas': solver._prior_sigma_pair_pointing,
             'sigma_chip_px':           getattr(solver, '_prior_sigma_chip_px', None),
+            # d4k-jwst merge: JWST link keys only when the solve has link groups (HST run_config unchanged)
+            **({'jwst_link':           getattr(solver, '_jwst_link', 'none'),
+                'jwst_link_groups':    [dict(label=g['label'], level=g['level'], n=len(g['members']), sigmas=g['sigmas'])
+                                        for g in getattr(solver, '_link_groups', [])]}
+               if getattr(solver, '_link_groups', []) else {}),
         },
         # 11-27: the CLI-level widths (None = per-image value from the image meta, i.e. instrument_config / --hst_prior_model);
         # later stages (v2, pop fit) inherit THESE, so per-detector widths are not replaced by the global defaults above

@@ -33,6 +33,8 @@ ZP_REF_MIN_MATCHES = 10
 GROUP_RMS_FACTOR = 5.0   # 12-05 fix 6 (DR4): counted-residual sigma > this x the visit group's median -> suspect (re-solve or demote)
 GROUP_RMS_MIN_OTHERS = 2  # ... needs >= this many other successful members to define the median
 ZP_GATE_MAX_N = 20       # chance (spurious) solutions only happen at low N; >= this the zero point is not used
+JWST_MAX_HEADER_OFFSET_MAS = 300.0   # JWST headers are Gaia-tied (FGS, GSC 2.4.2+): a solution this far off is spurious
+PREALIGN_MAX_SPREAD_PX = 3.0         # sibling consensus must agree this well to pre-align an unmatched JWST frame
 
 
 def filter_key(flc) -> tuple:
@@ -131,6 +133,7 @@ class Member:
             self.xr = (float(np.percentile(x[okp], 1)), float(np.percentile(x[okp], 99)))
             self.yr = (float(np.percentile(y[okp], 1)), float(np.percentile(y[okp], 99)))
         self.wcsname = str(fits.getheader(self.flc, 1).get('WCSNAME', ''))
+        self.telescope = str(fits.getheader(self.flc, 0).get('TELESCOP', 'HST')).strip().upper() or 'HST'
         self.ids, self.trans, self.affine, self.E = set(), None, None, None
         self.filt = filter_key(self.flc); self.zp = float('nan'); self.rms = float('nan')
         if self.ok:
@@ -167,13 +170,50 @@ def low_n_suspect(member, max_n: int = LOW_N_MAX, max_offset_mas: float = LOW_N_
     from gaia_cross_match import sibling_seed as ss
     if not getattr(member, 'ok', False) or member.n > max_n or member.trans is None:
         return False, None
-    if not any(k in str(member.wcsname).upper() for k in GAIA_TIED_WCS):
+    # JWST headers are always Gaia-tied (FGS guide stars from GSC 2.4.2+; no WCSNAME keyword)
+    if getattr(member, 'telescope', 'HST') != 'JWST' and not any(k in str(member.wcsname).upper() for k in GAIA_TIED_WCS):
         return False, None
     try:
         E = member.E or ss.measure_header_error(member.params, member.trans, member.xr, member.yr)
     except Exception:
         return False, None
     return bool(E['offset_mas'] > max_offset_mas), E
+
+
+JWST_HDR_STRONG_N = 20          # a far-from-header solution this well matched is real (M92 ERS 2022-06: 2" offsets, 40-94 matches)
+JWST_HDR_STRONG_FA = 1e-15
+JWST_HDR_AGREE_MAS = 150.0      # far-from-header solutions that agree with a sibling this well share a real header error
+
+
+def _jwst_header_E(member):
+    if getattr(member, 'telescope', 'HST') != 'JWST' or not getattr(member, 'ok', False) or member.trans is None:
+        return None
+    from gaia_cross_match import sibling_seed as ss
+    try:
+        return member.E or ss.measure_header_error(member.params, member.trans, member.xr, member.yr)
+    except Exception:
+        return None
+
+
+def jwst_header_bad(member, group=None) -> bool:
+    """JWST member whose Gaia solution sits > JWST_MAX_HEADER_OFFSET_MAS from its (Gaia-tied) header AND is not
+    corroborated: spurious solutions (Draco program 4513 module B: 0.3-1.5" offsets from diffraction-spike
+    detections of saturated Gaia stars, 6-11 'matches', inconsistent between dithers) are demoted, while a
+    genuine large header error (M92 ERS 1334, 2022-06-20: all frames of the visit off by (-1846, -696) mas with
+    40-94 matches, FA 1e-62..1e-267) is kept because it is strongly matched and shared by the siblings."""
+    E = _jwst_header_E(member)
+    if E is None or E['offset_mas'] <= JWST_MAX_HEADER_OFFSET_MAS:
+        return False
+    fa = float(member.trans.get('chance_fa_prob', 1.0)) if isinstance(member.trans, dict) else 1.0
+    if member.n >= JWST_HDR_STRONG_N and fa < JWST_HDR_STRONG_FA:
+        return False
+    for s in (group or []):
+        if s is member:
+            continue
+        Es = _jwst_header_E(s)
+        if Es is not None and np.hypot(Es['tx'] - E['tx'], Es['ty'] - E['ty']) < JWST_HDR_AGREE_MAS:
+            return False
+    return True
 
 
 def affine_from_trans(tr: dict, c) -> tuple:
@@ -237,7 +277,8 @@ def classify(group: list, zp_ref: dict | None = None) -> dict:
     A success whose zero point (Gaia G - STMAG) is inconsistent with its filter is a suspect
     whatever its siblings say: spurious solutions match faint junk and sit ~10 mag off."""
     zp_ref = zp_ref or {}
-    sane = {m.name: (m.ok and zp_sane(m.zp, zp_ref.get(m.filt), m.n)) for m in group}
+    hdr_bad = {m.name: jwst_header_bad(m, group) for m in group}   # d4k-jwst merge: always False for HST members
+    sane = {m.name: (m.ok and zp_sane(m.zp, zp_ref.get(m.filt), m.n) and not hdr_bad[m.name]) for m in group}
     # 12-05 fix 6 (DR4): a solution whose counted-residual sigma is > GROUP_RMS_FACTOR x the median of its successful siblings
     rms_bad = {}
     from gaia_cross_match.cross_match import audit_fixes_on
@@ -257,7 +298,7 @@ def classify(group: list, zp_ref: dict | None = None) -> dict:
         if not m.ok:
             cls = 'failed'
         elif not sane[m.name]:
-            cls = 'suspect'
+            cls = 'suspect'          # zero point off for its filter, or (JWST) too far from the Gaia-tied header
         elif m.E is None:
             cls = 'weak'
         else:
@@ -268,8 +309,9 @@ def classify(group: list, zp_ref: dict | None = None) -> dict:
                     cls = 'suspect'
         _rb = rms_bad.get(m.name, False)
         info[m.name] = dict(cls=cls, cons=cons, disagree_px=d, zp=m.zp, zp_ref=zp_ref.get(m.filt),
-                            zp_bad=bool(m.ok and not sane[m.name] and not _rb), rms_bad=_rb,
-                            rms=(None if not np.isfinite(getattr(m, 'rms', np.nan)) else round(float(m.rms), 4)))
+                            zp_bad=bool(m.ok and not sane[m.name] and not _rb and not hdr_bad[m.name]), rms_bad=_rb,
+                            rms=(None if not np.isfinite(getattr(m, 'rms', np.nan)) else round(float(m.rms), 4)),
+                            **({'hdr_bad': True} if hdr_bad[m.name] else {}))   # d4k-jwst merge: JWST only (never true for HST)
     # a 'weak' member is also suspect when it disagrees with a consistent consensus
     for m in group:
         i = info[m.name]
@@ -516,6 +558,8 @@ def run_group_pass(folders: list, gaia_df: pd.DataFrame, match_kwargs: dict, par
         f"{len(groups) - len(todo)} unchanged since their last pass (skipped), {len(todo)} to check")
     if not todo:
         return 0
+    if callable(gaia_df):    # lazily loaded field Gaia table (run_cross_match): only now is it needed
+        gaia_df = gaia_df()
     for fs in todo:          # stale scratch dirs from an interrupted pass
         for f in fs:
             for d in Path(f['root']).glob('.xmatch_group_tmp*'):
@@ -552,14 +596,15 @@ def run_group_pass(folders: list, gaia_df: pd.DataFrame, match_kwargs: dict, par
                     if cons is None:
                         results.setdefault(m.name, dict(cls=i['cls'], result='no trusted sibling', n_before=m.n, n_after=m.n,
                                                         zp_bad=i.get('zp_bad', False), zp=i.get('zp'), zp_ref=i.get('zp_ref'),
-                                                        rms_bad=i.get('rms_bad', False), rms=i.get('rms')))
+                                                        rms_bad=i.get('rms_bad', False), rms=i.get('rms'), **({'hdr_bad': True} if i.get('hdr_bad') else {})))
                         continue
                     guess, reason = cons[0], f"{i['cls']}: seeded from {cons[2]} sibling(s)"
                 else:
                     guess = m.affine if (i['cls'] == 'trusted' or cons is None) else cons[0]
                     k = _recoverable(m, guess, master, gaia_df)
                     if k == 0:
-                        results.setdefault(m.name, dict(cls=i['cls'], result='complete (no recoverable master stars)', n_before=m.n, n_after=m.n))
+                        results.setdefault(m.name, dict(cls=i['cls'], result='complete (no recoverable master stars)', n_before=m.n, n_after=m.n,
+                                                        **({'hdr_bad': True} if i.get('hdr_bad') else {})))
                         continue
                     reason = f"{i['cls']}: {k} missing master star(s) with a detection <{RECOVER_PX} px"
                 hst = {'root': str(m.root), 'flc': m.flc, 'catalog': m.catalog}
@@ -596,7 +641,7 @@ def run_group_pass(folders: list, gaia_df: pd.DataFrame, match_kwargs: dict, par
             m, i, guess, reason, gi, master = ctx[root]; tmp = Path(tmp)
             note = dict(version=GROUP_PASS_VERSION, round=rnd, cls=i['cls'], reason=reason, n_before=m.n, n_after=m.n,
                         zp_bad=i.get('zp_bad', False), zp=i.get('zp'), zp_ref=i.get('zp_ref'),
-                        rms_bad=i.get('rms_bad', False), rms=i.get('rms'))
+                        rms_bad=i.get('rms_bad', False), rms=i.get('rms'), **({'hdr_bad': True} if i.get('hdr_bad') else {}))
             res = 'rejected'
             if err:
                 note['result'] = f'error: {err}'
@@ -638,10 +683,11 @@ def run_group_pass(folders: list, gaia_df: pd.DataFrame, match_kwargs: dict, par
     for fs in todo:
         for f in fs:
             r = Path(f['root']); nm = r.name; note = results.get(nm)
-            if not note or not (note.get('zp_bad') or note.get('rms_bad')) or note.get('result') == 'accepted':
+            if not note or not (note.get('zp_bad') or note.get('rms_bad') or note.get('hdr_bad')) or note.get('result') == 'accepted':
                 continue
             note['demoted'] = True; n_demoted += 1
-            _why = (f"zero point {note.get('zp'):+.2f} vs {note.get('zp_ref')} for its filter" if note.get('zp_bad') else
+            _why = (f"solution > {JWST_MAX_HEADER_OFFSET_MAS:.0f} mas from its Gaia-tied JWST header (spurious)" if note.get('hdr_bad') else
+                    f"zero point {note.get('zp'):+.2f} vs {note.get('zp_ref')} for its filter" if note.get('zp_bad') else
                     f"residual sigma {note.get('rms')} px > {GROUP_RMS_FACTOR:g} x its visit group's median")   # 12-05 fix 6
             log(f"    [{_ts()}] {nm}: {_why} and no sibling-consistent re-solution -> demoted to failed")
             if apply:
@@ -678,3 +724,121 @@ def run_group_pass(folders: list, gaia_df: pd.DataFrame, match_kwargs: dict, par
     log(f"  [{_ts()}] visit-group completion done: {acc} image(s) improved ({rec_fail} failed recovered, "
         f"{rec_sus} suspect re-solved), {n_demoted} spurious solution(s) demoted, {gain:+d} matched stars in total")
     return n_changed
+
+
+# ---------------------------------------------------------------------------
+# JWST: sibling-predicted transformations for frames without a Gaia solution (2026-10-07)
+# ---------------------------------------------------------------------------
+
+PREALIGN_CACHE_VERSION = 1   # bump on any change to write_jwst_sibling_prealign / classify / consensus logic
+
+
+def _prealign_member_sig(f: dict) -> list:
+    """Everything a Member (and the prealign file it may own) is built from: status, match, transformation,
+    catalogue and image (size + mtime), and the current transformation_prealign.csv."""
+    r = Path(f['root'])
+
+    def _st(p):
+        try:
+            st = Path(p).stat()
+            return [st.st_size, st.st_mtime_ns]
+        except OSError:
+            return None
+    return [r.name, file_md5(r / 'xmatch_status.json'), file_md5(r / 'matched_gaia.csv'),
+            file_md5(r / 'transformation.csv'), _st(f['catalog']), _st(f['flc']),
+            file_md5(r / 'transformation_prealign.csv')]
+
+
+def _prealign_group_sig(fs: list) -> str:
+    blob = json.dumps({'v': PREALIGN_CACHE_VERSION, 'gp': GROUP_PASS_VERSION, 'min_sib': MIN_SIB_MATCHES,
+                       'spread': PREALIGN_MAX_SPREAD_PX, 'low_n': [LOW_N_MAX, LOW_N_MAX_OFFSET_MAS],
+                       'members': sorted(_prealign_member_sig(f) for f in fs)}, sort_keys=True, default=str)
+    return hashlib.md5(blob.encode()).hexdigest()[:16]
+
+
+def _jwst_tel_dir(folders: list) -> "Path | None":
+    """{field}/JWST for folders laid out as {field}/JWST/mastDownload/JWST/<image>, else None."""
+    try:
+        r = Path(folders[0]['root'])
+        return r.parents[2] if r.parents[1].name == 'mastDownload' else None
+    except (IndexError, KeyError):
+        return None
+
+
+def write_jwst_sibling_prealign(folders: list, log=print) -> int:
+    """For every JWST frame of a visit group WITHOUT a usable Gaia solution (cross-match failed, or demoted as
+    spurious) write <image>/transformation_prealign.csv: the transformation.csv-schema affine predicted from the
+    trusted siblings' consensus header error (the frame's own header + the visit's shared error).  The v1 loader
+    admits such frames with zero stars and the solver's link prior (bp3m.jwst_links) ties their transformation to
+    the matched detectors of the visit; v2 then couples them through the faint HST/JWST-common stars.  In the
+    sparse M31-satellite fields (And XIV: 125/154 frames unmatched) the G < 19 Gaia stars are saturated in the
+    300 s NIRCam frames, so this is the only way the SW detectors enter the solve.  Returns the number written;
+    stale files of frames that have their own good solution are removed."""
+    # Groups whose members' inputs and prealign files are unchanged since the last call are skipped
+    # (2026-10-12: building Member() for all 2833 47Tuc_JWST_dev frames took 23 min although every group was
+    # unchanged).  The header-only grouping shares the group pass's visit_groups_cache.json.
+    _tel = _jwst_tel_dir(folders) if folders else None
+    groups = light_groups(folders, (_tel / 'visit_groups_cache.json') if _tel is not None else None)
+    _cpath = (_tel / 'jwst_prealign_cache.json') if _tel is not None else None
+    try:
+        _cache = json.loads(_cpath.read_text()) if _cpath is not None and _cpath.exists() else {}
+    except Exception:
+        _cache = {}
+    _new_cache = {}
+    n_written = n_removed = n_nocons = n_skipped = 0
+    for fs in groups:
+        _gkey = ','.join(sorted(Path(f['root']).name for f in fs))
+        _sig = _prealign_group_sig(fs)
+        _c = _cache.get(_gkey)
+        if _c is not None and _c.get('sig') == _sig:
+            n_written += int(_c.get('n_written', 0)); n_nocons += int(_c.get('n_nocons', 0))
+            n_skipped += 1; _new_cache[_gkey] = _c
+            continue
+        _counts = _process_prealign_group(fs)
+        n_written += _counts[0]; n_removed += _counts[1]; n_nocons += _counts[2]
+        _new_cache[_gkey] = {'sig': _prealign_group_sig(fs), 'n_written': _counts[0], 'n_nocons': _counts[2]}
+    if _cpath is not None:
+        try:
+            _tmp = _cpath.with_name(_cpath.name + '.tmp')
+            _tmp.write_text(json.dumps(_new_cache)); _tmp.replace(_cpath)
+        except Exception:
+            pass
+    log(f"  [{_ts()}] JWST sibling pre-alignment: {n_written} unmatched frame(s) given a sibling-predicted "
+        f"transformation_prealign.csv ({n_nocons} without a consistent sibling consensus, {n_removed} stale file(s) removed; "
+        f"{n_skipped}/{len(groups)} group(s) unchanged, skipped)")
+    return n_written
+
+
+def _process_prealign_group(fs: list) -> tuple:
+    """One visit group of write_jwst_sibling_prealign -> (n_written, n_removed, n_nocons)."""
+    n_written = n_removed = n_nocons = 0
+    ms = [m for m in (Member(f) for f in fs) if not m.empty and getattr(m, 'telescope', 'HST') == 'JWST']
+    if not ms:
+        return 0, 0, 0
+    info = classify(ms, {})
+    trusted = [m for m in ms if info[m.name]['cls'] == 'trusted']
+    for m in ms:
+        pre = m.root / 'transformation_prealign.csv'
+        if m.ok and info[m.name]['cls'] != 'suspect':
+            if pre.exists():
+                pre.unlink(); n_removed += 1
+            continue
+        cons = consensus(m, [s for s in trusted if s is not m])
+        if cons is None or cons[1] > PREALIGN_MAX_SPREAD_PX:
+            n_nocons += 1
+            if pre.exists():
+                pre.unlink(); n_removed += 1
+            continue
+        (M, t), spread, n_sib = cons
+        A_, B_, C_, D_ = M[0, 0], M[0, 1], M[1, 0], M[1, 1]
+        fr = m.params
+        vals = dict(A=A_, B=B_, C=C_, D=D_, xs_o=m.c[0], ys_o=m.c[1], xt_o=t[0], yt_o=t[1],
+                    ratio=float(np.sqrt(abs(A_ * D_ - B_ * C_))), rot_deg=float(np.degrees(np.arctan2(B_ - C_, A_ + D_))),
+                    on_skew=0.5 * (A_ - D_), off_skew=0.5 * (B_ + C_), zp=np.nan,
+                    ra_cen=fr['ra_cen'], dec_cen=fr['dec_cen'], x_cen=fr['x_cen'], y_cen=fr['y_cen'],
+                    pixel_scale=fr['pixel_scale'], orientat=fr['orientat'], prealign_anchor=np.nan,
+                    initial_scale=fr.get('initial_scale', np.nan), initial_scale_header=fr.get('initial_scale_header', np.nan),
+                    n_match=0, rms_px=float(spread), n_siblings=int(n_sib), prealign_source='jwst_visit_siblings')
+        pd.DataFrame({'parameter': list(vals), 'value': list(vals.values())}).to_csv(pre, index=False)
+        n_written += 1
+    return n_written, n_removed, n_nocons

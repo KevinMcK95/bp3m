@@ -98,11 +98,27 @@ def _load_one_image(work):
     img_dir_str, img_name = work
     img_dir = Path(img_dir_str)
     meta = _read_image_meta(img_dir, img_name)
+    # a failed / demoted re-match can leave a STALE transformation.csv without matched_gaia.csv
+    _unmatched = meta is None or not (img_dir / "matched_gaia.csv").exists()
+    if _unmatched and (img_dir / "transformation_prealign.csv").exists():
+        # JWST frame without a Gaia solution but with a sibling-predicted transformation
+        # (xmatch_groups.write_jwst_sibling_prealign): admitted with ZERO stars; the solver's
+        # link prior (bp3m.jwst_links) ties its transformation to the matched detectors of
+        # its visit.  HST prealign files are consumed by v2 only (visit_prealign.load_prealign).
+        _m = _read_image_meta(img_dir, img_name, transformation_file="transformation_prealign.csv")
+        if _m is not None and str(_m.get("telescope", "HST")).upper() == "JWST":
+            _m["prealign_only"] = True
+            return img_name, _m, _empty_stars_df(), False
     if meta is None:
         return img_name, None, None, False
     pc = _LDR_STATE["pc"]
+    # pos_err_floor: one value, or {'HST': px, 'JWST': px} resolved by the image's
+    # telescope (floors stay in each detector's own pixels, user 2026-10-07)
+    _floor = _LDR_STATE["floor"]
+    if isinstance(_floor, dict):
+        _floor = float(_floor.get(meta.get("telescope", "HST"), _floor.get("HST", _MIN_POS_ERR_PX)))
     stars_df = _build_stars_df(img_dir, img_name, _LDR_STATE["g2i"],
-                               _LDR_STATE["floor"], pos_corr=pc, meta=meta,
+                               _floor, pos_corr=pc, meta=meta,
                                pos_corr_model=_LDR_STATE.get("pcm"))
     matched = (pc is not None and stars_df is not None
                and pc.match(meta.get("instrument", ""),
@@ -155,9 +171,151 @@ def resolve_gaia_csvs(field_path):
             False)
 
 
+class GaiaIdFloatMap:
+    """float(source_id) -> int64 source_id, vectorised (np.searchsorted on sorted float keys).
+
+    Same answers as the dict ``{float(g): np.int64(g) for g in ids}`` built in catalogue order: on a
+    float64 collision (two 19-digit ids rounding to the same double) the LAST id in catalogue order wins,
+    exactly as dict assignment does.  Replaces that 3M-entry dict for dense fields (2026-10-12 profile:
+    2.9 s per 47Tuc_JWST_dev worker to build, and a pickled copy per loader process)."""
+
+    def __init__(self, ids):
+        ids = np.asarray(ids, dtype=np.int64)
+        f = ids.astype(np.float64)
+        order = np.argsort(f, kind="stable")          # stable: equal keys stay in catalogue order
+        fs, gs = f[order], ids[order]
+        last = np.ones(len(fs), dtype=bool)
+        if len(fs) > 1:
+            last[:-1] = fs[1:] != fs[:-1]
+        self.keys, self.vals = fs[last], gs[last]
+
+    def lookup(self, floats, missing=-1) -> np.ndarray:
+        floats = np.asarray(floats, dtype=np.float64)
+        out = np.full(floats.shape, np.int64(missing), dtype=np.int64)
+        if len(self.keys) == 0 or floats.size == 0:
+            return out
+        i = np.clip(np.searchsorted(self.keys, floats), 0, len(self.keys) - 1)
+        hit = self.keys[i] == floats                   # NaN never hits (as a dict lookup of a NaN misses)
+        out[hit] = self.vals[i[hit]]
+        return out
+
+    def get(self, f, default=None):
+        """dict.get-compatible single lookup."""
+        if len(self.keys) == 0:
+            return default
+        f = float(f)
+        i = min(int(np.searchsorted(self.keys, f)), len(self.keys) - 1)
+        return np.int64(self.vals[i]) if self.keys[i] == f else default
+
+
+def _in_sorted(sorted_ids: np.ndarray, values) -> np.ndarray:
+    """Boolean membership of ``values`` in the ascending int64 array ``sorted_ids`` (O(n log N); replaces
+    ``Series.isin(set)``, which re-hashes the whole N-element set on every call: 1.5 s per image against
+    47Tuc_JWST_dev's 3M Gaia ids)."""
+    values = np.asarray(values, dtype=np.int64)
+    if len(sorted_ids) == 0 or values.size == 0:
+        return np.zeros(values.shape, dtype=bool)
+    i = np.clip(np.searchsorted(sorted_ids, values), 0, len(sorted_ids) - 1)
+    return sorted_ids[i] == values
+
+
+# Slim Gaia catalogue cache (2026-10-12): every --fit_indv_images_only worker used to re-read the whole field
+# Gaia CSV for its one frame (47Tuc_JWST_dev: 3.0M rows / 1.7 GB, 22 s of a 43 s frame).  The processed
+# gaia_catalog (column subset, dropna, sort, dedup, rename) is written once as parquet next to the CSVs and
+# reused while every input CSV keeps its size and mtime; parquet keeps the int64 ids and float64 columns
+# exactly.  Bump _GAIA_SLIM_VERSION whenever the processing below changes.
+_GAIA_SLIM_VERSION = 2   # 2: + astrometric_excess_noise_sig (gaia-model merge 11-10)
+
+
+def _gaia_slim_cache_path(paths, mode: str) -> "Path | None":
+    import hashlib
+    try:
+        items = []
+        for p in paths:
+            st = Path(p).stat()
+            items.append((str(Path(p).resolve()), st.st_size, st.st_mtime_ns))
+    except OSError:
+        return None
+    blob = json.dumps({"v": _GAIA_SLIM_VERSION, "mode": mode, "files": items})
+    return Path(paths[0]).parent / ".bp3m_gaia_slim" / f"{hashlib.md5(blob.encode()).hexdigest()[:20]}.parquet"
+
+
+def _read_gaia_slim(path: "Path | None"):
+    if path is None or not path.exists():
+        return None
+    try:
+        return pd.read_parquet(path)
+    except Exception:
+        return None
+
+
+def _write_gaia_slim(path: "Path | None", df: pd.DataFrame) -> None:
+    if path is None:
+        return
+    try:
+        path.parent.mkdir(exist_ok=True)
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        df.to_parquet(tmp, index=False)
+        os.replace(tmp, path)                          # atomic: concurrent readers see the old or the new file
+    except Exception as exc:
+        print(f"  (Gaia slim cache not written: {exc})")
+
+
+# Science-image suffixes per telescope product: HST FLC/FLT, JWST stage-2 CAL.
+_IMAGE_SUFFIXES = ("_flc", "_flt", "_cal")
+_JWST_INSTRUMENTS = {"NIRCAM", "NIRISS", "MIRI"}
+_KM_PER_AU = 149597870.7
+
+
+def _image_file(img_dir: Path, img_name: str) -> "Path | None":
+    """The image's science FITS file ({name}_flc.fits, _flt or _cal), or None."""
+    for s in _IMAGE_SUFFIXES:
+        p = img_dir / f"{img_name}{s}.fits"
+        if p.exists():
+            return p
+    return None
+
+
+def _catalog_file(img_dir: Path, img_name: str) -> "Path | None":
+    """The pypass catalog next to the science image, or None."""
+    for s in _IMAGE_SUFFIXES:
+        p = img_dir / f"{img_name}{s}_catalog.fits"
+        if p.exists():
+            return p
+    return None
+
+
+def image_roots(field_dir) -> list:
+    """Existing per-telescope image roots of a field: {field}/HST/mastDownload/HST and
+    {field}/JWST/mastDownload/JWST (in that order)."""
+    field_dir = Path(field_dir)
+    return [field_dir / t / "mastDownload" / t for t in ("HST", "JWST")
+            if (field_dir / t / "mastDownload" / t).is_dir()]
+
+
+def find_image_dir(root_or_field, base: str) -> Path:
+    """Directory of image *base* in a field.  *root_or_field* is either the field
+    directory or one telescope root ({field}/{TEL}/mastDownload/{TEL}); every
+    telescope root is searched, so v2 code written against a single HST root finds
+    JWST exposures too.  Falls back to the HST path when the image is absent."""
+    p = Path(root_or_field)
+    field_dir = p.parents[2] if p.name in ("HST", "JWST") and p.parent.name == "mastDownload" else p
+    for r in image_roots(field_dir):
+        if (r / base).is_dir():
+            return r / base
+    return field_dir / "HST" / "mastDownload" / "HST" / base
+
+
+def _telescope_of(instrument: str) -> str:
+    return "JWST" if str(instrument).strip().upper() in _JWST_INSTRUMENTS else "HST"
+
+
 def _get_filter(h0) -> str:
-    """Return the science filter name, handling ACS (FILTER1/2) and WFC3 (FILTER)."""
+    """Return the science filter name, handling ACS (FILTER1/2), WFC3 (FILTER) and
+    JWST (FILTER; NIRISS imaging has FILTER=CLEAR with the band in PUPIL)."""
     filt = h0.get("FILTER", "")
+    if filt and str(filt).strip().upper() == "CLEAR" and str(h0.get("PUPIL", "")).strip():
+        return str(h0.get("PUPIL", "")).strip()
     if filt:
         return str(filt).strip()
     # ACS: one slot is CLEAR, the other is the science filter
@@ -206,9 +364,11 @@ def _read_image_meta(img_dir: Path, img_name: str,
     alignment (transformation_cfht_<exp>.csv, same schema/frame).
     """
     flc_path  = img_dir / f"{img_name}_flc.fits"
+    if not flc_path.exists():      # d4k-jwst merge: a JWST _cal image; HST exactly as before (the _flc file only)
+        flc_path = img_dir / f"{img_name}_cal.fits" if (img_dir / f"{img_name}_cal.fits").exists() else None
     tran_path = (img_dir / transformation_file) if transformation_file else __import__('bp3m.match_files', fromlist=['path']).path(img_dir, "transformation")   # 11-29: keyed
 
-    if not flc_path.exists() or not tran_path.exists():
+    if flc_path is None or not tran_path.exists():
         return None
 
     # ── FITS header ───────────────────────────────────────────────────────────
@@ -219,11 +379,15 @@ def _read_image_meta(img_dir: Path, img_name: str,
         instrument = str(h0.get("INSTRUME", "")).strip()
         detector   = str(h0.get("DETECTOR", "")).strip()
         filt       = _get_filter(h0)
+        telescope  = _telescope_of(instrument)
 
-        # Mid-exposure MJD
+        # Mid-exposure MJD (JWST: EXPSTART/EXPEND exist too; EXPMID is their mean and
+        # the epoch of the observatory ephemeris in the header)
         expstart = float(h0["EXPSTART"])
         expend   = float(h0["EXPEND"])
         hst_time_mjd = 0.5 * (expstart + expend)
+        if telescope == "JWST" and h0.get("EXPMID") is not None:
+            hst_time_mjd = float(h0["EXPMID"])
 
         # Pixel scale and rotation from primary SCI extension CD matrix
         cd11 = float(h1["CD1_1"]); cd12 = float(h1["CD1_2"])
@@ -233,12 +397,27 @@ def _read_image_meta(img_dir: Path, img_name: str,
         # this exposure is initial_scale x VAFACTOR (Leo I 2026-09-30: posterior
         # scale ratio - constant = 1.07 x (VAFACTOR-1), r = 0.99 for ACS; the
         # hst_dist_corr label projection has always used IDCSCALE x VAFACTOR).
+        # JWST writes the same quantity as VA_SCALE.
         try:
-            vafactor = float(h1.get("VAFACTOR", h0.get("VAFACTOR", 1.0)) or 1.0)
+            vafactor = float(h1.get("VAFACTOR", h1.get("VA_SCALE", h0.get("VAFACTOR", 1.0))) or 1.0)
         except (TypeError, ValueError):
             vafactor = 1.0
         if not np.isfinite(vafactor) or abs(vafactor - 1.0) > 5e-4:
             vafactor = 1.0
+
+        # Observer barycentric position for the parallax factors: JWST carries its
+        # ephemeris (JWST_X/Y/Z, km, equatorial ICRS, at EXPMID) in the SCI header;
+        # L2 is ~0.01 AU from Earth (<=1% of the parallax factor).  None -> the
+        # solver uses the Earth centre (HST).  From Liwen Chen's bp3m fork.
+        tele_xyz = None
+        if telescope == "JWST":
+            try:
+                tele_xyz = np.array([float(h1["JWST_X"]), float(h1["JWST_Y"]),
+                                     float(h1["JWST_Z"])]) / _KM_PER_AU
+                if not np.all(np.isfinite(tele_xyz)) or not (0.5 < np.linalg.norm(tele_xyz) < 1.5):
+                    tele_xyz = None
+            except Exception:
+                tele_xyz = None
 
     # ── transformation.csv ───────────────────────────────────────────────────
     tdf = pd.read_csv(tran_path).set_index("parameter")["value"]
@@ -256,6 +435,21 @@ def _read_image_meta(img_dir: Path, img_name: str,
     off_skew      = float(tdf.get("off_skew", 0.0))
 
     orig_pixel_scale_mas = pscale_arcsec * 1000.0   # mas/pix
+
+    # Scale prior centre: HST = instrument constant x VAFACTOR (Leo I calibration); JWST = the GDC
+    # frame's plate scale from the header WCS, measured by the cross-match and written to
+    # transformation.csv / transformation_prealign.csv as 'initial_scale' (2026-10-07; the
+    # per-detector constant x VA_SCALE mispredicted it by up to 3e-4 for NIRISS).  One definition for
+    # the cross-match, v1, v2 and both pop-fit loaders.
+    initial_scale_ratio = get_instrument_config(instrument, detector)["initial_scale"] * vafactor
+    scale_prior_source = "config_va"
+    if telescope == "JWST" and "initial_scale" in tdf.index:
+        try:
+            _isr = float(tdf["initial_scale"])
+            if np.isfinite(_isr) and 0.9 < _isr < 1.1:
+                initial_scale_ratio = _isr; scale_prior_source = "wcs_gdc"
+        except (TypeError, ValueError):
+            pass
 
     meta = {
         # Pointing / tangent point
@@ -275,7 +469,8 @@ def _read_image_meta(img_dir: Path, img_name: str,
         # sigma widths.  Sourced from instrument_config so cross-match and the
         # BP3M solver always use consistent values.  Solver uses these as
         # per-image defaults; explicit CLI overrides take precedence.
-        "initial_scale_ratio": get_instrument_config(instrument, detector)["initial_scale"] * vafactor,
+        "initial_scale_ratio": initial_scale_ratio,
+        "scale_prior_source":  scale_prior_source,
         "vafactor":            vafactor,
         **{k: v for k, v in get_instrument_config(instrument, detector).items()
            if k.startswith("sigma_")},
@@ -283,7 +478,10 @@ def _read_image_meta(img_dir: Path, img_name: str,
         "off_skew": off_skew,
         # Timing
         "hst_time_mjd": hst_time_mjd,
+        # Observer position (AU, barycentric ICRS) or None for the Earth centre
+        "tele_xyz":     tele_xyz,
         # Instrument
+        "telescope":  telescope,
         "instrument": instrument,
         "detector":   detector,
         "filter":     filt,
@@ -311,8 +509,8 @@ def _read_image_meta(img_dir: Path, img_name: str,
     }
 
     # ── Per-chip pointing from catalog FITS (optional) ────────────────────────
-    cat_path = img_dir / f"{img_name}_flc_catalog.fits"
-    if cat_path.exists():
+    cat_path = _catalog_file(img_dir, img_name)
+    if cat_path is not None:
         try:
             with fits.open(cat_path, memmap=False) as cat_hdu:
                 cat_hdr = cat_hdu[1].header
@@ -377,6 +575,8 @@ def _build_stars_df(img_dir: Path, img_name: str,
         only when the CSV was written with integer formatting).
     """
     cat_path   = img_dir / f"{img_name}_flc_catalog.fits"
+    if not cat_path.exists() and (img_dir / f"{img_name}_cal_catalog.fits").exists():
+        cat_path = img_dir / f"{img_name}_cal_catalog.fits"       # d4k-jwst merge: JWST _cal catalogue (HST exactly as before)
     match_path = __import__('bp3m.match_files', fromlist=['path']).path(img_dir, "matched")      # 11-29 (decision 9): the run's keyed / recorded file
 
     # require_match_file=False (Euclid-anchored images, bp3m.pipeline.euclid_anchor, BP3M_EUCLID_ANCHOR=1 only): the pairs come
@@ -385,6 +585,9 @@ def _build_stars_df(img_dir: Path, img_name: str,
         return None
     if not require_match_file and match_override is None:
         raise ValueError('require_match_file=False needs match_override')
+    # The learned GDC-residual model is HST-only (trained on ACS/WFC and WFC3/UVIS)
+    if pos_corr_model is not None and meta is not None and meta.get("telescope", "HST") != "HST":
+        pos_corr_model = None
 
     # ── Source catalog ────────────────────────────────────────────────────────
     with fits.open(cat_path, memmap=False) as cat_hdu:
@@ -409,7 +612,7 @@ def _build_stars_df(img_dir: Path, img_name: str,
         # Learned GDC-residual model (hst_dist_corr Stage 2): evaluated per
         # detection from the catalog row + FLC header, in memory only.
         if pos_corr_model is not None:
-            _hdr = pos_corr_model.read_header(img_dir / f"{img_name}_flc.fits")
+            _hdr = pos_corr_model.read_header(_image_file(img_dir, img_name))
             _mb = pos_corr_model.bias(tbl, _hdr)
             from bp3m.pos_corr_basis import record_status as _pc_rec      # 11-28 (H9): per-image outcome -> run_config
             _pc_rec(meta, pos_corr_model, _mb)
@@ -454,9 +657,12 @@ def _build_stars_df(img_dir: Path, img_name: str,
     if sid_col.dtype == np.float64 and gaia_float_to_int64 is not None:
         raw_floats = sid_col.to_numpy(float)
         _sentinel  = np.int64(-1)
-        gaia_ids   = np.array(
-            [gaia_float_to_int64.get(f, _sentinel) for f in raw_floats],
-            dtype=np.int64)
+        if isinstance(gaia_float_to_int64, GaiaIdFloatMap):
+            gaia_ids = gaia_float_to_int64.lookup(raw_floats, missing=_sentinel)
+        else:
+            gaia_ids = np.array(
+                [gaia_float_to_int64.get(f, _sentinel) for f in raw_floats],
+                dtype=np.int64)
         # Drop rows whose float ID couldn't be mapped (shouldn't happen for
         # stars that originated from this Gaia catalog, but guard just in case)
         valid = gaia_ids != _sentinel
@@ -519,6 +725,46 @@ def _build_stars_df(img_dir: Path, img_name: str,
     return df
 
 
+def prealign_only_images(field_dir) -> set:
+    """Image names whose solve metadata lives in transformation_prealign.csv: a sibling-predicted frame
+    (JWST visit siblings, xmatch_groups.write_jwst_sibling_prealign) with NO Gaia match of its own.  v1 admits
+    them with zero stars (prealign_only) and v2 (hst_catalog_crossmatch / data_loader_master) must read the
+    same file, since the v1 offsets refer to it."""
+    out = set()
+    for r in image_roots(Path(field_dir)):
+        for d in r.iterdir():
+            if d.is_dir() and (d / "transformation_prealign.csv").exists() and not (d / "matched_gaia.csv").exists():
+                out.add(d.name)
+    return out
+
+
+def sibling_only_images(field_dir) -> set:
+    """prealign-only images whose transformation_prealign.csv is a visit-SIBLING prediction (no Gaia match, no
+    epoch anchor).  Their geometry is only good to 20-100 mas; in a v2 solve they carry no PM information (their
+    stars have no other epoch there) but, through the visit link prior, they drag the anchored siblings of their
+    module off the HST-propagated frame (And XIV 2026-10-07: 1 mas/yr member-PM drift per anchoring pass)."""
+    out = set()
+    for name in prealign_only_images(field_dir):
+        try:
+            v = pd.read_csv(find_image_dir(Path(field_dir), name) / "transformation_prealign.csv").set_index("parameter")["value"]
+            if str(v.get("prealign_source", "jwst_visit_siblings")) == "jwst_visit_siblings":
+                out.add(name)
+        except Exception:
+            out.add(name)
+    return out
+
+
+def _empty_stars_df() -> pd.DataFrame:
+    """stars_df with no rows (prealign-only JWST frames); same columns/dtypes as _build_stars_df."""
+    return pd.DataFrame({
+        "Gaia_id": np.array([], dtype=np.int64), "X": np.array([], float), "Y": np.array([], float),
+        "X_orig": np.array([], float), "Y_orig": np.array([], float),
+        "x_hst_err": np.array([], float), "y_hst_err": np.array([], float), "xy_hst_corr": np.array([], float),
+        "q_hst": np.array([], float), "mag": np.array([], float),
+        "use_for_alignment": np.array([], bool), "use_for_fit": np.array([], bool),
+    })
+
+
 def _build_delve_only_stars_df(
     img_dir: Path,
     img_name: str,
@@ -572,7 +818,7 @@ def _build_delve_only_stars_df(
         # Learned GDC-residual model (hst_dist_corr Stage 2): evaluated per
         # detection from the catalog row + FLC header, in memory only.
         if pos_corr_model is not None:
-            _hdr = pos_corr_model.read_header(img_dir / f"{img_name}_flc.fits")
+            _hdr = pos_corr_model.read_header(_image_file(img_dir, img_name))
             _mb = pos_corr_model.bias(tbl, _hdr)
             if _mb is not None:
                 cat_xgdc = cat_xgdc - _mb[0]
@@ -711,6 +957,15 @@ def split_images_by_ccd(images, stars_per_image, min_stars_per_ccd: int = 20):
     for img in sorted(images.keys()):
         meta   = images[img]
         df     = stars_per_image[img]
+        # Only the two-chip HST detectors are split.  _get_amp_splits falls back to
+        # the ACS/WFC boundary for any unknown detector, which would cut a single-chip
+        # image (ACS/HRC, WFC3/IR, every JWST detector) at y=2048 whenever both halves
+        # held >= min_stars_per_ccd stars (fix from Liwen Chen's bp3m fork).
+        _key = (meta.get("instrument", "") + meta.get("detector", "")).upper()
+        if _key not in _TWO_CHIP_DETECTORS:
+            new_images[img] = dict(meta)
+            new_spi[img]    = df
+            continue
         y_col  = 'Y_orig' if 'Y_orig' in df.columns else 'Y'
         y_vals = df[y_col].to_numpy(float)
         y_split = _get_amp_splits(meta)["y_split"]
@@ -808,11 +1063,16 @@ def load_image_data_flc(data_root, field_name: str,
                              '(rerun the DELVE match on DR4 first, or set BP3M_GAIA_RELEASE=dr3)')
     data_root  = Path(data_root)
     field_path = data_root / field_name
+    # one root per telescope: {field}/HST/mastDownload/HST, {field}/JWST/mastDownload/JWST
+    image_roots = [field_path / t / "mastDownload" / t for t in ("HST", "JWST")
+                   if (field_path / t / "mastDownload" / t).exists()]
     hst_root   = field_path / "HST" / "mastDownload" / "HST"
     gaia_dir   = field_path / _gaia_subdir()
 
-    if not hst_root.exists():
-        raise FileNotFoundError(f"HST image directory not found: {hst_root}")
+    if not image_roots:
+        raise FileNotFoundError(
+            f"No image directory found for {field_name}: expected "
+            f"{field_path / 'HST' / 'mastDownload' / 'HST'} or {field_path / 'JWST' / 'mastDownload' / 'JWST'}")
 
     # ── Gaia catalog ──────────────────────────────────────────────────────────
     # Only the gaia_cols subset (below) survives into gaia_catalog, so restrict
@@ -838,80 +1098,96 @@ def load_image_data_flc(data_root, field_name: str,
         return _rgc(path, usecols=lambda c: c in _gaia_usecols, what='Gaia catalogue') \
                  .rename(columns={"SOURCE_ID": "source_id"})
 
+    # Which CSVs, and how they are combined (each mode keeps its original de-duplication order)
     if gaia_csv is not None:
         if isinstance(gaia_csv, (list, tuple)):
-            gaia_paths = [Path(p) for p in gaia_csv]
-            missing = [p for p in gaia_paths if not p.exists()]
+            _gaia_mode, _gaia_paths = "list", [Path(p) for p in gaia_csv]
+            missing = [p for p in _gaia_paths if not p.exists()]
             if missing:
                 raise FileNotFoundError(f"Gaia CSV(s) not found: {missing}")
-            gaia_frames = [_read_gaia_csv(p) for p in gaia_paths]
-            gaia_raw = (pd.concat(gaia_frames, ignore_index=True)
-                        .drop_duplicates("source_id"))
-            print(f"Loading {len(gaia_paths)} Gaia catalogs "
-                  f"({len(gaia_raw)} unique stars)")
         else:
             gaia_csv = Path(gaia_csv)
             if not gaia_csv.exists():
                 raise FileNotFoundError(f"Gaia CSV not found: {gaia_csv}")
-            print(f"Loading Gaia catalog: {gaia_csv.name}", flush=True)
+            _gaia_mode, _gaia_paths = "single", [gaia_csv]
+    else:
+        _gaia_paths, _from_sidecar = resolve_gaia_csvs(field_path)
+        if not _gaia_paths:
+            raise FileNotFoundError(f"No Gaia catalog files found in {gaia_dir}")
+        _gaia_mode = "resolved"
+
+    def _build_gaia_catalog():
+        if _gaia_mode == "list":
+            gaia_frames = [_read_gaia_csv(p) for p in _gaia_paths]
+            gaia_raw = (pd.concat(gaia_frames, ignore_index=True)
+                        .drop_duplicates("source_id"))
+            print(f"Loading {len(_gaia_paths)} Gaia catalogs "
+                  f"({len(gaia_raw)} unique stars)")
+        elif _gaia_mode == "single":
+            print(f"Loading Gaia catalog: {_gaia_paths[0].name}", flush=True)
             import time as _time
             _t0 = _time.time()
-            gaia_raw = _read_gaia_csv(gaia_csv)
+            gaia_raw = _read_gaia_csv(_gaia_paths[0])
             print(f"  {len(gaia_raw)} rows in {_time.time()-_t0:.1f}s", flush=True)
-    else:
-        gaia_files, _from_sidecar = resolve_gaia_csvs(field_path)
-        if not gaia_files:
-            raise FileNotFoundError(f"No Gaia catalog files found in {gaia_dir}")
-        if _from_sidecar:
-            print(f"Loading {len(gaia_files)} Gaia CSV(s) from the "
-                  f"{field_name}_gaia_files.json sidecar.")
-        elif len(gaia_files) > 1:
-            print(f"Loading {len(gaia_files)} Gaia CSV files (concatenated).")
-        gaia_frames = [_read_gaia_csv(f) for f in gaia_files]
-        gaia_raw = pd.concat(gaia_frames, ignore_index=True).drop_duplicates("source_id")
+        else:
+            if _from_sidecar:
+                print(f"Loading {len(_gaia_paths)} Gaia CSV(s) from the "
+                      f"{field_name}_gaia_files.json sidecar.")
+            elif len(_gaia_paths) > 1:
+                print(f"Loading {len(_gaia_paths)} Gaia CSV files (concatenated).")
+            gaia_frames = [_read_gaia_csv(f) for f in _gaia_paths]
+            gaia_raw = pd.concat(gaia_frames, ignore_index=True).drop_duplicates("source_id")
 
-    gaia_cols = [
-        "source_id", "ra", "dec", "ra_error", "dec_error", "ra_dec_corr",
-        "ra_parallax_corr", "ra_pmra_corr", "ra_pmdec_corr",
-        "dec_parallax_corr", "dec_pmra_corr", "dec_pmdec_corr",
-        "parallax", "parallax_error", "parallax_pmra_corr", "parallax_pmdec_corr",
-        "pmra", "pmra_error", "pmra_pmdec_corr", "pmdec", "pmdec_error",
-        "ref_epoch", "ruwe", "pseudocolour", "gmag", "gmag_error",
-        "bpmag", "bpmag_error", "rpmag", "rpmag_error", "bp_rp", "bp_rp_error",
-        "astrometric_excess_noise_sig", "v3_domain",
-        "q0_sol", "q0_astrom_ok", "q0_ref_ok", "q0_clean", "q0_colour_ok", "q0_reason", "phot_class", "z_cstar", "n10", "n10_56", "d4k_status", "d4k_flags", "d4k_n10_low_conf", "d4k_k_pmra", "d4k_k_pmdec", "d4k_k_plx",
-    ]
-    gaia_catalog = (
-        gaia_raw[__import__('bp3m.gaia_quality', fromlist=['keep_cols']).keep_cols(gaia_cols, gaia_raw.columns)]   # 12-03: + DR4 carry
-        .dropna(subset=["ra", "dec"])
-        .sort_values("source_id")
-        .drop_duplicates("source_id", keep="first")
-        .reset_index(drop=True)
-    )
-    gaia_catalog.rename(
-        columns={"source_id": "Gaia_id", "ref_epoch": "Gaia_time"}, inplace=True
-    )
-    # 11-11: Gaia astrometry of rows outside the model copy's calibration domain is not used (bp3m.gaia_model)
-    from .gaia_model import apply_reference_domain as _gm_ref_domain
-    gaia_catalog = _gm_ref_domain(gaia_catalog, f"{field_name} Gaia catalogue")
+        gaia_cols = [
+            "source_id", "ra", "dec", "ra_error", "dec_error", "ra_dec_corr",
+            "ra_parallax_corr", "ra_pmra_corr", "ra_pmdec_corr",
+            "dec_parallax_corr", "dec_pmra_corr", "dec_pmdec_corr",
+            "parallax", "parallax_error", "parallax_pmra_corr", "parallax_pmdec_corr",
+            "pmra", "pmra_error", "pmra_pmdec_corr", "pmdec", "pmdec_error",
+            "ref_epoch", "ruwe", "pseudocolour", "gmag", "gmag_error",
+            "bpmag", "bpmag_error", "rpmag", "rpmag_error", "bp_rp", "bp_rp_error",
+            "astrometric_excess_noise_sig", "v3_domain",
+            "q0_sol", "q0_astrom_ok", "q0_ref_ok", "q0_clean", "q0_colour_ok", "q0_reason", "phot_class", "z_cstar", "n10", "n10_56", "d4k_status", "d4k_flags", "d4k_n10_low_conf", "d4k_k_pmra", "d4k_k_pmdec", "d4k_k_plx",
+        ]
+        gaia_catalog = (
+            gaia_raw[__import__('bp3m.gaia_quality', fromlist=['keep_cols']).keep_cols(gaia_cols, gaia_raw.columns)]   # 12-03: + DR4 carry
+            .dropna(subset=["ra", "dec"])
+            .sort_values("source_id")
+            .drop_duplicates("source_id", keep="first")
+            .reset_index(drop=True)
+        )
+        gaia_catalog.rename(
+            columns={"source_id": "Gaia_id", "ref_epoch": "Gaia_time"}, inplace=True
+        )
+        # 11-11: Gaia astrometry of rows outside the model copy's calibration domain is not used (bp3m.gaia_model)
+        from .gaia_model import apply_reference_domain as _gm_ref_domain
+        gaia_catalog = _gm_ref_domain(gaia_catalog, f"{field_name} Gaia catalogue")
+        return gaia_catalog
+
+    # d4k-jwst merge: no slim parquet cache (it was keyed on the input CSVs only, not on the Gaia model / domain /
+    # DR4 sidecar settings this build depends on): the catalogue is built exactly as on the d4k line
+    gaia_catalog = _build_gaia_catalog()
 
     # Build a float64-keyed lookup for recovering exact int64 Gaia IDs from
     # matched_gaia.csv files that stored gaia_source_id as float (scientific
     # notation).  float(int64_id) is the same rounding that pandas applies when
     # writing an int64 column as float, so the dict keys match what the CSV
     # reader returns even when precision is lost.
-    gaia_float_to_int64: dict[float, np.int64] = {
-        float(gid): np.int64(gid) for gid in gaia_catalog["Gaia_id"].values
-    }
+    # (GaiaIdFloatMap: same answers as that dict, vectorised.)
+    gaia_float_to_int64 = GaiaIdFloatMap(gaia_catalog["Gaia_id"].to_numpy(np.int64))
 
     # ── Per-image data ────────────────────────────────────────────────────────
-    img_dirs = sorted(p for p in hst_root.iterdir() if p.is_dir())
+    img_dirs = sorted((p for r in image_roots for p in r.iterdir() if p.is_dir()),
+                      key=lambda p: p.name)
 
     images: dict          = {}
     stars_per_image: dict = {}
     summary_rows: list    = []
 
-    gaia_id_set = set(gaia_catalog["Gaia_id"].values)
+    # ascending int64 (gaia_catalog is sorted by source_id): membership by binary search
+    gaia_ids_sorted = gaia_catalog["Gaia_id"].to_numpy(np.int64)
+    if len(gaia_ids_sorted) > 1 and not np.all(gaia_ids_sorted[1:] >= gaia_ids_sorted[:-1]):
+        gaia_ids_sorted = np.sort(gaia_ids_sorted)
 
     _pos_corr = None
     _n_corr_imgs: list = []
@@ -960,14 +1236,15 @@ def load_image_data_flc(data_root, field_name: str,
             continue
         if _corr_matched:
             _n_corr_imgs.append(img_name)
-        if stars_df is None or len(stars_df) == 0:
+        _prealign_only = bool(meta.get("prealign_only", False))
+        if (stars_df is None or len(stars_df) == 0) and not _prealign_only:
             skipped.append(img_name)
             continue
 
         # Keep only stars that are in the Gaia catalog
-        in_gaia = stars_df["Gaia_id"].isin(gaia_id_set)
+        in_gaia = _in_sorted(gaia_ids_sorted, stars_df["Gaia_id"].to_numpy())
         stars_df = stars_df[in_gaia].reset_index(drop=True)
-        if len(stars_df) == 0:
+        if len(stars_df) == 0 and not _prealign_only:
             skipped.append(img_name)
             continue
 
@@ -1018,6 +1295,15 @@ def load_image_data_flc(data_root, field_name: str,
         print(f"  Pseudo-GDC applied to {len(_n_corr_imgs)}/{len(images)} "
               f"loaded images (others: no matching inst/det/filter)")
 
+    _n_pre = sum(1 for m in images.values() if m.get("prealign_only"))
+    if _n_pre:
+        print(f"  {_n_pre} JWST frame(s) admitted with a sibling-predicted transformation and no Gaia stars "
+              f"(transformation_prealign.csv; geometry from the visit link prior)")
+    _n_jw = sum(1 for m in images.values() if str(m.get("telescope", "HST")).upper() == "JWST")
+    if _n_jw:
+        _n_wcs = sum(1 for m in images.values() if m.get("scale_prior_source") == "wcs_gdc")
+        print(f"  JWST scale prior centre: header-WCS GDC-frame scale for {_n_wcs}/{_n_jw} frame(s)"
+              + (f" (config x VA_SCALE for the other {_n_jw - _n_wcs}: no 'initial_scale' in their transformation file)" if _n_wcs < _n_jw else ""))
     if skipped:
         print(f"  Skipped {len(skipped)} directories (missing required files): "
               f"{skipped}")
@@ -1325,7 +1611,10 @@ def load_image_data_flc(data_root, field_name: str,
     # wins, and downstream completeness checks then under-count the field.
     if summary_rows and restrict_images is None:
         summary_df  = pd.DataFrame(summary_rows)
-        summary_path = hst_root.parent.parent / "image_transformation_summaries.csv"
+        # legacy location {field}/HST/ (the HST root's grandparent); hst_root no longer exists since the
+        # loader iterates image_roots (HST + JWST) -- pop-fit v1 on And_XIV_JWST_dev hit the NameError
+        summary_path = field_path / "HST" / "image_transformation_summaries.csv"
+        summary_path.parent.mkdir(parents=True, exist_ok=True)
         summary_df.to_csv(summary_path, index=False)
         print(f"  Image summary written to '{summary_path}'")
 

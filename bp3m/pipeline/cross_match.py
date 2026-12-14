@@ -36,11 +36,14 @@ from bp3m.instrument_config import (
 
 
 def _find_image_folders(output_dir: Path, field_name: str,
-                         telescope: str = 'HST', im_type: str = '_flc') -> list[dict]:
+                         telescope: str = 'HST', im_type: str | None = None) -> list[dict]:
     """
     Return list of dicts with keys {root, catalog, flc} for each image that
-    has both an FLC FITS file and a matching _catalog.fits.
+    has both a science FITS file and a matching _catalog.fits.  The key is named
+    'flc' for every telescope (JWST: the _cal.fits file).
     """
+    if im_type is None:
+        im_type = '_cal' if telescope.upper() == 'JWST' else '_flc'
     root = (Path(output_dir) / field_name / telescope.upper()
             / "mastDownload" / telescope.upper())
     folders = []
@@ -112,6 +115,11 @@ def _detach_hardlinked_outputs(roots) -> int:
 
 
 WIDE_DISCOVERY_OFFSET = 150   # px; second attempt for images that fail at discovery_max_offset
+# JWST (2026-10-07): the FGS guide-star headers are good to ~0.1" (Draco: 5-50 mas), so the 4P offset search is
+# capped at 10 px (SW 0.31", LW 0.63") and the wide / very-wide retries are skipped.  With the 50 px window the
+# diffraction-spike / wing detections of the SATURATED Gaia stars (G < 19 saturates in 300 s NIRCam frames)
+# reproduced the Gaia pattern at a 0.3-1.5" offset and passed with 6-11 'matches' (Draco program 4513, module B).
+JWST_DISCOVERY_MAX_OFFSET = 10
 MARGINAL_FA_PROB = 1e-6       # a first success less significant than this also gets the wide attempt
 # Third attempt (2026-10-06) for images whose header WCS is NOT Gaia-aligned: short (2.5 s) SMC/LMC
 # Cepheid snapshots (programs 14648/15146/17097, WCSNAME IDC_2731450pi) carry header pointing errors
@@ -134,6 +142,7 @@ def _header_wcs_gaia_aligned(flc_path) -> bool:
 #   version bump (user 2026-10-06) -- it only changes the outcome of images that FAIL at v4, and those are re-run with
 #   --retry_failed_xmatch (BP3M_XMATCH_RETRY_FAILED=1) instead of a full archive rematch.
 XMATCH_ALGO_VERSION = 4
+JWST_XMATCH_VERSION = 1   # JWST-only logic (gaia_cross_match.jwst_saturation); a params_meta key only for JWST
 
 
 def catalog_gdc_changed(catalog_path) -> bool:
@@ -375,6 +384,7 @@ def _match_one(args):
             field_fill=kwargs.get('field_fill', None),
         )
         _off = kwargs.get('discovery_max_offset', 50)
+        _is_jwst = str(kwargs.get('telescope', 'HST')).upper() == 'JWST'   # no wide retries: header is Gaia-tied
         process_single_image(hst_dict, gaia_df, discovery_max_offset=_off, **_psi_kw)
         post_mtime = out.stat().st_mtime if out.exists() else None
         file_updated = post_mtime is not None and post_mtime != pre_mtime
@@ -388,6 +398,8 @@ def _match_one(args):
             except Exception:
                 return 1.0
         _marginal = file_updated and _fap_of() > MARGINAL_FA_PROB
+        # JWST: the wide retry stays available (early-mission headers can be 2" off: M92 ERS 1334, 2022-06);
+        # the chance-coincidence test and the Step-4c sibling-consistency gate guard against spurious solutions
         if (not file_updated or _marginal) and _off < WIDE_DISCOVERY_OFFSET:
             # a marginal first success (e.g. 7 pairs vs 1.3 by chance) can hide the real solution
             # outside the default window: run the wide attempt and keep the more significant one
@@ -415,7 +427,7 @@ def _match_one(args):
             else:
                 file_updated = _wide_new
             post_mtime = out.stat().st_mtime if out.exists() else None
-        if (not file_updated and max(_off, WIDE_DISCOVERY_OFFSET) < VERY_WIDE_DISCOVERY_OFFSET
+        if (not file_updated and not _is_jwst and max(_off, WIDE_DISCOVERY_OFFSET) < VERY_WIDE_DISCOVERY_OFFSET
                 and kwargs.get('very_wide_retry', True) and not _header_wcs_gaia_aligned(hst_dict['flc'])):
             _pre3 = out.stat().st_mtime if out.exists() else None
             process_single_image(hst_dict, gaia_df, discovery_max_offset=VERY_WIDE_DISCOVERY_OFFSET,
@@ -669,6 +681,7 @@ def run_cross_match(
     init_resid_max: float = 5.0,
     group_pass: bool = True,
     force_group_pass: bool = False,
+    exposure_pass: bool = True,
 ) -> list[Path]:
     """
     Cross-match all PSF-fit HST catalogs in a field against Gaia.
@@ -703,20 +716,33 @@ def run_cross_match(
     -------
     List of matched_gaia.csv paths
     """
-    if telescope.upper() != 'HST':
+    if telescope.upper() not in ('HST', 'JWST'):
         raise NotImplementedError(
-            "Cross-matching for non-HST telescopes is not yet implemented. "
-            "JWST support is planned once gaia_cross_match handles JWST headers."
-        )
+            f"Cross-matching for telescope '{telescope}' is not implemented (HST, JWST).")
+    if im_type is None:
+        im_type = '_cal' if telescope.upper() == 'JWST' else '_flc'
 
     from gaia_cross_match.cross_match import load_gaia_data
 
     print("\n" + "─"*50)
-    print("Step 4: Cross-matching HST ↔ Gaia")
+    print(f"Step 4: Cross-matching {telescope.upper()} ↔ Gaia")
     print("─"*50)
 
-    gaia_df = load_gaia_data(field_name, str(Path(output_dir)))
-    if gaia_df is None:
+    # The field Gaia table is loaded lazily (2026-10-12): a fully cached rerun only needs it if Step 4c
+    # finds a changed visit group (47Tuc_JWST_dev: ~1 min of CSV parsing for nothing otherwise).
+    _gaia_box: dict = {}
+
+    def _gaia():
+        if 'df' not in _gaia_box:
+            _gaia_box['df'] = load_gaia_data(field_name, str(Path(output_dir)))
+        if _gaia_box['df'] is None:
+            raise RuntimeError("could not load Gaia catalogue")
+        return _gaia_box['df']
+
+    # d4k-jwst merge: loaded up front as on the d4k line (the DR4 2p field fill below needs the whole table)
+    try:
+        gaia_df = _gaia()
+    except RuntimeError:
         print("  ERROR: could not load Gaia catalogue.")
         return []
 
@@ -740,11 +766,24 @@ def run_cross_match(
     if _n_det:
         print(f"  Detached {_n_det} hard-linked cross-match output file(s) (shared with a field copy) before rewriting")
 
+    if telescope.upper() == 'JWST' and pos_corr_model:
+        # the learned GDC correction is an HST model: the BP3M loaders never apply it to JWST positions, so the JWST
+        # cross-match neither applies it nor swaps in the tight solver plate priors it implies (2026-10-12)
+        print(f"  JWST: learned GDC correction {pos_corr_model} is HST-only — not applied; plate priors stay at the "
+              f"no-model widths")
+        pos_corr_model = None
+    if telescope.upper() == 'JWST' and discovery_max_offset > JWST_DISCOVERY_MAX_OFFSET:
+        print(f"  JWST: 4P offset search capped at +-{JWST_DISCOVERY_MAX_OFFSET} px (Gaia-tied FGS headers; was {discovery_max_offset})")
+        discovery_max_offset = JWST_DISCOVERY_MAX_OFFSET
     params_meta, prior_sigma_rot_deg, prior_sigma_scale, prior_sigma_skew = xmatch_params(
         hst_pix_floor=hst_pix_floor, min_matches=min_matches, zero_pm=zero_pm, max_mag_diff=max_mag_diff,
         scale_sweep=scale_sweep, discovery_max_offset=discovery_max_offset, use_resid_floor=use_resid_floor,
         prior_sigma_rot_deg=prior_sigma_rot_deg, prior_sigma_scale=prior_sigma_scale, prior_sigma_skew=prior_sigma_skew,
         init_resid_max=init_resid_max, pos_corr_model=pos_corr_model)
+    if telescope.upper() == 'JWST':
+        # JWST-only matching version (HST keys unaffected).  1 = (2026-10-12) saturated-core anchors, spike / wing
+        # sources near saturated clusters dropped, AB - G gate, MIRI chance window, non-science frames skipped
+        params_meta['jwst_xmatch_version'] = JWST_XMATCH_VERSION
     # 11-29 (decision 9): this process reads / writes the files of THIS params set (keyed); the group pass and the
     # cross-image validation below follow the same selection
     from bp3m import match_files as _mfs
@@ -761,6 +800,9 @@ def run_cross_match(
               f"plx={_field_fill['plx']:+.3f} +-{_field_fill.get('plx_sig', float('nan')):.2f} mas")
 
     def _group_pass():
+        # HST: visit / guide-star / WCSNAME header keys.  JWST (2026-10-07): PROGRAM / OBSERVTN / VISIT /
+        # GDSTARID — every detector of every dither of a visit is a sibling (bp3m.visit_groups), so the
+        # NIRCam SW frames that see 0-3 Gaia stars are seeded from the LW / NIRISS frames of the same visit.
         if not group_pass:
             return 0
         from .xmatch_groups import run_group_pass
@@ -769,16 +811,30 @@ def run_cross_match(
                'discovery_max_offset': discovery_max_offset, 'use_resid_floor': use_resid_floor,
                'prior_sigma_rot_deg': prior_sigma_rot_deg, 'prior_sigma_scale': prior_sigma_scale,
                'prior_sigma_skew': prior_sigma_skew, 'init_resid_max': init_resid_max,
-               'pos_corr_model': (str(pos_corr_model) if pos_corr_model else None), 'field_fill': _field_fill}
+               'pos_corr_model': (str(pos_corr_model) if pos_corr_model else None), 'field_fill': _field_fill,
+               **({'telescope': 'JWST'} if telescope.upper() == 'JWST' else {})}      # d4k-jwst merge: HST kwargs unchanged
         print("\n  Step 4c: visit-group completion (sibling-seeded rematch of failed / inconsistent images)")
         # 11-29b: a failure is a HARD error (it was printed and the run went on without group completion: a silent
         # fallback).  The pass is skipped only when disabled explicitly (--no_xmatch_group_pass), which is recorded
         # (keyed status 'group_pass_enabled', run_config 'xmatch_group_pass').
-        return run_group_pass(
+        _n_changed = run_group_pass(
             folders, gaia_df, _kw,
             lambda m: dict(params_meta, gdc_id=catalog_gdc_id(m.catalog)), dict(params_meta),
             n_processes=n_processes, force=force_group_pass,
             cache_path=Path(output_dir) / field_name / telescope.upper() / 'visit_groups_cache.json')
+        if telescope.upper() == 'JWST':
+            # frames with no (or a demoted) Gaia solution: sibling-predicted transformation_prealign.csv so the
+            # loader admits them with zero stars and the solver link prior determines their geometry
+            from .xmatch_groups import write_jwst_sibling_prealign
+            write_jwst_sibling_prealign(folders, log=print)
+            if exposure_pass:
+                # Step 4d (2026-10-23): exposure-level NIRCam alignment -- all SCAs of an exposure on the calibrated
+                # focal plane (bp3m/data/nircam_sca_layout.csv), one pooled Gaia fit, written back per SCA in the
+                # per-image schema (frames with a trusted >= 8-star solution keep it).
+                from .xmatch_exposure import run_exposure_pass
+                print("\n  Step 4d: exposure-level NIRCam alignment (calibrated SCA layout, pooled Gaia fit)")
+                run_exposure_pass(folders, gaia_df, dict(params_meta), log=print, force=force_group_pass)
+        return _n_changed
 
     def _finalize():
         # 11-29b: the cross-match step of this key is complete for every image: finalize its keyed status files
@@ -794,6 +850,7 @@ def run_cross_match(
     work = []; _xm_errors = []
     skipped = []
     skipped_nophot = []
+    skipped_nonsci = []
     flagged_trailed: dict = {}
     for hst in tqdm(folders, desc="  Checking cross-match cache", unit="img",
                     dynamic_ncols=True):
@@ -817,6 +874,20 @@ def run_cross_match(
                 raise RuntimeError(f"BP3M_REQUIRE_CACHED: {name} would be re-matched ({reason}) -- refusing to rewrite "
                                    f"{_kt['matched'].name}")
 
+        # JWST non-science exposures (target acquisition, coronagraph / weak-lens / grism pupils): recorded as
+        # skipped with the reason, as the download step's failed-observation manifest does
+        if telescope.upper() == 'JWST':
+            try:
+                from astropy.io import fits as _fits
+                from .download_hst import _nonscience_reason_jwst
+                _ns = _nonscience_reason_jwst(_fits.getheader(hst['flc'], 0))
+            except Exception:
+                _ns = None
+            if _ns:      # d4k-jwst merge: keyed status only; earlier (legacy) files are never deleted
+                _write_xmatch_status(root, 'skipped', params_meta_img, reason=_ns)
+                skipped_nonsci.append(f"{name} ({_ns})")
+                continue
+
         # Skip images without photometric calibration — their mag column is all
         # NaN so they cannot contribute to magnitude-based cross-matching.
         if not _has_mag_calibration(Path(hst['catalog'])):
@@ -833,7 +904,7 @@ def run_cross_match(
         if _q.get('trailed'):
             flagged_trailed[name] = {k: _q.get(k) for k in ('trailed', 'axis_ratio', 'pa_coherence', 'pa_deg', 'n_sources')}
 
-        work.append((hst, gaia_df, {
+        work.append((hst, None, {     # Gaia table filled in below (lazy load)
             'hst_pix_floor':        hst_pix_floor,
             'min_matches':          min_matches,
             'zero_pm':              zero_pm,
@@ -848,6 +919,7 @@ def run_cross_match(
             'init_resid_max':       init_resid_max,
             'pos_corr_model':       (str(pos_corr_model) if pos_corr_model else None),
             'field_fill':           _field_fill,
+            **({'telescope': 'JWST'} if telescope.upper() == 'JWST' else {}),   # d4k-jwst merge: HST kwargs unchanged
         }))
 
     if skipped:
@@ -855,6 +927,8 @@ def run_cross_match(
     if skipped_nophot:
         print(f"  {len(skipped_nophot)} image(s) skipped — no photometric calibration (PHOTFLAM missing): "
               f"{', '.join(skipped_nophot)}")
+    if skipped_nonsci:
+        print(f"  {len(skipped_nonsci)} JWST non-science image(s) skipped: {', '.join(skipped_nonsci)}")
     if flagged_trailed:
         print(f"  {len(flagged_trailed)} image(s) look trailed (image_quality.json) — matched anyway, flagged in "
               f"xmatch_status.json: {', '.join(flagged_trailed)}")
@@ -883,6 +957,12 @@ def run_cross_match(
                     print(f"  WARNING: QSO vetting failed — {_qexc}")
         return [p for p in existing if p.exists()]
 
+    try:
+        gaia_df = _gaia()
+    except RuntimeError:
+        print("  ERROR: could not load Gaia catalogue.")
+        return []
+    work = [(w[0], gaia_df, w[2]) for w in work]
     print(f"  Gaia stars:  {len(gaia_df)}")
     print(f"  Images to process: {len(work)}")
     _cmd = (
