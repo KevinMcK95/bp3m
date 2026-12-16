@@ -33,12 +33,25 @@ def load_gaia_data(target, data_dir):
     df_list = []
     for f in gaia_files:
         # 12-03 (user): the one DR4 reader (bp3m.gaia_quality: sidecar + 2p_flagged rows + q0); DR3 = the same pd.read_csv
-        dfi = __import__('bp3m.gaia_quality', fromlist=['read_gaia_csv']).read_gaia_csv(
-            f, dtype={'source_id': np.int64, 'SOURCE_ID': np.int64}, what='cross-match Gaia catalogue')
-        _gr.check_stamp(f, 'cross-match Gaia catalogue', df=dfi)   # hard error on a release mismatch
-        if _gr.is_dr4() and __import__('bp3m.gaia_model', fromlist=['current']).current().is_d4k:
-            # 12-09: Gaia DR4 model d4k -- the cross-match corrects each cone itself (exactly bp3m.gaia_d4k.build_copy's values / covariance)
-            dfi, _c = __import__('bp3m.gaia_d4k', fromlist=['correct']).correct(dfi, f)
+        _dt = {'source_id': np.int64, 'SOURCE_ID': np.int64}
+        _d4k = _gr.is_dr4() and __import__('bp3m.gaia_model', fromlist=['current']).current().is_d4k
+        from bp3m import gaia_xmcache as _xmc
+        if _d4k and _xmc.enabled():
+            # 12-16 ramfix2 (fix 4a): the d4k-corrected cone from its keyed cache (built once; exact pickle); the stamp check as below
+            def _build(f=f):
+                d = __import__('bp3m.gaia_quality', fromlist=['read_gaia_csv']).read_gaia_csv(f, dtype=_dt, what='cross-match Gaia catalogue')
+                _gr.check_stamp(f, 'cross-match Gaia catalogue', df=d)
+                return __import__('bp3m.gaia_d4k', fromlist=['correct']).correct(d, f)
+            dfi, _how = _xmc.load_or_build(f, _dt, _build)
+            _gr.check_stamp(f, 'cross-match Gaia catalogue', df=dfi)
+            print(f"  d4k cross-match table {os.path.basename(f)}: {len(dfi)} rows ({_how}; BP3M_RAMFIX xmcache)")
+        else:
+            dfi = __import__('bp3m.gaia_quality', fromlist=['read_gaia_csv']).read_gaia_csv(
+                f, dtype=_dt, what='cross-match Gaia catalogue')
+            _gr.check_stamp(f, 'cross-match Gaia catalogue', df=dfi)   # hard error on a release mismatch
+            if _d4k:
+                # 12-09: Gaia DR4 model d4k -- the cross-match corrects each cone itself (exactly bp3m.gaia_d4k.build_copy's values / covariance)
+                dfi, _c = __import__('bp3m.gaia_d4k', fromlist=['correct']).correct(dfi, f)
         if 'SOURCE_ID' in dfi.columns and 'source_id' not in dfi.columns:
             dfi = dfi.rename(columns={'SOURCE_ID': 'source_id'})
         df_list.append(dfi)

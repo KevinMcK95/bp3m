@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from bp3m.gaia_release import subdir as _gaia_subdir   # 12-02: <field>/Gaia (DR3) or <field>/Gaia_dr4 (DR4)
 import hashlib
+import os
 import json
 from pathlib import Path
 
@@ -581,9 +582,16 @@ def run_group_pass(folders: list, gaia_df: pd.DataFrame, match_kwargs: dict, par
                                          initializer=_pool_init, initargs=(str(cache),)) as ex:
                     from bp3m.pipeline.cross_match import _gaia_subset_for_image, gaia_unit_tree
                     _tree = gaia_unit_tree(gaia_df)
-                    futs = [ex.submit(_group_task, t + (_gaia_subset_for_image(t[0]['flc'], gaia_df, tree=_tree),)) for t in tasks]
-                    for fu in as_completed(futs):
-                        outs.append(fu.result())
+                    if os.environ.get('BP3M_RAMFIX') == '1':      # 12-16 ramfix2 (fix 4c): subsets built at submission, bounded
+                        from bp3m.pipeline.cross_match import bounded_as_completed
+                        for _t, fu in bounded_as_completed(
+                                ex, tasks, lambda e, t: e.submit(_group_task, t + (_gaia_subset_for_image(t[0]['flc'], gaia_df, tree=_tree),)),
+                                2 * min(n_processes, len(tasks))):
+                            outs.append(fu.result())
+                    else:
+                        futs = [ex.submit(_group_task, t + (_gaia_subset_for_image(t[0]['flc'], gaia_df, tree=_tree),)) for t in tasks]
+                        for fu in as_completed(futs):
+                            outs.append(fu.result())
             finally:
                 try:
                     cache.unlink()

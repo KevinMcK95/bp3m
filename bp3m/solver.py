@@ -29,6 +29,7 @@ The iterative algorithm:
 """
 
 import os
+import os as _os_rf   # 12-16 ramfix2: fit() has a local "import csv, os" (os is local there)
 import numpy as np
 from scipy import linalg
 import astropy.units as u
@@ -2717,6 +2718,8 @@ class BP3MSolver:
             # backtracking below addresses directly.
             delta_prev = np.inf
             for it_i in range(100):
+                if _os_rf.environ.get('BP3M_RAMFIX') == '1':   # 12-16 ramfix2
+                    K_i = CvT_i = None
                 r_new, _, a_i, K_i, CvT_i = self._solve_one_pass(
                     r_hat, z_weights=z_weights, need_cov=False)
                 for _dimg in self._align_demoted:
@@ -2751,10 +2754,14 @@ class BP3MSolver:
                     print(f"  {label}: converged in {it_i+1} inner steps "
                           f"(max|Δr| = {max_str})")
                     print(f"    params: {stats_str}")
+                    if _os_rf.environ.get('BP3M_RAMFIX') == '1':   # 12-16 ramfix2
+                        K_i = CvT_i = None
                     return _final(r_hat)
             max_str, stats_str = _delta_summary(diff)
             print(f"  {label}: WARNING — did not converge (max|Δr| = {max_str})")
             print(f"    params: {stats_str}")
+            if _os_rf.environ.get('BP3M_RAMFIX') == '1':   # 12-16 ramfix2
+                K_i = CvT_i = None
             return _final(r_hat)
 
         # ── Disable alignment prior if requested ─────────────────────────────
@@ -2864,6 +2871,8 @@ class BP3MSolver:
             self._update_geometry(r_hat, a_arr)
         else:
             print(' Phase 1: convergence with pre-filtered sample')
+            if _os_rf.environ.get('BP3M_RAMFIX') == '1':   # 12-16 ramfix2: drop the previous pass's arrays before the next solve
+                C_r = K_img = C_vT = None
             r_hat, C_r, a_arr, K_img, C_vT = _inner_converge(r_hat, 'init')
 
         # ── Phase 2: EM-style outlier rejection ───────────────────────────────
@@ -2898,6 +2907,8 @@ class BP3MSolver:
                 per_iter_callback(self, _seed_iter)
                 # Re-solve once so a_arr reflects the seeded PM estimates before
                 # we compute the first set of IRLS weights.
+                if _os_rf.environ.get('BP3M_RAMFIX') == '1':   # 12-16 ramfix2: drop the previous pass's arrays before the next solve
+                    C_r = K_img = C_vT = None
                 r_hat, C_r, a_arr, K_img, C_vT = _inner_converge(
                     r_hat, 'soft-w seed', z_weights=None)
 
@@ -2940,6 +2951,8 @@ class BP3MSolver:
                     print(f"  Weights converged (Δz < {z_tol} for 2 consecutive iters) — stopping.")
                     break
 
+                if _os_rf.environ.get('BP3M_RAMFIX') == '1':   # 12-16 ramfix2: drop the previous pass's arrays before the next solve
+                    C_r = K_img = C_vT = None
                 r_hat, C_r, a_arr, K_img, C_vT = _inner_converge(
                     r_hat, f'soft-w {it_outer+1}', z_weights=z_weights)
             else:
@@ -3212,6 +3225,8 @@ class BP3MSolver:
                     else:
                         _n_tol_stable = 0
 
+                if _os_rf.environ.get('BP3M_RAMFIX') == '1':   # 12-16 ramfix2: drop the previous pass's arrays before the next solve
+                    C_r = K_img = C_vT = None
                 r_hat, C_r, a_arr, K_img, C_vT = _inner_converge(
                     r_hat, f'outer {it_outer+1}')
 
@@ -3229,6 +3244,8 @@ class BP3MSolver:
             if n_iter > 0:
                 self._chol_final_pass = _MEMOPT_CHOL_FINAL     # ev12 BP3M_MEMOPT_CHOL=final: only this closing pass
                 try:
+                    if _os_rf.environ.get('BP3M_RAMFIX') == '1':   # 12-16 ramfix2: drop the previous pass's arrays before the next solve
+                        C_r = K_img = C_vT = None
                     r_hat, C_r, a_arr, K_img, C_vT = _inner_converge(
                         r_hat, 'final (mask frozen)')
                 finally:

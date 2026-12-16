@@ -1581,6 +1581,13 @@ def main():
             include_recent=args.include_proprietary,
         )
 
+    # 12-16 ramfix2: the Step 1 Gaia table is used only by Step 2 (footprint star counts); with BP3M_RAMFIX=1 it is released
+    # here instead of being held for the whole run (no later use; outputs unchanged)
+    if os.environ.get('BP3M_RAMFIX') == '1':
+        gaia_df = None; _gdf_i = None; _frames = None
+        import gc as _gc_s2
+        _gc_s2.collect()
+
     # Read manifest of selected obsids written by step 2 (persists across runs)
     import json as _json
     _hst_dir = output_dir / field / args.telescope.upper()

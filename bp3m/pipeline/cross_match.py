@@ -314,6 +314,30 @@ def _gaia_subset_for_image(image_path, gaia_df, margin_arcsec: float = GAIA_SUBS
     except Exception:
         return gaia_df
 
+def _ramfix_on() -> bool:
+    return os.environ.get('BP3M_RAMFIX') == '1'
+
+
+def bounded_as_completed(ex, items, submit, n_inflight):
+    """12-16 ramfix2 (fix 4c): submit(ex, item) -> future for each item, at most n_inflight pending at a time; yields
+    (item, future) as they complete.  The per-image Gaia subset is built at submission, so only n_inflight subsets
+    exist at once (the old path built every image's subset up front and held them all until the batch ended)."""
+    from concurrent.futures import wait, FIRST_COMPLETED
+    it = iter(items); pend = {}
+    for item in it:
+        pend[submit(ex, item)] = item
+        if len(pend) >= n_inflight:
+            break
+    while pend:
+        done, _ = wait(list(pend), return_when=FIRST_COMPLETED)
+        for f in done:
+            item = pend.pop(f)
+            yield item, f
+            nxt = next(it, None)
+            if nxt is not None:
+                pend[submit(ex, nxt)] = nxt
+
+
 def _pool_init(gaia_path):
     # Workers receive a PATH, not the DataFrame: shipping the ~10^5-row
     # catalogue through the pool pipes deadlocked at worker-respawn waves
@@ -901,8 +925,12 @@ def run_cross_match(
         # Each task carries only the Gaia rows near its image (user 2026-10-07): the per-worker copy of the
         # full field catalogue (7e6 rows for the bulge / M22 fields) was the memory hog of the lanes.
         _tree = gaia_unit_tree(gaia_df)
-        _subs = [_gaia_subset_for_image(w[0]['flc'], gaia_df, tree=_tree) for w in work]
-        _ns = np.array([len(x) for x in _subs])
+        if _ramfix_on():          # 12-16 ramfix2 (fix 4c): only the counts now; each subset is rebuilt at its submission
+            _subs = None
+            _ns = np.array([len(_gaia_subset_for_image(w[0]['flc'], gaia_df, tree=_tree)) for w in work])
+        else:
+            _subs = [_gaia_subset_for_image(w[0]['flc'], gaia_df, tree=_tree) for w in work]
+            _ns = np.array([len(x) for x in _subs])
         print(f"  Gaia rows per image task: median {int(np.median(_ns))}, max {int(_ns.max())} (of {len(gaia_df)})")
         _gaia_cache = (Path(output_dir) / field_name / _gaia_subdir()
                        / ".xmatch_gaia_worker_cache.pkl")
@@ -921,13 +949,18 @@ def run_cross_match(
                         mp_context=_mp.get_context("forkserver"),
                         initializer=_pool_init,
                         initargs=(str(_gaia_cache),)) as ex:
-                    futures = {ex.submit(_match_one, (w[0], _subs[_b0 + _k], w[2])): w
-                               for _k, w in enumerate(_batch)}
-                    for fut in as_completed(futures):
+                    if _subs is None:
+                        _pairs = bounded_as_completed(
+                            ex, _batch, lambda e, w: e.submit(_match_one, (w[0], _gaia_subset_for_image(w[0]['flc'], gaia_df, tree=_tree), w[2])),
+                            2 * min(n_processes, len(_batch)))
+                    else:
+                        futures = {ex.submit(_match_one, (w[0], _subs[_b0 + _k], w[2])): w
+                                   for _k, w in enumerate(_batch)}
+                        _pairs = ((futures[f], f) for f in as_completed(futures))
+                    for _wk, fut in _pairs:
                         name, n, err = fut.result()
                         # 11-29b: the worker wrote this image's keyed files: they are THIS run's (rewritable later in it)
                         from bp3m import match_files as _mfc
-                        _wk = futures[fut]
                         _mfc.mark_image_created(Path(_wk[0]['root']), _wk[2]['params_meta'])
                         if err:
                             print(f"  ERROR {name}: {err}"); _xm_errors.append((name, err))

@@ -806,7 +806,18 @@ def download_gaia(
     if not force_redownload:
         cache_ok, diffs = _check_cache(out_path, meta_path, current_meta)
         if cache_ok:
-            _cached = pd.read_csv(out_path, dtype={'source_id': 'int64'})
+            # 12-16 ramfix3 (BP3M_RAMFIX=1, DR4): Step 1's table only feeds Step 2's footprint counts / plot (ra, dec, gmag) and
+            # this cache check (row count, gaia_release stamp): read just those columns (same rows); the full table is read
+            # where it is used (cross-match, alignment)
+            _light = is_dr4 and os.environ.get('BP3M_RAMFIX') == '1'
+            if _light:
+                _hdr = pd.read_csv(out_path, nrows=0).columns
+                _light = 'source_id' in _hdr and all(c in _hdr for c in ('ra', 'dec', 'gmag'))
+            if _light:
+                _cached = pd.read_csv(out_path, usecols=[c for c in ('source_id', 'gaia_release') if c in _hdr],
+                                      dtype={'source_id': 'int64'})
+            else:
+                _cached = pd.read_csv(out_path, dtype={'source_id': 'int64'})
             if is_dr4:
                 _gr.check_stamp(out_path, 'cached Gaia DR4 catalogue', rel, _cached)
             _why = _cached_catalogue_suspect(
@@ -815,6 +826,9 @@ def download_gaia(
             if _why is None:
                 print(f"[Gaia] Loading cached catalogue: {out_path}")
                 if is_dr4:              # 12-03: the DR4 input sidecar (manifest columns, crowding, 2p_flagged rows) + quality q0
+                    if _light:
+                        del _cached
+                        return _dr4_finish(out_path, usecols=['source_id', 'ra', 'dec', 'gmag'])
                     return _dr4_finish(out_path)
                 return _cached
             # catalogues cached before the MAXREC fix (2026-09-28): 94 fields held a magnitude bin
@@ -979,12 +993,12 @@ def download_gaia(
     return df
 
 
-def _dr4_finish(out_path):
+def _dr4_finish(out_path, usecols=None):
     """12-03 (user): every DR4 cone gets its input sidecar (bp3m.gaia_dr4_inputs: all pop_fit manifest columns, n10 / n10_56,
     margin neighbours, 2p_flagged rows) automatically; the returned table is the q0-annotated cone (bp3m.gaia_quality)."""
     from .. import gaia_quality as _GQ
     _GI.ensure_sidecar(out_path)
-    df = _GQ.read_gaia_csv(out_path, dtype={'source_id': np.int64}, what='Gaia DR4 cone')
+    df = _GQ.read_gaia_csv(out_path, usecols=usecols, dtype={'source_id': np.int64}, what='Gaia DR4 cone')
     s = _GQ.summary(df)
     print(f"  Gaia DR4 quality {_GQ.RULE_ID}: {s['n']:,} rows ({s['full']:,} full, {s['2p']:,} 2p, {s['2p_flagged']:,} 2p_flagged); "
           f"ref_ok {s['ref_ok']:,}, clean {s['clean']:,}")
