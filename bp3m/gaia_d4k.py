@@ -278,7 +278,7 @@ def _is_qso(df, cone) -> np.ndarray:
     return _bool(pd.Series(v).fillna(False).to_numpy(), 'gaia_crf_source')
 
 
-def correct(df: pd.DataFrame, cone, pkg: "Package | None" = None, policy: "str | None" = None) -> "tuple[pd.DataFrame, dict]":
+def correct(df: pd.DataFrame, cone, pkg: "Package | None" = None, policy: "str | None" = None, sidecar=None) -> "tuple[pd.DataFrame, dict]":
     """d4k on the rows of a DR4 cone-format table read from `cone` (the cone itself, read with pd.read_csv or gaia_quality.read_gaia_csv;
     2p_flagged rows allowed).  Returns (corrected copy, counts).  See the module docstring for the row rules."""
     pkg = pkg or load()
@@ -294,7 +294,7 @@ def correct(df: pd.DataFrame, cone, pkg: "Package | None" = None, policy: "str |
     ep = pd.to_numeric(df['ref_epoch'], errors='coerce').to_numpy(float) if 'ref_epoch' in df.columns else None
     if ep is None or (np.isfinite(ep) & (np.abs(ep - 2017.5) > 1e-9)).any():
         raise D4KError(f'{Path(cone).name}: ref_epoch must be the DR4 2017.5 on every row (never re-epoched)')
-    S, smeta, unav = read_sidecar(cone)
+    S, smeta, unav = sidecar if sidecar is not None else read_sidecar(cone)   # 12-16 ramfix4: a chunked caller passes it once
     df = df.reset_index(drop=True).copy()
     sid = df['source_id'].to_numpy()
     if sid.dtype != np.int64:

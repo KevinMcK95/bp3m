@@ -41,7 +41,25 @@ def load_gaia_data(target, data_dir):
             def _build(f=f):
                 d = __import__('bp3m.gaia_quality', fromlist=['read_gaia_csv']).read_gaia_csv(f, dtype=_dt, what='cross-match Gaia catalogue')
                 _gr.check_stamp(f, 'cross-match Gaia catalogue', df=d)
-                return __import__('bp3m.gaia_d4k', fromlist=['correct']).correct(d, f)
+                _D = __import__('bp3m.gaia_d4k', fromlist=['correct'])
+                _ch = int(os.environ.get('BP3M_XMCACHE_CHUNK', '500000'))
+                if len(d) <= _ch:
+                    return _D.correct(d, f)
+                # 12-16 ramfix4: big cones corrected in row chunks (d4k is per row; the sidecar is read once) -- no full-table
+                # temporaries; the input is freed before the chunks are joined
+                _side = _D.read_sidecar(f)
+                _parts = []
+                for _a in range(0, len(d), _ch):
+                    _parts.append(_D.correct(d.iloc[_a:_a + _ch], f, sidecar=_side)[0])
+                del d, _side
+                _out = pd.concat(_parts, ignore_index=True)
+                del _parts
+                _cnt = _D.summarize(_out, _D.load().V)
+                _cnt['chunked_rows'] = _ch
+                _cnt['sidecar'] = _D.sidecar_path(f).name
+                _cnt['sidecar_sha256'] = _D._sha(_D.sidecar_path(f))
+                print(f"    d4k correct in {-(-len(_out) // _ch)} chunks of {_ch} rows")
+                return _out, _cnt
             dfi, _how = _xmc.load_or_build(f, _dt, _build)
             _gr.check_stamp(f, 'cross-match Gaia catalogue', df=dfi)
             print(f"  d4k cross-match table {os.path.basename(f)}: {len(dfi)} rows ({_how}; BP3M_RAMFIX xmcache)")

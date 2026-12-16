@@ -38,6 +38,7 @@ from __future__ import annotations
 
 from bp3m.gaia_release import subdir as _gaia_subdir   # 12-02: <field>/Gaia (DR3) or <field>/Gaia_dr4 (DR4)
 import json
+import os
 import re
 from pathlib import Path
 
@@ -135,12 +136,15 @@ def _field_gaia(field_dir: Path, model: str, gaia_list=None) -> pd.DataFrame:
         GR.check_stamp(c, 'Euclid prep Gaia table', rel, df)
         parts.append(df)
     G = pd.concat(parts, ignore_index=True).drop_duplicates('source_id')
+    _rf = os.environ.get('BP3M_RAMFIX') == '1'
+    if _rf:
+        del parts, df                # 12-16 RAMFIX: the per-table frames are not needed after the concat
     if rel.name == 'dr4':
         # 12-09: the same reference-domain cut as every HST / ground consumer (user rule 11-11; d4k D3/D4): rows that are not q0
         # ref_ok or that d4k excludes (out of domain, corrupt G, input unavailable) lose their Gaia astrometry and are never
         # calibrators.  Before this the store used calibrator_mask only, which admitted d4k-excluded rows with RAW catalogue errors.
         from bp3m.gaia_model import apply_reference_domain as _ref_domain
-        G = _ref_domain(G.copy(), f'{field_dir.name} Euclid calibrators')
+        G = _ref_domain(G if _rf else G.copy(), f'{field_dir.name} Euclid calibrators')   # RAMFIX: G is this function's own frame
     ok = G.astrometric_params_solved.isin(GR.astrometric_codes(rel)) & G.pmra.notna() & G.parallax.notna()
     if rel.name == 'dr4':
         ok &= ~G['gaia_astrometry_dropped'].to_numpy(bool)
@@ -149,7 +153,36 @@ def _field_gaia(field_dir: Path, model: str, gaia_list=None) -> pd.DataFrame:
         ok &= __import__('bp3m.gaia_quality', fromlist=['calibrator_mask']).calibrator_mask(G, f'{field_dir.name} Euclid calibrators')
     else:
         ok &= G.v3_domain.astype(str).str.strip().str.lower().eq('true')
+    if _rf:
+        # 12-16 RAMFIX: only the columns prepare_field reads (_propagate, gmag / source_id, match_carry and the column-presence
+        # tests behind them: ref_epoch / Gaia_time, gaia_release, d4k_status, q0_ref_ok)
+        from bp3m.gaia_quality import MATCH_CARRY_COLS as _MC
+        _need = set(PREP_GAIA_COLS) | set(_MC)
+        return G.loc[np.asarray(ok, bool), [c for c in G.columns if c in _need]].reset_index(drop=True)
     return G[ok].reset_index(drop=True)
+
+
+# 12-16 RAMFIX: the Gaia columns prepare_field uses (with gaia_quality.MATCH_CARRY_COLS)
+PREP_GAIA_COLS = ('source_id', 'ra', 'dec', 'pmra', 'pmdec', 'parallax', 'ra_error', 'dec_error', 'pmra_error', 'pmdec_error',
+                  'parallax_error', 'gmag', 'ref_epoch', 'Gaia_time', 'gaia_release', 'd4k_status')
+
+
+def _exposure_rows(G, ra, dec, ra0, dec0, mjd):
+    """12-16 RAMFIX: positions (into G) of the Gaia rows that can match a detection of one exposure: angular distance from the
+    pointing <= the farthest detection + MATCH_MAS + each star's largest propagation shift to the exposure epoch (|pm| |dt| +
+    1.1 |parallax|) + 10 arcsec.  Every other row lies farther than MATCH_MAS from all detections, so the nearest-neighbour
+    matches (and every quantity computed from them) are those of the whole table."""
+    def _sep(a, d):
+        a, d = np.radians(np.asarray(a, float)), np.radians(np.asarray(d, float))
+        a0, d0 = np.radians(ra0), np.radians(dec0)
+        h = np.sin((d - d0) / 2) ** 2 + np.cos(d) * np.cos(d0) * np.sin((a - a0) / 2) ** 2
+        return np.degrees(2 * np.arcsin(np.sqrt(np.clip(h, 0, 1))))
+    rq = float(np.nanmax(_sep(ra, dec)))
+    from bp3m.gaia_release import ref_epochs as _ref_epochs
+    dt = np.abs((mjd - 51544.5) / 365.25 + 2000.0 - _ref_epochs(G)) + 0.1
+    pm = np.nan_to_num(np.hypot(G.pmra.to_numpy(float), G.pmdec.to_numpy(float)))
+    pad = (MATCH_MAS + pm * dt + 1.1 * np.abs(np.nan_to_num(G.parallax.to_numpy(float)))) / MAS_PER_DEG + 10.0 / 3600
+    return np.flatnonzero(_sep(G.ra.to_numpy(float), G.dec.to_numpy(float)) <= rq + pad)
 
 
 def _propagate(G, mjd_mid, pos_km):
@@ -265,14 +298,17 @@ def prepare_field(output_dir, field, euclid_dir=DEFAULT_ROOT, gaia_model=None, f
         cxx, cyy, cxy = _psf_cov_mas2(Q.err_a, Q.err_b, Q.err_th)
         Q['cov_xx'], Q['cov_yy'], Q['cov_xy'] = cxx, cyy, cxy
         # Gaia calibrators at the exposure epoch for the L2 observer
-        gra, gde, sg = _propagate(G, meta['mjd'], meta['pos_km'])
+        # 12-16 RAMFIX: only the Gaia rows that can match this exposure (_exposure_rows) -- same matches, no whole-table temporaries
+        Gx = G.iloc[_exposure_rows(G, Q.ra, Q.dec, meta['ra0'], meta['dec0'], meta['mjd'])].reset_index(drop=True) \
+            if os.environ.get('BP3M_RAMFIX') == '1' else G
+        gra, gde, sg = _propagate(Gx, meta['mjd'], meta['pos_km'])
         from scipy.spatial import cKDTree
         gx, gy = _gnom(gra, gde, meta['ra0'], meta['dec0'])
         px, py = _gnom(Q.ra, Q.dec, meta['ra0'], meta['dec0'])
         dd, j = cKDTree(np.c_[gx, gy]).query(np.c_[px, py], distance_upper_bound=MATCH_MAS)
         m = np.isfinite(dd)
         P = pd.DataFrame({'i': np.where(m)[0], 'gi': j[m], 'dd': dd[m]}).sort_values('dd').drop_duplicates('gi')
-        P['G'] = G.gmag.to_numpy()[P.gi]
+        P['G'] = Gx.gmag.to_numpy()[P.gi]
         et = 560 if meta['exptime'] > 300 else 89
         lo, hi = USABLE_G[et]
         point = (Q.spread_model.abs() < POINT_SPREAD).to_numpy()
@@ -299,10 +335,10 @@ def prepare_field(output_dir, field, euclid_dir=DEFAULT_ROOT, gaia_model=None, f
         _no_link(root / 'quads' / f'{unit}.parquet'); _no_link(root / 'matched_gaia' / f'{unit}.parquet')
         Q.drop(columns=['err_a', 'err_b', 'err_th']).to_parquet(root / 'quads' / f'{unit}.parquet')
         mg = pd.DataFrame({'det': Q.det.to_numpy()[C.i][keep], 'src_index': Q.src_index.to_numpy()[C.i][keep],
-                           'gaia_source_id': G.source_id.to_numpy()[C.gi][keep].astype(str)})
+                           'gaia_source_id': Gx.source_id.to_numpy()[C.gi][keep].astype(str)})
         # 12-03 (user): DR4 matched tables carry q0 class / C* / crowding of each Gaia star ({} on DR3: unchanged)
         for _c, _v in __import__('bp3m.gaia_quality', fromlist=['match_carry']).match_carry(
-                G.reset_index(drop=True), C.gi.to_numpy()[keep], what=f'Euclid unit {unit} matched_gaia').items():
+                Gx.reset_index(drop=True), C.gi.to_numpy()[keep], what=f'Euclid unit {unit} matched_gaia').items():
             mg[_c] = _v
         mg.to_parquet(root / 'matched_gaia' / f'{unit}.parquet')
         row = dict(unit=unit, obs=meta['obs'], dith=meta['dith'], expn=meta['expn'], exptime=meta['exptime'],
