@@ -31,6 +31,12 @@ def load_gaia_data(target, data_dir):
     # never fills the source_id column with NaN (which would promote int64→float64
     # and silently corrupt Gaia source IDs through floating-point rounding).
     df_list = []
+    if os.environ.get('BP3M_RAMFIX') == '1' and _gr.is_dr4() and __import__('bp3m.gaia_model', fromlist=['current']).current().is_d4k \
+            and __import__('bp3m.gaia_xmcache', fromlist=['enabled']).enabled():
+        _df = _load_gaia_data_onepass(gaia_files)
+        if _df is not None:
+            return _df
+        print("  (cross-match tables differ in columns / dtypes: the concatenating read below)")
     for f in gaia_files:
         # 12-03 (user): the one DR4 reader (bp3m.gaia_quality: sidecar + 2p_flagged rows + q0); DR3 = the same pd.read_csv
         _dt = {'source_id': np.int64, 'SOURCE_ID': np.int64}
@@ -38,28 +44,7 @@ def load_gaia_data(target, data_dir):
         from bp3m import gaia_xmcache as _xmc
         if _d4k and _xmc.enabled():
             # 12-16 ramfix2 (fix 4a): the d4k-corrected cone from its keyed cache (built once; exact pickle); the stamp check as below
-            def _build(f=f):
-                d = __import__('bp3m.gaia_quality', fromlist=['read_gaia_csv']).read_gaia_csv(f, dtype=_dt, what='cross-match Gaia catalogue')
-                _gr.check_stamp(f, 'cross-match Gaia catalogue', df=d)
-                _D = __import__('bp3m.gaia_d4k', fromlist=['correct'])
-                _ch = int(os.environ.get('BP3M_XMCACHE_CHUNK', '500000'))
-                if len(d) <= _ch:
-                    return _D.correct(d, f)
-                # 12-16 ramfix4: big cones corrected in row chunks (d4k is per row; the sidecar is read once) -- no full-table
-                # temporaries; the input is freed before the chunks are joined
-                _side = _D.read_sidecar(f)
-                _parts = []
-                for _a in range(0, len(d), _ch):
-                    _parts.append(_D.correct(d.iloc[_a:_a + _ch], f, sidecar=_side)[0])
-                del d, _side
-                _out = pd.concat(_parts, ignore_index=True)
-                del _parts
-                _cnt = _D.summarize(_out, _D.load().V)
-                _cnt['chunked_rows'] = _ch
-                _cnt['sidecar'] = _D.sidecar_path(f).name
-                _cnt['sidecar_sha256'] = _D._sha(_D.sidecar_path(f))
-                print(f"    d4k correct in {-(-len(_out) // _ch)} chunks of {_ch} rows")
-                return _out, _cnt
+            _build = lambda f=f: _xm_build(f, _dt)       # 12-16 ramfix6: chunked read + correction (_xm_build)
             dfi, _how = _xmc.load_or_build(f, _dt, _build)
             _gr.check_stamp(f, 'cross-match Gaia catalogue', df=dfi)
             print(f"  d4k cross-match table {os.path.basename(f)}: {len(dfi)} rows ({_how}; BP3M_RAMFIX xmcache)")
@@ -84,6 +69,81 @@ def load_gaia_data(target, data_dir):
     if _gr.is_dr4():
         df = _dr4_tpb(df)
     return df
+
+
+def _xm_build(f, _dt):
+    """12-16 ramfix6 (BP3M_RAMFIX xmcache build): read_gaia_csv + gaia_d4k.correct of one cone, the finished rows corrected in chunks
+    of BP3M_XMCACHE_CHUNK (default 500000) with the d4k sidecar read once; a cone of one chunk is corrected whole (as before).
+    Identical to correct(read_gaia_csv(f)) (row-wise steps; validated)."""
+    from bp3m import gaia_release as _gr, gaia_quality as _GQ, gaia_d4k as _D
+    _ch = int(os.environ.get('BP3M_XMCACHE_CHUNK', '500000'))
+    pend, parts, side = None, [], None
+    for c in _GQ.read_gaia_csv_chunks(f, _ch, dtype=_dt, what='cross-match Gaia catalogue'):
+        _gr.check_stamp(f, 'cross-match Gaia catalogue', df=c)
+        if pend is None and not parts:
+            pend = c
+            continue
+        if side is None:
+            side = _D.read_sidecar(f)
+        if pend is not None:
+            parts.append(_D.correct(pend, f, sidecar=side)[0]); pend = None
+        parts.append(_D.correct(c, f, sidecar=side)[0])
+        del c
+    if pend is not None:
+        return _D.correct(pend, f)
+    del side
+    # the row chunks go to gaia_xmcache as they are (joined column by column while the cache is written)
+    cnt = _D.summarize(pd.concat([q[['d4k_status', 'd4k_n10_low_conf', 'd4k_flags']] for q in parts], ignore_index=True), _D.load().V)
+    cnt.update(chunked_rows=_ch, sidecar=_D.sidecar_path(f).name, sidecar_sha256=_D._sha(_D.sidecar_path(f)))
+    print(f"    read + d4k correct in {len(parts)} chunks of {_ch} rows")
+    return parts, cnt
+
+
+def _load_gaia_data_onepass(gaia_files):
+    """12-16 ramfix6 (BP3M_RAMFIX, d4k xmcache): load_gaia_data's concat -> drop_duplicates('source_id') -> finite ra / dec / gmag
+    -> _dr4_tpb in ONE pass: each cone (cache) is read, its kept rows taken (first occurrence over the cones in order, finite) and the
+    cone released before the next is read; the kept rows carry their position in the concatenation as index, as before.
+    Returns None (caller falls back to the concatenating read) when the cones differ in columns or dtypes."""
+    from bp3m import gaia_release as _gr, gaia_xmcache as _xmc
+    _dt = {'source_id': np.int64, 'SOURCE_ID': np.int64}
+    pieces, pos, seen, off, ref = [], [], [], 0, None
+    for f in gaia_files:
+        dfi, _how = _xmc.load_or_build(f, _dt, lambda f=f: _xm_build(f, _dt))
+        _gr.check_stamp(f, 'cross-match Gaia catalogue', df=dfi)
+        print(f"  d4k cross-match table {os.path.basename(f)}: {len(dfi)} rows ({_how}; BP3M_RAMFIX xmcache, one pass)")
+        if 'SOURCE_ID' in dfi.columns and 'source_id' not in dfi.columns:
+            dfi = dfi.rename(columns={'SOURCE_ID': 'source_id'})
+        sig = (list(dfi.columns), [str(t) for t in dfi.dtypes])
+        if ref is None:
+            ref = sig
+        elif sig != ref:
+            return None
+        sid = dfi['source_id'].to_numpy(); n_i = len(dfi)
+        dup = np.array(pd.Series(sid).duplicated(keep='first').to_numpy(), dtype=bool)     # own writable copy (pandas CoW)
+        if seen:
+            dup = dup | np.isin(sid, np.concatenate(seen))
+        fin = (np.isfinite(dfi['ra']) & np.isfinite(dfi['dec']) & np.isfinite(dfi['gmag'])).to_numpy(bool)
+        k = np.flatnonzero(~dup & fin)
+        # kept rows taken one column at a time, each source column released at once (the cache frame is not consolidated)
+        pc = {}
+        for c in list(dfi.columns):
+            pc[c] = dfi[c].take(k).reset_index(drop=True)
+            del dfi[c]
+        pieces.append(pc); pos.append(off + k)
+        seen.append(sid); off += n_i
+        del dfi, sid, pc
+    del seen
+    cols = ref[0]
+    out = {}
+    for c in cols:                                  # joined one column at a time; the pieces' columns released as they go
+        out[c] = pd.concat([q.pop(c) for q in pieces], ignore_index=True) if len(pieces) > 1 else pieces[0].pop(c)
+    del pieces
+    df = pd.DataFrame(out, copy=False)
+    del out
+    df.index = pd.Index(np.concatenate(pos).astype(np.int64))
+    if 'bp_rp' not in df.columns and 'phot_bp_mean_mag' in df.columns and 'phot_rp_mean_mag' in df.columns:
+        df['bp_rp'] = df['phot_bp_mean_mag'] - df['phot_rp_mean_mag']
+    return _dr4_tpb(df)
 
 
 def _dr4_tpb(df):

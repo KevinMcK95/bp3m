@@ -24,7 +24,7 @@ import pickle
 from pathlib import Path
 
 ENV = 'BP3M_XMCACHE'
-CACHE_VERSION = 1
+CACHE_VERSION = 2          # 12-16 ramfix6: column stream (meta dict, then one Series per column; see _write_columns)
 SUBDIR = 'xmcache'
 
 
@@ -70,8 +70,49 @@ def cache_path(cone, k) -> Path:
     return cone.parent / SUBDIR / f"{stem}_xmcache_{D.COPY_TAG}_{k['d4k']['version']}_{k['d4k']['policy']}_{k['key'][:16]}.pkl"
 
 
+def _columns_of(obj):
+    """(columns, n_rows, iterator of Series) of a DataFrame or of a list of DataFrame row chunks (same columns / dtypes): the chunks
+    are joined one COLUMN at a time (pd.concat per column, ignore_index), so no second full-table copy is ever held."""
+    import pandas as pd
+    if isinstance(obj, list):
+        cols = list(obj[0].columns)
+        for q in obj[1:]:
+            if list(q.columns) != cols or [str(t) for t in q.dtypes] != [str(t) for t in obj[0].dtypes]:
+                raise SystemExit('gaia_xmcache: row chunks differ in columns / dtypes (hard error)')
+        return cols, int(sum(len(q) for q in obj)), (pd.concat([q[c] for q in obj], ignore_index=True) for c in cols)
+    return list(obj.columns), int(len(obj)), (obj[c].reset_index(drop=True) for c in obj.columns)
+
+
+def _write_columns(fh, cols, n, it):
+    # one independent pickle per object (a fresh Pickler each: a shared Pickler / Unpickler pair mis-numbers the memo across loads)
+    pickle.dump({'format': 'bp3m.gaia_xmcache columns', 'cache_version': CACHE_VERSION, 'columns': cols, 'n_rows': n}, fh, protocol=5)
+    for c, s in zip(cols, it):
+        if s.name != c or len(s) != n:
+            raise SystemExit(f'gaia_xmcache: column {c!r} -> {s.name!r} / {len(s)} rows (hard error)')
+        pickle.dump(s, fh, protocol=5)
+
+
+def read_columns(p):
+    """The cached table as a DataFrame built from its per-column Series WITHOUT consolidating them (copy=False): a consumer can
+    release it column by column."""
+    import pandas as pd
+    with open(p, 'rb') as fh:
+        meta = pickle.load(fh)
+        if not isinstance(meta, dict) or meta.get('format') != 'bp3m.gaia_xmcache columns':
+            raise SystemExit(f'Gaia cross-match cache {p}: not a column-stream cache (hard error)')
+        data = {}
+        for c in meta['columns']:
+            s = pickle.load(fh)
+            if s.name != c:
+                raise SystemExit(f'Gaia cross-match cache {p}: column {c!r} holds {s.name!r} (hard error)')
+            data[c] = s
+    return pd.DataFrame(data, copy=False)
+
+
 def load_or_build(cone, dtype, build):
-    """The corrected table of `cone`: from its keyed cache, or build() (-> (df, counts)) and store it.  Returns (df, how)."""
+    """The corrected table of `cone`: from its keyed cache, or build() (-> (df or list of row chunks, counts)) and store it as a
+    column stream (read back after writing).  Returns (df, how)."""
+    import gc
     from .file_hash import md5
     k = key_of(cone, dtype)
     p = cache_path(cone, k)
@@ -84,29 +125,32 @@ def load_or_build(cone, dtype, build):
             raise SystemExit(f'Gaia cross-match cache {p.name}: its recorded key differs from the computed key (hard error)')
         if md5(p) != meta.get('pickle_md5'):
             raise SystemExit(f'Gaia cross-match cache {p.name}: md5 differs from the recorded one (modified/corrupt; hard error)')
-        with open(p, 'rb') as fh:
-            df = pickle.load(fh)
+        df = read_columns(p)
         if len(df) != meta.get('n_rows'):
             raise SystemExit(f'Gaia cross-match cache {p.name}: {len(df)} rows, recorded {meta.get("n_rows")} (hard error)')
         return df, 'cache'
-    df, counts = build()
+    obj, counts = build()
     p.parent.mkdir(exist_ok=True)
     tmp = p.with_name(p.name + f'.tmp{os.getpid()}')
+    cols, n, it = _columns_of(obj)
     with open(tmp, 'wb') as fh:
-        pickle.dump(df, fh, protocol=5)
+        _write_columns(fh, cols, n, it)
+    del obj, it
+    gc.collect()
     try:
         os.link(tmp, p)                      # no clobber: another process may have built the same key meanwhile
     except FileExistsError:
+        df = read_columns(tmp)
         os.unlink(tmp)
         return df, 'built (cache existed already; left as is)'
     os.unlink(tmp)
     jt = j.with_name(j.name + f'.tmp{os.getpid()}')
-    jt.write_text(json.dumps({'key': k, 'pickle_md5': md5(p), 'n_rows': int(len(df)), 'n_cols': int(df.shape[1]),
-                              'source': str(Path(os.path.abspath(cone))), 'counts': counts,
+    jt.write_text(json.dumps({'key': k, 'pickle_md5': md5(p), 'n_rows': n, 'n_cols': len(cols),
+                              'source': str(Path(os.path.abspath(cone))), 'counts': counts, 'format': 'column stream (v2)',
                               'note': 'd4k-corrected DR4 cone as read by gaia_cross_match.load_gaia_data (bp3m.gaia_xmcache)'},
                              indent=1, default=str))
     try:
         os.link(jt, j)
     finally:
         os.unlink(jt)
-    return df, 'built'
+    return read_columns(p), 'built'

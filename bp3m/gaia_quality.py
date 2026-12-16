@@ -188,6 +188,120 @@ def read_gaia_csv(path, usecols=None, dtype=None, what: str = 'Gaia table', with
     merged), annotated with q0; returns the requested columns plus OUTPUT_COLS (and clean_label := q0_clean)."""
     if path_release(path) != 'dr4':
         return pd.read_csv(path, usecols=usecols, dtype=dtype)
+    df, ctx = _dr4_read_raw(path, usecols, dtype, what, with_2p_flagged)
+    return _dr4_finish_rows(df, ctx)
+
+
+def read_gaia_csv_chunks(path, chunk: int, usecols=None, dtype=None, what: str = 'Gaia table', with_2p_flagged: bool = True):
+    """12-16 RAMFIX (ramfix6): read_gaia_csv of a DR4 table in row chunks -- the raw CSV (+ 2p_flagged rows) is read whole (so every
+    dtype is the whole-file one), then the sidecar merge / q0 annotation / column selection run per `chunk` rows and each finished
+    chunk is yielded; the raw table is released after the last chunk.  pd.concat of the chunks (ignore_index) == read_gaia_csv."""
+    if path_release(path) != 'dr4':
+        raise SystemExit(f'{what} {path}: read_gaia_csv_chunks is for DR4 tables')
+    plan = _dr4_chunk_plan(path, chunk, usecols, dtype, with_2p_flagged)
+    print(f"    {Path(path).name}: {'whole CSV read (dtypes not chunk-stable)' if plan is None else 'CSV read in row chunks'}", flush=True)
+    if plan is None:                 # dtypes not reproducible chunk-wise: the whole raw table, finished in row chunks
+        df, ctx = _dr4_read_raw(path, usecols, dtype, what, with_2p_flagged)
+        n = len(df)
+        for a in range(0, max(n, 1), chunk):
+            yield _dr4_finish_rows(df.iloc[a:a + chunk], ctx)
+        del df
+        return
+    # 12-16 ramfix6: the CSV itself read in `chunk`-row pieces, each cast to the dtype the whole-file read + 2p_flagged concat gives
+    # (_dr4_chunk_plan); the 2p_flagged rows are the last piece -- the same rows, order and dtypes as _dr4_read_raw, never whole
+    read, fdt, t, ctx = plan
+    ctx['what'] = what
+    n = 0
+    for c in pd.read_csv(path, usecols=read, dtype=ctx.pop('read_dtype'), chunksize=chunk):
+        if ctx['sid'] != 'source_id':
+            c = c.rename(columns={ctx['sid']: 'source_id'})
+        c = _cast_to(c, fdt)
+        c.index = pd.RangeIndex(n, n + len(c)); n += len(c)
+        yield _dr4_finish_rows(c, ctx)
+    if t is not None:
+        t = _cast_to(t, fdt)
+        t.index = pd.RangeIndex(n, n + len(t))
+        for a in range(0, len(t), chunk):
+            yield _dr4_finish_rows(t.iloc[a:a + chunk], ctx)
+
+
+def _cast_to(df, fdt):
+    bad = [c for c in df.columns if str(df[c].dtype) != str(fdt[c])]
+    return df.astype({c: fdt[c] for c in bad}) if bad else df
+
+
+_SAFE_UPCAST = {frozenset({'int64', 'float64'}): 'float64'}
+
+
+def _dr4_chunk_plan(path, chunk, usecols, dtype, with_2p_flagged):
+    """12-16 ramfix6: (read columns, final dtypes, aligned 2p_flagged rows, ctx) for a chunked CSV read whose result equals
+    _dr4_read_raw's, or None.  Pass 1 reads the CSV in chunks only to learn each column's dtype per chunk; a column whose chunk dtypes
+    differ is accepted only for int64 / float64 (the whole-file read gives float64; exact for these integers), anything else -> None.
+    The final dtype of each column is that of pd.concat([cone rows, 2p_flagged rows]) (pandas >= 3: decided by the dtypes alone)."""
+    from . import gaia_dr4_inputs as GI
+    if int(pd.__version__.split('.')[0]) < 3:
+        return None
+    cone, cmd5 = GI.source_cone(path)
+    if Path(path) == cone:
+        cmd5 = None
+    extra, t2, _ = GI.load_sidecar(cone, cmd5)
+    hdr = pd.read_csv(path, nrows=0).columns.tolist()
+    if usecols is None:
+        keep = hdr
+    elif callable(usecols):
+        keep = [c for c in hdr if usecols(c)]
+    else:
+        keep = [c for c in hdr if c in set(usecols)]
+    sid = 'SOURCE_ID' if 'SOURCE_ID' in hdr and 'source_id' not in hdr else 'source_id'
+    read = list(dict.fromkeys(keep + [sid] + ['gaia_release'] * ('gaia_release' in hdr) + [c for c in INPUT_COLS if c in hdr]
+                              + ['beta'] * ('beta' in hdr)))
+    dt = dict(dtype or {}); dt[sid] = np.int64
+    rdt = {k: v for k, v in dt.items() if k in read}
+    seen, first = {}, None
+    for c in pd.read_csv(path, usecols=read, dtype=rdt, chunksize=chunk):
+        if first is None:
+            first = c.iloc[:0].copy()
+        for k in c.columns:
+            seen.setdefault(k, set()).add(str(c[k].dtype))
+    if first is None:
+        return None
+    csv_dt = {}
+    for k, v in seen.items():
+        if len(v) == 1:
+            csv_dt[k] = first[k].dtype if str(first[k].dtype) in v else next(iter(v))
+        elif frozenset(v) in _SAFE_UPCAST:
+            csv_dt[k] = np.dtype(_SAFE_UPCAST[frozenset(v)])
+        else:
+            return None
+    proto = first.astype({k: csv_dt[k] for k in first.columns if str(first[k].dtype) != str(csv_dt[k])})
+    if sid != 'source_id':
+        proto = proto.rename(columns={sid: 'source_id'})
+    t = None
+    if with_2p_flagged and len(t2):
+        t = t2.copy()
+        for c in proto.columns:
+            if c not in t.columns:
+                t[c] = np.nan                 # gaia_model (tpb copies only) is never in a raw cone
+        t = t[[c for c in proto.columns]]
+        for c in t.columns:
+            if str(t[c].dtype) == 'string':
+                t[c] = t[c].astype(object)
+        if 'gaia_model' in proto.columns:
+            return None                       # tpb copy: its gaia_model fill value needs the first row (whole read)
+        fdt = dict(pd.concat([proto, t.iloc[:0]], ignore_index=True).dtypes)
+    else:
+        fdt = dict(proto.dtypes)
+    # the read dtype: the requested ones + every column that is not one dtype in all chunks read as its final CSV dtype
+    rd = dict(rdt)
+    for k, v in seen.items():
+        if len(v) > 1:
+            rd[k] = csv_dt[k]
+    ctx = dict(path=path, cone=cone, ex=extra.set_index('source_id'), keep=keep, usecols=usecols, sid=sid, what=None,
+               backfill=GI.BACKFILL_CMD, gi_bool=GI._bool, read_dtype=rd)
+    return read, fdt, t, ctx
+
+
+def _dr4_read_raw(path, usecols, dtype, what, with_2p_flagged):
     from . import gaia_dr4_inputs as GI
     cone, cmd5 = GI.source_cone(path)
     if Path(path) == cone:
@@ -217,14 +331,20 @@ def read_gaia_csv(path, usecols=None, dtype=None, what: str = 'Gaia table', with
             if str(t[c].dtype) == 'string':
                 t[c] = t[c].astype(object)
         df = pd.concat([df, t], ignore_index=True)
-    ex = extra.set_index('source_id')
+    ctx = dict(path=path, cone=cone, ex=extra.set_index('source_id'), keep=keep, usecols=usecols, sid=sid, what=what,
+               backfill=GI.BACKFILL_CMD, gi_bool=GI._bool)
+    return df, ctx
+
+
+def _dr4_finish_rows(df, ctx):
+    path, ex, keep, usecols, sid, what = ctx['path'], ctx['ex'], ctx['keep'], ctx['usecols'], ctx['sid'], ctx['what']
     miss = ~df['source_id'].isin(ex.index)
     if miss.any():
-        raise SystemExit(f'{what} {path}: {int(miss.sum())} rows not in the DR4 sidecar (stale sidecar: {GI.BACKFILL_CMD} --force {cone})')
+        raise SystemExit(f'{what} {path}: {int(miss.sum())} rows not in the DR4 sidecar (stale sidecar: {ctx["backfill"]} --force {ctx["cone"]})')
     add = ex.reindex(df['source_id'].to_numpy()).reset_index(drop=True)    # keeps nullable Int64 ids exact
     df = pd.concat([df.drop(columns=[c for c in ex.columns if c in df.columns]).reset_index(drop=True), add], axis=1)
     # spec q0 §4: Gaia-CRF4 sources (QsoCandidates.gaia_crf_source, sidecar) are the quasars: quasar rule, never clean
-    is_qso = GI._bool(df['gaia_crf_source'].fillna(False), 'gaia_crf_source') if 'gaia_crf_source' in df.columns else None
+    is_qso = ctx['gi_bool'](df['gaia_crf_source'].fillna(False), 'gaia_crf_source') if 'gaia_crf_source' in df.columns else None
     df = annotate(df, is_qso=is_qso, what=f'{what} {Path(path).name}')
     side = list(ex.columns)
     out = [c for c in keep if c in df.columns] + [c for c in side if usecols is None or c in keep or (callable(usecols) and usecols(c))
