@@ -542,6 +542,18 @@ def download_hst_images(
         if not use_cache:
             print("  WARNING: --skip_mast_download set but no cached obs table found; "
                   "will query MAST.")
+        elif params_sidecar.exists():
+            # 12-16 guard (user, ngc_6744-dw1859m6402: a cache queried at another centre gave 0 images with rc=0): the cached
+            # table must come from THIS command's search box(es) -- no fallback data
+            _sto = json.loads(params_sidecar.read_text()); _sto = _sto if isinstance(_sto, list) else [_sto]
+            _bad = len(_sto) != n_pointings or any(
+                abs(float(s_.get(k, np.nan)) - float(c_[k])) > 1e-6
+                for s_, c_ in zip(_sto, current_params_list) for k in ('ra', 'dec', 'search_width', 'search_height'))
+            if _bad:
+                raise RuntimeError(
+                    f"--skip_mast_download: the cached MAST table in {hst_dir} was queried for another search box "
+                    f"({[[s_.get(k) for k in ('ra', 'dec', 'search_width', 'search_height')] for s_ in _sto]} vs this command's "
+                    f"{[list(p) for p in all_pointings]}). Re-query MAST (run without --skip_mast_download) and requeue the field.")
     else:
         use_cache = (
             not force_redownload
@@ -582,6 +594,8 @@ def download_hst_images(
         try:
             obs_df  = pd.read_csv(obs_csv)
             prod_df = pd.read_csv(prod_csv)
+            if skip_mast_download and (len(obs_df) == 0 or len(prod_df) == 0):
+                raise pd.errors.EmptyDataError('header-only cached table')   # 12-16: a 0-row table is as broken as an empty file
         except pd.errors.EmptyDataError:
             if skip_mast_download:
                 # 12-05 fix 1 (audit L0: ngc_4605 313 + ngc_1808-dw0506m3739 22 images lost with rc=0): an empty cached table with

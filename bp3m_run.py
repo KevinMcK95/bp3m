@@ -1815,6 +1815,17 @@ def main():
             restrict_to_obsids=_restrict,
         )
 
+    elif _USE_HST and _restrict is not None:
+        # 12-16 guard (user): with --skip_psf a selected image whose FLC is on disk but has no catalogue (e.g. an FLC re-downloaded
+        # after a size mismatch) would silently never be cross-matched or fitted -- hard error, run without --skip_psf
+        _sfx = args.hst_im_type + '_catalog.fits'
+        _nocat = [o for o in _restrict
+                  if (_hst_dir / 'mastDownload' / args.telescope.upper() / o / f'{o}{args.hst_im_type}.fits').exists()
+                  and not (_hst_dir / 'mastDownload' / args.telescope.upper() / o / f'{o}{_sfx}').exists()]
+        if _nocat:
+            raise SystemExit(f'--skip_psf: {len(_nocat)} selected image(s) have no PSF catalogue ({", ".join(_nocat[:8])}'
+                             f'{" ..." if len(_nocat) > 8 else ""}); run without --skip_psf so they are fitted')
+
     if args.reclassify_stars:
         from bp3m.pipeline.psf_fitting import reclassify_psf_catalogs
         reclassify_psf_catalogs(
