@@ -20,13 +20,21 @@ from bp3m.instrument_config import get_instrument_config, SIGMA_ROT_DEG, SIGMA_S
 from bp3m.astro_utils import (GAIA_SYS_DICT, get_tele_position,
                               get_parallax_factors, propagate_gaia_positions)
 
-def load_gaia_data(target, data_dir):
+def load_gaia_data(target, data_dir, store_footprint=None, store_columns=None):
     from bp3m import gaia_release as _gr      # 12-02: the release's own folder (Gaia / Gaia_dr4), never DR3 on a DR4 run
     gaia_path = os.path.join(data_dir, target, _gr.subdir(), "*_gaia.csv")
     gaia_files = sorted(glob.glob(gaia_path))
     if not gaia_files:
         print(f"No Gaia CSV files found in {gaia_path}"); return None
     print(f"Reading {len(gaia_files)} Gaia CSV files...")
+    from bp3m import gaia_store as _gs
+    if _gs.enabled() and _gr.is_dr4() and __import__('bp3m.gaia_model', fromlist=['current']).current().is_d4k:
+        # 12-16 store1 (BP3M_GAIA_STORE=1): the same table from the shared tiled store -- only the rows inside store_footprint
+        # (None = all) and, if given, only store_columns; rows / order / index / dtypes as the one-pass read below
+        df = _gs.xm_table(target, gaia_files, store_footprint, store_columns)
+        if 'bp_rp' not in df.columns and 'phot_bp_mean_mag' in df.columns and 'phot_rp_mean_mag' in df.columns:
+            df['bp_rp'] = df['phot_bp_mean_mag'] - df['phot_rp_mean_mag']
+        return _dr4_tpb(df)
     # Normalise SOURCE_ID → source_id per-file BEFORE concat so that pandas
     # never fills the source_id column with NaN (which would promote int64→float64
     # and silently corrupt Gaia source IDs through floating-point rounding).

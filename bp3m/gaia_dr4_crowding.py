@@ -13,6 +13,9 @@ Also returns the GaiaSource MARGIN NEIGHBOURS: every GaiaSource row within 15" o
 fluxes), so a later smaller-radius (3.5") or flux-weighted count needs no new download."""
 from __future__ import annotations
 
+import os
+import warnings
+
 import numpy as np
 import pandas as pd
 
@@ -81,6 +84,20 @@ def counts(source_id, ra, dec) -> "tuple[pd.DataFrame, pd.DataFrame, dict]":
     m = R_MARGIN_ARCSEC / 3600.0 * 1.01
     cosd = max(np.cos(np.radians(min(89.0, np.max(np.abs(dec)) + m))), 1e-3)
     wrap = (np.ptp(ra) > 180) or np.max(np.abs(dec)) + m > 89.0
+    # 12-16 store2: RA-wrap handling.  A window crossing RA 0 / 360 gets no RA cut (dec band only), as d4kin v2c does.  Every
+    # production cone within 15" of RA 0 crosses it (ptp > 180 -> already wrapped), so this equals production there (census 1038:
+    # 0 differences in n10 / n10_56 over all 10 near-RA-0 campaign cones).  Only a ONE-SIDED target set (all targets on one side,
+    # within 15" of RA 0 / 360 -- e.g. a store tile ending at 360) differs: the old code cut the neighbours across RA 0.
+    # BP3M_STORE_CROWD_ONESIDED=1 reproduces that old behaviour; a store build (BP3M_GAIA_STORE_BUILDING=1) refuses it.
+    onesided = (not wrap) and ((ra.min() - m / cosd < 0.0) or (ra.max() + m / cosd > 360.0))
+    if onesided and os.environ.get('BP3M_STORE_CROWD_ONESIDED') == '1':
+        if os.environ.get('BP3M_GAIA_STORE_BUILDING') == '1':
+            raise RuntimeError('crowding counts: one-sided RA-0 target set under BP3M_STORE_CROWD_ONESIDED=1 in a store build '
+                               '(truncated n10 / n10_56 must never enter the store)')
+        warnings.warn('crowding counts: BP3M_STORE_CROWD_ONESIDED=1 -- one-sided RA-0 target set counted WITHOUT the neighbours '
+                      'across RA 0 (old behaviour)')
+    else:
+        wrap = wrap or onesided
     bbox = (ra.min() - m / cosd, ra.max() + m / cosd, dec.min() - m, dec.max() + m, wrap)
     gs = _load('gaia_source', regs, bbox, NBR_COLS)
     asa = _load('all_source_astrometry', regs, bbox, ['source_id', 'ra', 'dec', 'astro_pipeline', 'astrometric_params', 'quality_flag'],

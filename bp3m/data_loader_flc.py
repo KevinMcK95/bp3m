@@ -837,8 +837,23 @@ def load_image_data_flc(data_root, field_name: str,
         "q0_sol", "q0_astrom_ok", "q0_ref_ok", "q0_clean", "q0_colour_ok", "q0_reason", "phot_class", "z_cstar", "n10", "n10_56", "d4k_status", "d4k_flags", "d4k_n10_low_conf", "d4k_k_pmra", "d4k_k_pmdec", "d4k_k_plx",   # 12-03: DR4 quality q0 (bp3m.gaia_quality)
     }
 
+    from . import gaia_store as _gstore
+    _gs_fp = None
+    if _gstore.enabled() and _GAIA_RAW_OVERRIDE is None:
+        # 12-16 store1 (BP3M_GAIA_STORE=1): the Gaia rows inside the subset discs of the images loaded here (every Gaia source
+        # matched in an image lies inside its disc: bp3m.pipeline.cross_match._gaia_subset_for_image), from the shared store
+        from .pipeline.cross_match import GAIA_SUBSET_MARGIN_ARCSEC as _gs_margin
+        _gs_dirs = [d for d in sorted(p for p in hst_root.iterdir() if p.is_dir())
+                    if (restrict_images is None or d.name in restrict_images) and (d / f'{d.name}_flc.fits').exists()]
+        _gs_fp = _gstore.images_footprint([d / f'{d.name}_flc.fits' for d in _gs_dirs], _gs_margin) if _gs_dirs else None
+        if _gs_fp is not None:
+            print(f"Gaia store footprint: {_gs_fp.describe()} ({len(_gs_dirs)} images)", flush=True)
+
     def _read_gaia_csv(path):
         # 12-03 (user): one DR4 Gaia reader (bp3m.gaia_quality: sidecar + q0); DR3 = the same pd.read_csv as before
+        if _gstore.enabled():
+            return _gstore.copy_rows(field_name, [path], _gs_fp, usecols=lambda c: c in _gaia_usecols)[0] \
+                     .rename(columns={"SOURCE_ID": "source_id"})
         from .gaia_quality import read_gaia_csv as _rgc
         return _rgc(path, usecols=lambda c: c in _gaia_usecols, what='Gaia catalogue') \
                  .rename(columns={"SOURCE_ID": "source_id"})

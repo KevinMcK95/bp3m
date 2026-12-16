@@ -739,7 +739,19 @@ def run_cross_match(
     print("Step 4: Cross-matching HST ↔ Gaia")
     print("─"*50)
 
-    gaia_df = load_gaia_data(field_name, str(Path(output_dir)))
+    from bp3m import gaia_store as _gstore
+    _store_fp = None
+    if _gstore.enabled():
+        # 12-16 store1 (BP3M_GAIA_STORE=1): only the Gaia rows inside the matched images' subset discs (_gaia_subset_for_image)
+        _f0 = _find_image_folders(output_dir, field_name, telescope=telescope, im_type=im_type)
+        if image_id:
+            _f0 = [f for f in _f0 if Path(f['root']).name == image_id]
+        if restrict_to_obsids is not None:
+            _f0 = [f for f in _f0 if Path(f['root']).name in set(restrict_to_obsids)]
+        _store_fp = _gstore.images_footprint([f['flc'] for f in _f0], GAIA_SUBSET_MARGIN_ARCSEC) if _f0 else None
+        if _store_fp is not None:
+            print(f"  Gaia store footprint: {_store_fp.describe()} ({len(_f0)} images)")
+    gaia_df = load_gaia_data(field_name, str(Path(output_dir)), store_footprint=_store_fp)
     if gaia_df is None:
         print("  ERROR: could not load Gaia catalogue.")
         return []
@@ -778,7 +790,12 @@ def run_cross_match(
 
     # 12-05 fix 2 (DR4): the 2p propagation fill is computed ONCE from the whole field's q0_ref_ok rows (not per image subset)
     from gaia_cross_match.cross_match import field_fill_from_table, audit_fixes_on
-    _field_fill = field_fill_from_table(gaia_df) if audit_fixes_on() else None
+    if _store_fp is not None and audit_fixes_on():
+        # 12-16 store1: the fill is a WHOLE-field quantity: the columns it reads, from every row of the field (cheap)
+        _field_fill = field_fill_from_table(load_gaia_data(field_name, str(Path(output_dir)), store_columns=(
+            'source_id', 'ra', 'dec', 'gmag', 'pmra', 'pmdec', 'parallax', 'q0_ref_ok', 'd4k_status')))
+    else:
+        _field_fill = field_fill_from_table(gaia_df) if audit_fixes_on() else None
     if _field_fill is not None:
         print(f"  2p propagation fill ({_field_fill['source']}, {_field_fill['method']}, n={_field_fill['n']}): "
               f"pm=({_field_fill['pmra']:+.2f},{_field_fill['pmdec']:+.2f}) +-{_field_fill.get('pm_sig', float('nan')):.2f} mas/yr  "

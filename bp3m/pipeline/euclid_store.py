@@ -139,6 +139,12 @@ def _field_gaia(field_dir: Path, model: str, gaia_list=None) -> pd.DataFrame:
     _rf = os.environ.get('BP3M_RAMFIX') == '1'
     if _rf:
         del parts, df                # 12-16 RAMFIX: the per-table frames are not needed after the concat
+    return _field_gaia_finish(G, field_dir, rel, _rf)
+
+
+def _field_gaia_finish(G, field_dir, rel, _rf):
+    """_field_gaia after the concat of the list's tables (12-16 store1: shared with the per-exposure store reader)."""
+    from bp3m import gaia_release as GR
     if rel.name == 'dr4':
         # 12-09: the same reference-domain cut as every HST / ground consumer (user rule 11-11; d4k D3/D4): rows that are not q0
         # ref_ok or that d4k excludes (out of domain, corrupt G, input unavailable) lose their Gaia astrometry and are never
@@ -165,6 +171,56 @@ def _field_gaia(field_dir: Path, model: str, gaia_list=None) -> pd.DataFrame:
 # 12-16 RAMFIX: the Gaia columns prepare_field uses (with gaia_quality.MATCH_CARRY_COLS)
 PREP_GAIA_COLS = ('source_id', 'ra', 'dec', 'pmra', 'pmdec', 'parallax', 'ra_error', 'dec_error', 'pmra_error', 'pmdec_error',
                   'parallax_error', 'gmag', 'ref_epoch', 'Gaia_time', 'gaia_release', 'd4k_status')
+
+
+class _StoreGaia:
+    """12-16 store1 (BP3M_GAIA_STORE=1): _field_gaia per exposure from the shared tiled store.  rows(...) == the RAMFIX
+    G.iloc[_exposure_rows(G, ...)] of the whole-field _field_gaia table: the list's copies are read inside a disc about the
+    pointing that bounds _exposure_rows' cap for EVERY row of the field (largest |pm| |dt| + 1.1 |parallax| of the field, from a
+    whole-field read of those columns only), then the same concat / dedup / reference-domain / calibrator steps run on those rows
+    and _exposure_rows selects exactly."""
+
+    def __init__(self, field_dir: Path, model: str, gaia_list=None):
+        from bp3m import gaia_release as GR, gaia_store as GS
+        self.field_dir = Path(field_dir); self.field = self.field_dir.name
+        gl = json.loads(Path(gaia_list or field_gaia_list_path(self.field_dir)).read_text())
+        self.rel = GR.current()
+        if self.rel.name != 'dr4':
+            raise SystemExit('gaia store: DR4 only')
+        self.copies = []
+        for p in gl:
+            p = Path(p) if Path(p).is_absolute() else self.field_dir.parent / p
+            c = GR.ensure_model_copy(p, model, self.rel)
+            if not c.exists():
+                raise FileNotFoundError(f'{self.field}: corrected Gaia table missing: {c.name} (build the {model} tables first)')
+            self.copies.append(c)
+        fw = pd.concat(GS.copy_rows(self.field, self.copies, None, usecols=['source_id', 'pmra', 'pmdec', 'parallax', 'ref_epoch']),
+                       ignore_index=True)
+        self.max_pm = float(np.nanmax(np.nan_to_num(np.hypot(fw.pmra.to_numpy(float), fw.pmdec.to_numpy(float))))) if len(fw) else 0.0
+        self.max_plx = float(np.nanmax(np.abs(np.nan_to_num(fw.parallax.to_numpy(float))))) if len(fw) else 0.0
+        ep = fw['ref_epoch'].to_numpy(float) if 'ref_epoch' in fw.columns else np.array([self.rel.ref_epoch])
+        ep = ep[np.isfinite(ep)]
+        self.ep = (float(ep.min()), float(ep.max())) if len(ep) else (self.rel.ref_epoch, self.rel.ref_epoch)
+        del fw
+
+    def rows(self, ra, dec, ra0, dec0, mjd):
+        from bp3m import gaia_release as GR, gaia_quality as GQ, gaia_store as GS
+        a, d = np.radians(np.asarray(ra, float)), np.radians(np.asarray(dec, float))
+        a0, d0 = np.radians(ra0), np.radians(dec0)
+        h = np.sin((d - d0) / 2) ** 2 + np.cos(d) * np.cos(d0) * np.sin((a - a0) / 2) ** 2
+        rq = float(np.nanmax(np.degrees(2 * np.arcsin(np.sqrt(np.clip(h, 0, 1))))))
+        t = (mjd - 51544.5) / 365.25 + 2000.0
+        dt = max(abs(t - self.ep[0]), abs(t - self.ep[1])) + 0.1
+        r = rq + (MATCH_MAS + self.max_pm * dt + 1.1 * self.max_plx) / MAS_PER_DEG + 10.0 / 3600 + 1.0 / 3600
+        parts = GS.copy_rows(self.field, self.copies, GS.Footprint([(ra0, dec0, r)]), usecols=None)
+        for c, df in zip(self.copies, parts):
+            if len(df):
+                GQ.require_dr4_epoch(df, f'Euclid prep Gaia table {c.name}')
+            GR.check_stamp(c, 'Euclid prep Gaia table', self.rel, df)
+        G = pd.concat(parts, ignore_index=True).drop_duplicates('source_id')
+        del parts
+        G = _field_gaia_finish(G, self.field_dir, self.rel, True)
+        return G.iloc[_exposure_rows(G, ra, dec, ra0, dec0, mjd)].reset_index(drop=True)
 
 
 def _exposure_rows(G, ra, dec, ra0, dec0, mjd):
@@ -277,7 +333,11 @@ def prepare_field(output_dir, field, euclid_dir=DEFAULT_ROOT, gaia_model=None, f
         raise RuntimeError(f'{field}: {len(bad)} manifest exposures not downloaded / valid: {bad.cat_file.tolist()[:5]}')
     root = euclid_dir / 'bp3m' / field
     (root / 'quads').mkdir(parents=True, exist_ok=True); (root / 'matched_gaia').mkdir(exist_ok=True)
-    G = _field_gaia(output_dir / field, gaia_model, gaia_list) if gaia_list else _field_gaia(output_dir / field, gaia_model)
+    from bp3m import gaia_store as _gstore
+    if _gstore.enabled():          # 12-16 store1: Gaia rows per exposure from the shared store (no whole-field table)
+        G = None; _GS = _StoreGaia(output_dir / field, gaia_model, gaia_list)
+    else:
+        G = _field_gaia(output_dir / field, gaia_model, gaia_list) if gaia_list else _field_gaia(output_dir / field, gaia_model)
     U = []
     old = pd.read_csv(root / 'units.csv') if (root / 'units.csv').exists() and not force else None
     for k, r in enumerate(M.itertuples(), 1):
@@ -299,8 +359,11 @@ def prepare_field(output_dir, field, euclid_dir=DEFAULT_ROOT, gaia_model=None, f
         Q['cov_xx'], Q['cov_yy'], Q['cov_xy'] = cxx, cyy, cxy
         # Gaia calibrators at the exposure epoch for the L2 observer
         # 12-16 RAMFIX: only the Gaia rows that can match this exposure (_exposure_rows) -- same matches, no whole-table temporaries
-        Gx = G.iloc[_exposure_rows(G, Q.ra, Q.dec, meta['ra0'], meta['dec0'], meta['mjd'])].reset_index(drop=True) \
-            if os.environ.get('BP3M_RAMFIX') == '1' else G
+        if G is None:
+            Gx = _GS.rows(Q.ra, Q.dec, meta['ra0'], meta['dec0'], meta['mjd'])
+        else:
+            Gx = G.iloc[_exposure_rows(G, Q.ra, Q.dec, meta['ra0'], meta['dec0'], meta['mjd'])].reset_index(drop=True) \
+                if os.environ.get('BP3M_RAMFIX') == '1' else G
         gra, gde, sg = _propagate(Gx, meta['mjd'], meta['pos_km'])
         from scipy.spatial import cKDTree
         gx, gy = _gnom(gra, gde, meta['ra0'], meta['dec0'])
