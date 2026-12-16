@@ -182,7 +182,8 @@ def override_files() -> "list | None":
 def files_md5(paths) -> "str | None":
     import hashlib
     from pathlib import Path
-    out = [hashlib.md5(Path(p).read_bytes()).hexdigest() for p in (paths or []) if p is not None and Path(p).exists()]
+    from .file_hash import md5 as _fh_md5     # 12-16 ramfix: chunked + memoised (same digest)
+    out = [_fh_md5(p) for p in (paths or []) if p is not None and Path(p).exists()]
     return ','.join(out) or None
 
 

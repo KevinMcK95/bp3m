@@ -904,7 +904,8 @@ def _gaia_md5_of(gaia_csv):
     """md5 of the Gaia file(s) a fit reads (the same string bp3m_run records as the indv 'gaia_csv_md5')."""
     import hashlib as _hl
     paths = gaia_csv if isinstance(gaia_csv, (list, tuple)) else [gaia_csv]
-    return ','.join(_hl.md5(Path(p).read_bytes()).hexdigest() for p in paths
+    from bp3m.file_hash import md5 as _fh      # 12-16 ramfix: chunked + memoised (same digest)
+    return ','.join(_fh(p) for p in paths
                     if p is not None and Path(p).exists()) or None
 
 

@@ -77,19 +77,13 @@ class D4KError(SystemExit):
 
 
 def _sha(p) -> str:
-    h = hashlib.sha256()
-    with open(p, 'rb') as f:
-        for b in iter(lambda: f.read(1 << 22), b''):
-            h.update(b)
-    return h.hexdigest()
+    from .file_hash import sha256 as _fh      # 12-16 ramfix: memoised (same digest)
+    return _fh(p)
 
 
 def _md5(p) -> str:
-    h = hashlib.md5()
-    with open(p, 'rb') as f:
-        for b in iter(lambda: f.read(1 << 22), b''):
-            h.update(b)
-    return h.hexdigest()
+    from .file_hash import md5 as _fh         # 12-16 ramfix: memoised (same digest)
+    return _fh(p)
 
 
 # ── package ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────

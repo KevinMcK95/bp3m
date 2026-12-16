@@ -106,11 +106,8 @@ def check_env(cfg, stage: str, upstream: str, environ=None) -> list:
 
 
 def sha256(path) -> str:
-    h = hashlib.sha256()
-    with open(path, 'rb') as f:
-        for chunk in iter(lambda: f.read(1 << 20), b''):
-            h.update(chunk)
-    return h.hexdigest()
+    from bp3m.file_hash import sha256 as _fh      # 12-16 ramfix: memoised per (path, size, mtime, inode) with BP3M_RAMFIX=1 (same digest)
+    return _fh(path)
 
 
 def _hash_paths(paths) -> dict:

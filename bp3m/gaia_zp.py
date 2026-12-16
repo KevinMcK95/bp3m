@@ -33,7 +33,8 @@ def copy_path(src) -> Path:
 
 
 def _md5(p) -> str:
-    return hashlib.md5(Path(p).read_bytes()).hexdigest()
+    from .file_hash import md5 as _fh         # 12-16 ramfix: chunked + memoised (same digest)
+    return _fh(p)
 
 
 def compute_zp(df: pd.DataFrame):

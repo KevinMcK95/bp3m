@@ -981,6 +981,16 @@ def _run_indv_one(img_name, run_kw, indv_root, extra_cfg):
     return img_name, err, n_fit, n_astrom, n_det, time.time() - t0
 
 
+def _run_indv_one_rf(img_name, run_kw, indv_root, extra_cfg, gaia_rows=None):
+    """12-16 ramfix: _run_indv_one with the image's own rows of the field Gaia table (None: the loader reads the table)."""
+    import bp3m.data_loader_flc as _dlf
+    _dlf._GAIA_RAW_OVERRIDE = gaia_rows
+    try:
+        return _run_indv_one(img_name, run_kw, indv_root, extra_cfg)
+    finally:
+        _dlf._GAIA_RAW_OVERRIDE = None
+
+
 def _mf_resolve_run(output_dir, field, restrict, args):
     """11-29 (decision 9): after Step 4 (or with --skip_crossmatch), every image of the run must have cross-match files of
     the run's key: keyed matched_gaia_<key>.csv, or an unkeyed matched_gaia.csv adopted because its xmatch_status.json records
@@ -2148,9 +2158,12 @@ def main():
                 print(f"  Indv discovery: {len(_indv_names)} selected images with a Gaia cross-match "
                       f"(data loaded later only for images that need fitting; --indv_discover_all_disk for all on-disk)")
             else:
+                import bp3m.data_loader_flc as _dlf_rf
+                _dlf_rf._KEEP_GAIA_RAW = os.environ.get('BP3M_RAMFIX') == '1'   # 12-16 ramfix
                 _imgs_all, _spi_all, _gaia_all = load_image_data_flc(
                     output_dir, field, pos_err_floor=args.bp3m_pos_err_floor,
                     gaia_csv=gaia_csv_path)
+                _dlf_rf._KEEP_GAIA_RAW = False
                 _, _indv_names, _ = build_index_maps(_spi_all, _gaia_all)
 
             if _bp3m_images is not None:
@@ -2178,7 +2191,8 @@ def main():
 
             # Gaia provenance for the indv cache (2026-10-28): the Gaia file(s) actually used (md5) and the Gaia model
             import hashlib as _hlg
-            _gaia_md5 = ','.join(_hlg.md5(Path(_p).read_bytes()).hexdigest()
+            from bp3m.file_hash import md5 as _fh_md5     # 12-16 ramfix: chunked + memoised (same digest)
+            _gaia_md5 = ','.join(_fh_md5(_p)
                                  for _p in (gaia_csv_path if isinstance(gaia_csv_path, (list, tuple)) else [gaia_csv_path])
                                  if _p is not None and Path(_p).exists()) or None
             from bp3m.gaia_model import current as _gaia_current, GaiaModel as _GaiaModel, package_key as _gm_pkey
@@ -2364,9 +2378,12 @@ def main():
 
             if _defer_load and _indv_names:
                 # full data load ONLY for images that will be fitted; same cuts as the old discovery
+                import bp3m.data_loader_flc as _dlf_rf
+                _dlf_rf._KEEP_GAIA_RAW = os.environ.get('BP3M_RAMFIX') == '1'   # 12-16 ramfix
                 _imgs_all, _spi_all, _gaia_all = load_image_data_flc(
                     output_dir, field, pos_err_floor=args.bp3m_pos_err_floor,
                     gaia_csv=gaia_csv_path, restrict_images=set(_indv_names))
+                _dlf_rf._KEEP_GAIA_RAW = False
                 _, _loaded, _ = build_index_maps(_spi_all, _gaia_all)
                 _loaded = set(_loaded)
                 _n_before = len(_indv_names)
@@ -2375,6 +2392,36 @@ def main():
                 if len(_indv_names) < _n_before:
                     print(f"  {_n_before - len(_indv_names)} image(s) dropped after loading "
                           f"(no usable Gaia stars or < --bp3m_min_stars)")
+
+            # 12-16 ramfix (BP3M_RAMFIX=1): read the field Gaia table ONCE (above) and give each image only the rows of the
+            # sources matched in it (same order); release the parent's full-field copies before the workers start
+            _rf_rows = None; _rf_sid = None
+            import bp3m.data_loader_flc as _dlf_rf2
+            _rf_raw = _dlf_rf2._LAST_GAIA_RAW
+            _dlf_rf2._LAST_GAIA_RAW = None
+            if os.environ.get('BP3M_RAMFIX') == '1' and _rf_raw is not None and _indv_names:
+                if _rf_raw['source_id'].duplicated().any():
+                    print('  BP3M_RAMFIX: the Gaia table has duplicate source_id rows -> per-image Gaia rows OFF (whole-table reads)')
+                else:
+                    _rf_sid = _rf_raw['source_id'].to_numpy()
+                    _rf_rows = {}
+                    for _n in _indv_names:
+                        _ids = np.unique(np.asarray(_spi_all[_n]['Gaia_id'].to_numpy(), dtype=np.int64))
+                        _rf_rows[_n] = _rf_raw[np.isin(_rf_sid, _ids)]
+                    _nr = np.array([len(v) for v in _rf_rows.values()])
+                    print(f'  BP3M_RAMFIX: per-image Gaia rows median {int(np.median(_nr))}, max {int(_nr.max())} of {len(_rf_raw)} field rows')
+                del _rf_sid
+            del _rf_raw
+            if os.environ.get('BP3M_RAMFIX') == '1':
+                _spi_all = None                 # 12-16 ramfix: only _imgs_all (log tags) is used below
+                try:
+                    del _gaia_all
+                except NameError:
+                    pass
+                import gc as _gc_rf
+                _gc_rf.collect()
+                from bp3m import file_hash as _fh_rf
+                os.environ[_fh_rf.ENV] = _fh_rf.export_env()      # workers reuse the parent's file digests
 
             from datetime import datetime as _dt
             _n_total = len(_indv_names)
@@ -2422,10 +2469,11 @@ def main():
                             mp_context=_mp.get_context("forkserver"),
                             initializer=_indv_pool_init,
                             initargs=({k: os.environ.get(k) for k in ('BP3M_XMATCH_PARAMS', 'BP3M_XMATCH_PARAMS_FIELD',
-                                                                      'BP3M_MATCH_RECORD', 'BP3M_LEGACY_MATCH_FILES')},)) as _ex:
-                        _futs = {_ex.submit(_run_indv_one, _img, _run_kw,
+                                                                      'BP3M_MATCH_RECORD', 'BP3M_LEGACY_MATCH_FILES',
+                                                                      'BP3M_RAMFIX', 'BP3M_FILE_HASH_CACHE')},)) as _ex:
+                        _futs = {_ex.submit(_run_indv_one_rf, _img, _run_kw,
                                             _indv_root,
-                                            _cfg_map[_img]): _img
+                                            _cfg_map[_img], (_rf_rows or {}).get(_img)): _img
                                  for _img in _batch}
                         for _fut in as_completed(_futs):
                             try:
@@ -2441,8 +2489,8 @@ def main():
                                 _n_fail += 1
             else:
                 for _img in _indv_names:
-                    _res = _run_indv_one(_img, _run_kw, _indv_root,
-                                         _cfg_map[_img])
+                    _res = _run_indv_one_rf(_img, _run_kw, _indv_root,
+                                            _cfg_map[_img], (_rf_rows or {}).get(_img))
                     _n_done += 1
                     if _indv_report(_res):
                         _n_ok += 1

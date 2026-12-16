@@ -770,6 +770,11 @@ def build_index_maps(stars_per_image, gaia_catalog):
 
 # ── Public entry point ────────────────────────────────────────────────────────
 
+_GAIA_RAW_OVERRIDE = None     # 12-16 ramfix: rows passed by the indv parent (worker side)
+_KEEP_GAIA_RAW = False        # 12-16 ramfix: parent side, keep the raw table of the next load
+_LAST_GAIA_RAW = None
+
+
 def load_image_data_flc(data_root, field_name: str,
                         pos_err_floor: float = _MIN_POS_ERR_PX,
                         restrict_images: "set[str] | frozenset[str] | None" = None,
@@ -838,7 +843,14 @@ def load_image_data_flc(data_root, field_name: str,
         return _rgc(path, usecols=lambda c: c in _gaia_usecols, what='Gaia catalogue') \
                  .rename(columns={"SOURCE_ID": "source_id"})
 
-    if gaia_csv is not None:
+    # 12-16 ramfix (BP3M_RAMFIX=1): an indv worker gets the rows of the field Gaia table it needs from the parent (the
+    # rows whose source_id is matched in its image, in the table's own order) instead of re-reading the whole table per image;
+    # every later step keeps only the observed rows (the trim below), so the result is the same
+    global _LAST_GAIA_RAW
+    if _GAIA_RAW_OVERRIDE is not None:
+        gaia_raw = _GAIA_RAW_OVERRIDE
+        print(f"Gaia catalog: {len(gaia_raw)} rows of the field table passed by the parent (BP3M_RAMFIX)", flush=True)
+    elif gaia_csv is not None:
         if isinstance(gaia_csv, (list, tuple)):
             gaia_paths = [Path(p) for p in gaia_csv]
             missing = [p for p in gaia_paths if not p.exists()]
@@ -870,6 +882,8 @@ def load_image_data_flc(data_root, field_name: str,
         gaia_frames = [_read_gaia_csv(f) for f in gaia_files]
         gaia_raw = pd.concat(gaia_frames, ignore_index=True).drop_duplicates("source_id")
 
+    if _KEEP_GAIA_RAW:
+        _LAST_GAIA_RAW = gaia_raw                 # 12-16 ramfix: the parent keeps the table it read once
     gaia_cols = [
         "source_id", "ra", "dec", "ra_error", "dec_error", "ra_dec_corr",
         "ra_parallax_corr", "ra_pmra_corr", "ra_pmdec_corr",
@@ -1056,6 +1070,10 @@ def load_image_data_flc(data_root, field_name: str,
         # values without a pandas Series per row (iterrows dominated dense-field
         # load time).
         trust_lookup: dict[tuple[str, str], bool] = {}
+        # 12-16 ramfix (BP3M_RAMFIX=1): a restricted load (indv fits) only needs the keys of its own images; rows whose
+        # image_list cannot name one of them (substring test) are skipped.  _rf_ids keeps the warning check below on all rows.
+        _rf_keep = (set(stars_per_image) if (os.environ.get('BP3M_RAMFIX') == '1' and restrict_images is not None) else None)
+        _rf_ids = set() if _rf_keep is not None else None
         _col = lambda name, default: (xm[name].to_numpy() if name in xm.columns
                                       else np.full(len(xm), default, object))
         for sid_raw, il_raw, out_raw, n_trust_raw, any_trust_raw, star_raw in zip(
@@ -1064,6 +1082,12 @@ def load_image_data_flc(data_root, field_name: str,
                 xm["any_trustworthy"].to_numpy(),
                 _col("is_star_any_image", True)):
             sid      = str(sid_raw)
+            if _rf_keep is not None:
+                _il = str(il_raw)
+                if any(s.strip() for s in _il.split(",")):
+                    _rf_ids.add(sid)
+                if not any(k in _il for k in _rf_keep):
+                    continue
             img_list = [s.strip() for s in str(il_raw).split(",") if s.strip()]
 
             outlier_set  = _parse_imglist(out_raw)
@@ -1088,6 +1112,8 @@ def load_image_data_flc(data_root, field_name: str,
             globally_excluded = (n_trust == 0) or (not is_star_any)
 
             for img in img_list:
+                if _rf_keep is not None and img not in _rf_keep:
+                    continue
                 if globally_excluded:
                     trusted = False
                 elif any_trust:
@@ -1102,7 +1128,7 @@ def load_image_data_flc(data_root, field_name: str,
         # STRINGS, so a legacy cross_match_catalog.csv whose gaia_source_id was
         # float-formatted ("3.88e+18") matches nothing and every pair defaults
         # to trusted=True below.  Detect that case and say so.
-        _catalog_ids = {sid for sid, _ in trust_lookup}
+        _catalog_ids = _rf_ids if _rf_keep is not None else {sid for sid, _ in trust_lookup}
         _star_ids = set()
         for _df in stars_per_image.values():
             _star_ids.update(_df["Gaia_id"].astype(str))
