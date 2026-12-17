@@ -38,6 +38,7 @@ WHERE g.source_id <> u.source_id GROUP BY u.source_id"""
 def _run(sid, ra, dec, mirrors, retries=2, query_for=None):
     """Counts for one chunk from the first mirror in `mirrors` that answers -> (counts, mirror).  Hard error if all fail.
     query_for(tab) (11-20, model packages): the package's own n10_count ADQL for a mirror's table instead of QUERY."""
+    from bp3m.offline import refuse as _offline_refuse; _offline_refuse('DR3 n10 TAP query')
     import pyvo
     from astropy.table import Table
     tbl = Table({'source_id': sid, 'ra': ra, 'dec': dec})
@@ -66,6 +67,7 @@ def _run(sid, ra, dec, mirrors, retries=2, query_for=None):
 
 def _boundary_neighbours(sid, ra, dec):
     """Neighbours of one source with |separation - 10"| < BOUNDARY_MAS (Heidelberg, else GAVO)."""
+    from bp3m.offline import refuse as _offline_refuse; _offline_refuse('DR3 n10 TAP query')
     import pyvo
     from astropy.table import Table
     errors = []

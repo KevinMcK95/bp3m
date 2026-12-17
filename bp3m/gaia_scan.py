@@ -31,6 +31,7 @@ QUERY = 'SELECT u.source_id, ' + ', '.join(f'g.{c}' for c in COLS) + ' FROM TAP_
 
 
 def _run(sid, mirrors, retries=2):
+    from bp3m.offline import refuse as _offline_refuse; _offline_refuse('DR3 scan TAP query')
     import pyvo
     from astropy.table import Table
     tbl = Table({'source_id': sid}); errors = []

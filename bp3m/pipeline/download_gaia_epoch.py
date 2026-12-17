@@ -350,6 +350,10 @@ def download_epoch_astrometry(
         print(f"  Epoch astrometry: {len(results)} cached, {len(to_fetch)} to fetch "
               f"via DataLink ...")
 
+    if to_fetch:
+        from bp3m.offline import refuse as _offline_refuse
+        _offline_refuse(f'Gaia DR4 epoch DataLink download of {len(to_fetch)} source(s)', f'epoch cache {epoch_cache_dir} incomplete')
+
     def _fetch_one(sid):
         try:
             df = _datalink_epoch_one(

@@ -228,6 +228,7 @@ SYNC_TIMEOUT_S, SYNC_MIN_DG = 600, 0.05
 def _sync_query(q: str) -> pd.DataFrame:
     """One synchronous TAP query on Heidelberg (row limit explicit; a result the server flags as truncated is refused).  10-31: Heidelberg's
     async queue stopped completing even 1k-row jobs while synchronous queries answered; the rows are the same either way."""
+    from bp3m.offline import refuse as _offline_refuse; _offline_refuse('DR3 corrected-model TAP sync query')
     import pyvo
     from .pipeline.download_gaia import GAIA_MAXREC
     res = pyvo.dal.TAPService(SYNC_TAP).run_sync(q, maxrec=GAIA_MAXREC, timeout=SYNC_TIMEOUT_S)

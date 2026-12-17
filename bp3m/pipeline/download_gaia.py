@@ -165,6 +165,7 @@ _GALAXY_CANDIDATES_COLS_DR4 = (
 
 def resolve_target(name):
     """Resolve a target name to (ra_deg, dec_deg) via Simbad."""
+    from bp3m.offline import refuse as _offline_refuse; _offline_refuse('Simbad name resolution (give --ra/--dec)')
     from astroquery.simbad import Simbad
     custom = Simbad()
     custom.add_votable_fields('dim')
@@ -390,6 +391,7 @@ def _esa_login(client):
 
 def _make_gaia_client(gaia_tap_server: str | None):
     """Return a Gaia TAP client for the given server URL (None -> DEFAULT_GAIA_TAP_SERVER)."""
+    from bp3m.offline import refuse as _offline_refuse; _offline_refuse('Gaia TAP client (the local cone / store input is missing)')
     from astroquery.gaia import Gaia
     if gaia_tap_server is None:
         gaia_tap_server = DEFAULT_GAIA_TAP_SERVER
@@ -441,6 +443,7 @@ def _count_query(full_q: str) -> str:
 
 def _true_row_count(full_q: str, gaia_tap_server: str | None) -> int:
     """COUNT(*) of the selection on the server's synchronous endpoint (one row back, so no output limit applies)."""
+    from bp3m.offline import refuse as _offline_refuse; _offline_refuse('Gaia TAP query (pyvo)')
     import pyvo
     server = gaia_tap_server or DEFAULT_GAIA_TAP_SERVER
     if str(server).lower() in ('esa', 'https://gea.esac.esa.int/', 'https://gea.esac.esa.int'):
@@ -509,6 +512,7 @@ def _submit_gaia_sync(full_q: str, gaia_tap_server: str | None) -> pd.DataFrame:
     queue stalled on 11-04 (jobs QUEUED for > 4 h, none EXECUTING) while sync answered a dense 0.34 deg M4 cone in 14 s with
     every row (31,964 = COUNT, status OK).  The result must carry TAP status OK (an OVERFLOW = truncated result is a hard error)
     and pass _check_not_truncated.  Not for ESA (its sync jobs are capped), not with uploads."""
+    from bp3m.offline import refuse as _offline_refuse; _offline_refuse('Gaia TAP query (pyvo)')
     import pyvo
     url = _GAIA_TAP_URLS.get(gaia_tap_server or DEFAULT_GAIA_TAP_SERVER)
     if not url:

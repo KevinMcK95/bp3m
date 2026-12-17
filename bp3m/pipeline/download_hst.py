@@ -272,6 +272,8 @@ def search_mast(
     if obs_date_min is not None:
         t_min_bound = Time(obs_date_min).mjd
 
+    from bp3m.offline import refuse as _offline_refuse
+    _offline_refuse('MAST observation query', 'run with --skip_mast_download and a cached obs table')
     print(f"  Querying MAST (this can take a minute)...")
     import time as _time
     _mast_retries = 5
@@ -500,7 +502,8 @@ def download_hst_images(
     -------
     obs_table, data_products_table  (both pd.DataFrame)
     """
-    mast_login()
+    if not skip_mast_download:          # 12-17: no MAST login when the cached obs table is used (no network needed)
+        mast_login()
     tel_upper  = telescope.upper()
     hst_dir    = Path(output_dir) / field_name / tel_upper
     hst_dir.mkdir(parents=True, exist_ok=True)
@@ -938,6 +941,8 @@ def download_hst_images(
         # individually above/below.)
         pass
 
+        from bp3m.offline import refuse as _offline_refuse
+        _offline_refuse(f'MAST download of {len(to_dl)} {im_type} file(s)', f'missing or unverified in {hst_dir}')
         print(f"\n  Downloading {len(to_dl)} {im_type} file(s) to {hst_dir}...")
         _dl_delay = 10
         for _dl_attempt in range(5):
@@ -1000,6 +1005,8 @@ def download_hst_images(
                 need_dl.append(row.name)
         if need_dl:
             aux_to_dl = aux_df.loc[need_dl]
+            from bp3m.offline import refuse as _offline_refuse
+            _offline_refuse(f'MAST download of {len(aux_to_dl)} auxiliary (SPT/JIT/JIF) file(s)', f'missing in {hst_dir}')
             print(f"\n  Downloading {len(aux_to_dl)} auxiliary (SPT/JIT/JIF) file(s)...")
             _aux_delay = 10
             for _aux_attempt in range(5):

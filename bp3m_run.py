@@ -707,6 +707,11 @@ def _parse_args():
                      help='Re-query MAST if the cached obs table is older than N days '
                           '(default 30). Set to 0 to always re-query, or use '
                           '--skip_mast_download to never re-query.')
+    ctl.add_argument('--offline', action='store_true',
+                     help='12-17: refuse ANY network use (sets BP3M_OFFLINE=1 for this run and every subprocess / worker): a socket guard '
+                          'raises on any connection, astropy internet / IERS downloads are off, and each known download site (MAST, '
+                          'Gaia TAP, Simbad, guide stars, DR4 epoch) fails with the missing local input named.  Needs --skip_mast_download '
+                          '(HST) and --ra/--dec.  Also on with env BP3M_OFFLINE=1.')
     ctl.add_argument('--skip_mast_download', action='store_true',
                      help='Use cached MAST obs table as-is, regardless of age. '
                           'Useful when re-running alignment without network access.')
@@ -1046,6 +1051,13 @@ def main():
     from bp3m.run_provenance import announce_gaia_env as _announce_gaia_env
     _announce_gaia_env('bp3m')         # 11-28 (F18): Gaia model / files inherited from the ENVIRONMENT are said out loud
     args = _parse_args()
+    if getattr(args, 'offline', False) or os.environ.get('BP3M_OFFLINE', '') == '1':      # 12-17 offline mode (bp3m/offline.py)
+        from bp3m.offline import install_guard as _offline_guard
+        if args.ra is None or args.dec is None:
+            raise SystemExit('--offline / BP3M_OFFLINE=1: give --ra and --dec (target-name resolution needs Simbad)')
+        _offline_guard()
+        args.offline = True
+        print('  OFFLINE: BP3M_OFFLINE=1 -- every network call is refused (socket guard + astropy internet off)')
     # 11-24 (src_1124_ev16) telescope mode: Gaia + the listed telescopes (bp3m.pipeline.telescopes); without hst every HST stage is off
     from bp3m.pipeline.telescopes import parse_telescopes as _tel_parse, uses_hst as _tel_hst
     _TEL = _tel_parse(getattr(args, 'telescopes', None)); _USE_HST = _tel_hst(_TEL)

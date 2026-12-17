@@ -252,6 +252,7 @@ def _fetch_gsc242_cone(ra_center: float, dec_center: float,
     Fetch the full STScI GSC 2.4.2 cone as an astropy Table, or None.
     Called once per field; guide star IDs are matched from the returned table.
     """
+    from bp3m.offline import refuse as _offline_refuse; _offline_refuse('GSC 2.4.2 guide-star query')
     import urllib.request
     from astropy.io.votable import parse_single_table
 
@@ -290,6 +291,7 @@ def _fetch_vizier_cone(catalog: str, id_col: str,
     mag_limit: if set, add a server-side magnitude filter (Fmag for I/305,
     Fmag for I/254) to avoid hitting the row limit on dense fields.
     """
+    from bp3m.offline import refuse as _offline_refuse; _offline_refuse('VizieR guide-star query')
     from astroquery.vizier import Vizier
     from astropy.coordinates import SkyCoord
     import astropy.units as u
@@ -1043,6 +1045,18 @@ def download_guide_stars(hst_dir: str | Path,
         print("  No guide star IDs found in SPT files.")
         return None
     current_ids = set(current_scan["gsc_id"].tolist())
+
+    from bp3m.offline import active as _offline_active
+    if _offline_active():              # 12-17 offline mode: guide stars are a diagnostic (no solver input); never resolve new ids
+        if not out_csv.exists():
+            print(f"  Offline: {len(current_ids)} guide star(s) not resolved (no {out_csv.name}; GSC/VizieR/Gaia queries skipped).")
+            return None
+        existing_df = pd.read_csv(out_csv)
+        n_new = len(current_ids - set(existing_df["gsc_id"].tolist()))
+        existing_df = _update_obs_stats(existing_df, current_scan)
+        existing_df.to_csv(out_csv, index=False)
+        print(f"  Offline: obs statistics refreshed; {n_new} new guide star(s) not resolved (GSC/VizieR/Gaia queries skipped).")
+        return out_csv
 
     # ── incremental path ──────────────────────────────────────────────────
     if out_csv.exists() and not force:

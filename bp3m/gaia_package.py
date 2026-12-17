@@ -295,6 +295,7 @@ def current_kpos(pkg: Package) -> dict:
 def _qso_chunk(pkg: Package, sid, mirrors, retries=2):
     """CRF3 membership of one chunk of source_ids via the package template quasar_ids (sync upload join with an explicit MAXREC;
     TAP status must be OK = not truncated).  Returns (bool array, mirror)."""
+    from bp3m.offline import refuse as _offline_refuse; _offline_refuse('Gaia QSO flag TAP query (gaiadr3.agn_cross_id)')
     import pyvo
     from astropy.table import Table
     from .pipeline.download_gaia import GAIA_MAXREC
@@ -361,6 +362,7 @@ FEATURE_MIRRORS = {'heidelberg': 'https://gaia.ari.uni-heidelberg.de/tap', 'esa'
 
 
 def _feature_chunk(pkg: Package, sid, retries=2):
+    from bp3m.offline import refuse as _offline_refuse; _offline_refuse('Gaia feature TAP query')
     import pyvo
     from astropy.table import Table
     from .pipeline.download_gaia import GAIA_MAXREC
