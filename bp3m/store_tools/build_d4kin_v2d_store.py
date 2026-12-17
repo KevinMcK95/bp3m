@@ -1,4 +1,11 @@
-"""store1 copy of d4kin_1208/scripts/build_d4kin_v2d.py: three changes only (BASE path; unrequested 6p rows listed, not a hard error; spur index dir from env BP3M_STORE_SPUR_INDEX).
+"""store7 (12-17): store6 + fix of the store5 SyntaxError (stray ';' before SPRI).
+store6 (12-17): the mirror fills only 6p ids never requested (the production request rule; non-6p unrequested ids stay unrequested).
+store5 (12-16): no hard-coded path (vendored d4kin_common.py + corrupt_G_rule.json; the archive only from GAIA_DR4_ROOT).
+store3 (12-16) copy of d4kin_1208/scripts/build_d4kin_v2d.py.  store1 changes: BASE path; spur index dir from env BP3M_STORE_SPUR_INDEX.
+store3: spurious_signal = the TAP downloads (local index + --spur-extra files) for every target ever REQUESTED (exactly the values every
+existing d4kin sidecar has), and the LOCAL DR4 SpuriousSignal mirror (Globus 12-12, GAIA_DR4_ROOT) for every target never requested --
+no TAP call, no 'not requested' rows.  The mirror stores astro_scanangle_sig35 as float32 (TAP: float64, up to ~5e-8 relative apart),
+so requested ids keep their TAP values; the mirror only fills new ids.
 build_d4kin_v2c.py = build_d4kin_v2b.py + RA-wrap fix in crowd_job (12-09): the RA pre-cut window [min-m/cosd, max+m/cosd] was not
 wrapped, so a job whose targets all lie on one side of RA = 0 dropped gaia_source points just across 0/360 (n10 too small, d_nn too large
 or NaN).  Found by the dr4extra.n10 cross-check on tucana_4 (3 of 20,951 rows; count_n10_dr4.py reference correct).  Fix: if the window
@@ -30,8 +37,9 @@ Columns (all from the local DR4 mirror GAIA_DR4_ROOT by source_id, nothing taken
      {parallax,pmra,pmdec}_pseudocolour_corr, nu_eff_used_in_astrometry, visibility_periods_used, ruwe, ipd_frac_multi_peak,
      ipd_gof_harmonic_amplitude, ipd_gof_harmonic_phase, raw_g_mean_mag        (a target without a row: HARD ERROR)
      all_source_photometry: phot_g_mean_mag, phot_{g,bp,rp}_mean_flux, bp_rp  (a target without a row: NaN + has_phot_row False, LISTED)
-     spurious_signal (TAP-only, NOT on the mirror): from the local index of the pop_fit session's downloads (build_spur_index.py):
-        astro_n_obs, astro_scanangle_sig35; spur_requested = the source was in a download request
+     spurious_signal: the local index of the pop_fit session's TAP downloads (build_spur_index.py) + --spur-extra downloads for
+        requested sources; store3: the LOCAL mirror table for every other target (store6: every other 6p target only):
+        astro_n_obs, astro_scanangle_sig35
   B. derived
      n10        OTHER gaia_source rows within 10" (any solution type, no mag limit), self removed by source_id; every mirror region the 10" discs
                 touch is read (target pixel + its 8 level-12 neighbours; pixels ~52" > 10"), positions then cut to the job's target box + 10.5"
@@ -55,14 +63,13 @@ from multiprocessing import Pool
 from contextlib import nullcontext
 from scipy.spatial import cKDTree
 sys.dont_write_bytecode = True
-REF = '/bootes_raid6/users/kmckinnon/bp3m/pop_fit_review/dr4_online/systematics_dr4/'
-sys.path.insert(0, REF)
-os.environ.setdefault('GAIA_DR4_ROOT', '/bootes_raid6/users/kmckinnon/gaia_dr4')
-import count_n10_dr4 as C                                   # loader, uvec, CHORD, NS12, G4 (gaia_dr4_local, src_5ba5d2c) -- imported, not copied
+# store5: no hard-coded path; the local archive comes only from the caller's GAIA_DR4_ROOT (--gaia_data_path), checked in main()
+import d4kin_common as C                                    # vendored: loader, uvec, CHORD, NS12, G4 (bp3m.gaia_dr4_local)
 G4 = C.G4
-HERE = os.path.dirname(os.path.abspath(__file__)); BASE = '/bootes_raid6/users/kmckinnon/bp3m/dr4_bp3m/d4kin_1208'   # store1: the d4kin folder (spur index), not this copy's
-SPUR = os.environ.get('BP3M_STORE_SPUR_INDEX', os.path.join(BASE, 'spur_index'));   # store1: the gaia store passes a subset (its targets' rows)
-RULE = REF + 'run_d4h_v2/corrupt_G_rule.json'; SPRI = 0.085; DEFS = 'pre-manifest 12-08 v2 (coordinator follow-up: main-AGIS 6p only, eligibility + n10 domain flags)'
+HERE = os.path.dirname(os.path.abspath(__file__))
+SPUR = os.environ.get('BP3M_STORE_SPUR_INDEX')   # store4: the PINNED TAP index subset (gaia_store_build.spur_subset) or None: every target from the mirror
+RULE = os.path.join(HERE, 'corrupt_G_rule.json')   # vendored copy (run_d4h_v2/corrupt_G_rule.json)
+SPRI = 0.085; DEFS = 'pre-manifest 12-08 v2 (coordinator follow-up: main-AGIS 6p only, eligibility + n10 domain flags)'
 R10 = C.R10; MARGIN = R10 * 1.05
 ASA = ['source_id', 'ra', 'dec', 'ra_error', 'dec_error', 'parallax', 'parallax_error', 'pmra', 'pmra_error', 'pmdec', 'pmdec_error',
        'ra_dec_corr', 'ra_parallax_corr', 'ra_pmra_corr', 'ra_pmdec_corr', 'dec_parallax_corr', 'dec_pmra_corr', 'dec_pmdec_corr',
@@ -152,7 +159,8 @@ def crowding(sid, ra, dec, regs, P, chunk=400000):
 _SPUR, _SX = {}, {}
 def _spur():
     if not _SPUR:
-        for f in ('requested_ids', 'rows_source_id', 'rows_astro_n_obs', 'rows_sig35'): _SPUR[f] = np.load(os.path.join(SPUR, f + '.npy'))
+        for f in ('requested_ids', 'rows_source_id', 'rows_astro_n_obs', 'rows_sig35'):
+            _SPUR[f] = np.load(os.path.join(SPUR, f + '.npy')) if SPUR else np.zeros(0, np.float64 if f in ('rows_astro_n_obs', 'rows_sig35') else np.int64)
     return _SPUR
 
 
@@ -171,6 +179,9 @@ def main(argv=None, P0=None):
     ap = argparse.ArgumentParser(); ap.add_argument('mode', choices=['cache', 'table']); ap.add_argument('inp'); ap.add_argument('out', nargs='?')
     ap.add_argument('--procs', type=int, default=4); ap.add_argument('--spur-extra', nargs='*', default=[]); A = ap.parse_args(argv)
     INP = os.path.abspath(A.inp)
+    if not os.environ.get('GAIA_DR4_ROOT'):
+        raise SystemExit('d4kin builder: needs the local Gaia DR4 archive (GAIA_DR4_ROOT = --gaia_data_path); server mode for the d4k '
+                         'inputs is not implemented yet -- refused, never a silent local default')
     if A.mode == 'cache':
         if not INP.endswith('_gaia.csv'): raise SystemExit('cache mode needs the <stem>_gaia.csv cone')
         stem = INP[:-len('.csv')]; OUT = stem + '_d4kin_v2.parquet'
@@ -182,11 +193,11 @@ def main(argv=None, P0=None):
         if os.path.exists(f): raise SystemExit(f'{f} exists (never overwrite)')
     rule = json.load(open(RULE)); CUT = float(rule['cut_mag']); GR = [float(v) for v in rule['g_range']]
     meta = dict(definitions_version=DEFS, mode=A.mode, input=INP, output=OUT, script=os.path.abspath(__file__), script_sha256=sha(os.path.abspath(__file__)),
-                imported_reference=REF + 'count_n10_dr4.py', imported_reference_sha256=sha(REF + 'count_n10_dr4.py'),
-                d_nn_reference=REF + 'nn_dist_dr4.py', d_nn_reference_sha256=sha(REF + 'nn_dist_dr4.py'),
+                imported_reference=os.path.join(HERE, 'd4kin_common.py'), imported_reference_sha256=sha(os.path.join(HERE, 'd4kin_common.py')),
+                vendored_from='pop_fit_review/dr4_online/systematics_dr4/count_n10_dr4.py (n10) + nn_dist_dr4.py (d_nn, verbatim in crowd_job)',
                 gaia_dr4_local=os.path.abspath(G4.__file__), mirror_root=os.environ['GAIA_DR4_ROOT'],
                 corrupt_G_rule=RULE, corrupt_G_rule_sha256=sha(RULE), spur_index=SPUR,
-                spur_index_sha256={f: sha(os.path.join(SPUR, f)) for f in ('index.json',)}, spur_index_files=['requested_ids.npy', 'rows_source_id.npy', 'rows_astro_n_obs.npy', 'rows_sig35.npy'], procs=A.procs, started=time.strftime('%F %T'))
+                spur_index_sha256=({f: sha(os.path.join(SPUR, f)) for f in ('index.json',)} if SPUR else None), spur_index_files=['requested_ids.npy', 'rows_source_id.npy', 'rows_astro_n_obs.npy', 'rows_sig35.npy'], procs=A.procs, started=time.strftime('%F %T'))
     # ---- targets
     xc = {}
     if A.mode == 'cache':
@@ -227,10 +238,15 @@ def main(argv=None, P0=None):
     T['has_phot_row'] = hasp
     # ---- spurious_signal
     SP = _spur(); req = SP['requested_ids']; rid_ = SP['rows_source_id']   # sorted unique (checked at build)
-    k = np.minimum(np.searchsorted(req, sid), len(req) - 1); asked = np.asarray(req[k]) == sid
-    k = np.minimum(np.searchsorted(rid_, sid), len(rid_) - 1); has = np.asarray(rid_[k]) == sid
-    nobs = np.where(has, SP['rows_astro_n_obs'][k], np.nan)
-    sig = np.where(has, SP['rows_sig35'][k], np.nan)
+    if len(req):
+        k = np.minimum(np.searchsorted(req, sid), len(req) - 1); asked = np.asarray(req[k]) == sid
+    else:
+        asked = np.zeros(N, bool)
+    if len(rid_):
+        k = np.minimum(np.searchsorted(rid_, sid), len(rid_) - 1); has = np.asarray(rid_[k]) == sid
+        nobs = np.where(has, SP['rows_astro_n_obs'][k], np.nan); sig = np.where(has, SP['rows_sig35'][k], np.nan)
+    else:
+        has = np.zeros(N, bool); nobs = np.full(N, np.nan); sig = np.full(N, np.nan)
     sx = []
     for d in A.spur_extra:
         dj, rq, Rx, rjs = _extra(os.path.abspath(d), req)
@@ -239,15 +255,29 @@ def main(argv=None, P0=None):
         sx.append(dict(dir=os.path.abspath(d), done=dj, n_targets_requested=int(a2.sum()), n_targets_rows=int(h2.sum()), request_json_sha256=rjs))
     meta['spur_extra'] = sx
     if (has & ~asked).any(): raise SystemExit('spurious_signal row for a source outside the request index')
+    # store3: targets never requested -> the LOCAL mirror (all 1788 regions verified by MD5 at the Globus transfer, 12-12)
+    # store6 (12-17): the production REQUEST RULE (d4kin_1208 census_1209 / fetch_spur_*: every 6p id = astrometric_params 95, the rows whose
+    # scan columns the model REQUIRES; other ids only if a pinned pop_fit download asked for them).  The mirror therefore fills ONLY 6p ids
+    # never requested; non-6p ids keep spur_requested = False / has_spur_row = False exactly as production (their scan columns are NaN anyway).
+    miss = ~asked & (T.astrometric_params.to_numpy() == 95)
+    n_mirror_rows = 0
+    if miss.any():
+        SPC = ['source_id', 'astro_n_obs', 'astro_scanangle_sig35']
+        sregs = G4.regions('spurious_signal')
+        if sregs != regs: raise SystemExit('spurious_signal region partition differs from gaia_source / all_source_*')
+        with (nullcontext(P0) if P0 is not None else Pool(A.procs)) as P:
+            Ms, n_mirror_rows, nreg_s, hm = fetch('spurious_signal', SPC, sid[miss], sregs, P)
+        nobs[miss] = np.where(hm, Ms['astro_n_obs'].to_numpy(float), np.nan)
+        sig[miss] = np.where(hm, Ms['astro_scanangle_sig35'].to_numpy(float), np.nan)
+        has[miss] = hm; asked = asked | miss
+        say(f'spurious_signal: {int(miss.sum()):,} targets never requested -> local mirror: {n_mirror_rows:,} rows from {nreg_s} regions')
+    meta['spur_local'] = dict(table_dir=str(G4.table_dir('spurious_signal')) if miss.any() else None, n_targets=int(miss.sum()),
+                              n_rows=int(n_mirror_rows), sig35_dtype='float32 (mirror), as float64')
     nots = ~has | ~np.isfinite(nobs) | (nobs < 15)
     if (np.isfinite(sig) & nots).any(): raise SystemExit('sig35 filled on a source without a usable time series (scan_nots = 1)')
     T['spur_requested'] = asked; T['has_spur_row'] = has; T['astro_n_obs'] = nobs
     T['scan_sig35'] = np.where(asked, sig, np.nan); T['scan_nots'] = np.where(asked, nots.astype(float), np.nan)
     six0 = T.astrometric_params.to_numpy() == 95
-    # store1 (gaia store tiles only): a tile reaches beyond the cones whose 6p rows were requested from spurious_signal (TAP-only);
-    # those rows are LISTED unavailable (reason spurious_signal_not_requested_6p -> d4k excluded_input_unavailable) instead of a hard
-    # error, and the store refuses them to any table that holds them (gaia_store.cone_rows)
-    if (six0 & ~asked).any(): say(f'{int((six0 & ~asked).sum())} 6p rows never requested from spurious_signal: listed unavailable (store1)')
     # ---- crowding
     T['n10'] = n10; T['d_nn'] = dnn
     # ---- pseudocolour basis
@@ -329,6 +359,9 @@ def main(argv=None, P0=None):
 def batch():
     ap = argparse.ArgumentParser(); ap.add_argument('mode'); ap.add_argument('list'); ap.add_argument('--procs', type=int, default=4); ap.add_argument('--spur-extra', nargs='*', default=[])
     ap.add_argument('--min-avail-gb', type=float, default=40.0); B = ap.parse_args()
+    if not os.environ.get('GAIA_DR4_ROOT'):
+        raise SystemExit('d4kin builder (batch): needs the local Gaia DR4 archive (GAIA_DR4_ROOT = --gaia_data_path); server mode for '
+                         'the d4k inputs is not implemented yet')
     L = [l.rstrip('\n').split('\t') for l in open(B.list) if l.strip()]; n = len(L); ok = fail = skip = 0; T0 = time.time()
     ts = lambda: time.strftime('%m-%d %H:%M:%S'); ex = [os.path.abspath(d) for d in B.spur_extra]
     print(f'[{ts()}] BATCH start: {n} tables, procs {B.procs}, spur-extra {ex}', flush=True)

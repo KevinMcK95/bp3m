@@ -224,6 +224,10 @@ def build_sidecar(cone, force: bool = False, verbose: bool = True) -> dict:
         raise SystemExit(f'{cone}: not a Gaia DR4 cone (sidecar)')
     P = sidecar_paths(cone)
     cmd5 = _hash(cone)
+    from .pipeline import download_gaia_dr4_local as _lq
+    if not _lq.enabled() and not (P['meta'].exists() and not force):
+        raise SystemExit(f'{cone.name}: the Gaia DR4 input sidecar (dr4extra / crowding / 2p_flagged rows) is built from the local '
+                         f'Gaia DR4 archive; server mode (ESA / TAP) for it is not implemented yet -- pass --gaia_data_path PATH')
     if P['meta'].exists() and not force:
         m = json.loads(P['meta'].read_text())
         if (m.get('cone_md5') == cmd5 and m.get('version') == SIDECAR_VERSION and m.get('manifest_sha256') == manifest_sha256()

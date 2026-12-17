@@ -1,0 +1,16 @@
+{
+ "rule": "|phot_g_mean_mag - raw_g_mean_mag| > 1.0 mag, or phot_g_mean_mag non-finite or outside [3.0, 22.5]; sources are DROPPED (raw_g_mean_mag is never used as a magnitude)",
+ "cut_mag": 1.0,
+ "g_range": [
+  3.0,
+  22.5
+ ],
+ "columns": "phot_g_mean_mag: all_source_photometry; raw_g_mean_mag: all_source_astrometry (DR4 mirror)",
+ "n": null,
+ "n_qso": 36,
+ "n_member": null,
+ "list": null,
+ "evaluated_on": "inputs_v2 (assemble_qso_v2.py; counts_v2.json sha a5b578b3b848cd02); v2 quasar ipd_gof rule + DR4 glide",
+ "v2_note": "v2 rewrite of run_d4h_full/corrupt_G_rule.json (sha bbdc552045cdd6c0); rule text unchanged, counts re-evaluated on inputs_v2; per-source list not written by assemble_qso_v2.py",
+ "member_note": "member rows: stars_own unchanged from job 895 inputs; v1 count was 4 (not re-counted here)"
+}

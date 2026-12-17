@@ -1,4 +1,4 @@
-"""12-16 store1 PROTOTYPE: builder + field registration of the shared Gaia DR4 store (bp3m.gaia_store).  ssh jobs only.
+"""12-16 store3 (store1 prototype + mirror fill + new-field ensure): builder + field registration of the shared Gaia DR4 store (bp3m.gaia_store).  ssh jobs only.
 
   python -m bp3m.gaia_store_build key
   python -m bp3m.gaia_store_build build-field FIELD [--procs N] [--sem X,C]     tiles of the field's records (built if missing)
@@ -9,12 +9,15 @@ Tile build = the field-cone code path on the tile's box, in a work folder of the
   1. bp3m.pipeline.download_gaia (local DR4 Parquet copy; G 0-22 + no-G rows; raw ASA table, dr4_select) + its DR4 input sidecar
      (manifest columns, n10 / n10_56, 2p_flagged rows) -- the same calls as a field's Step 1;
   2. d4kin inputs: store_tools/build_d4kin_v2d_store.py batch (= d4kin_1208 build_d4kin_v2d.py, the 12-09 rollout's builder with the
-     RA-wrap and empty-window fixes; unrequested 6p rows listed unavailable instead of a hard error), every spurious_signal download;
+     RA-wrap and empty-window fixes), every spurious_signal TAP download (requested ids) + store3: the LOCAL mirror for the rest;
   3. gaia_d4k.build_copy (the copy CSV), X = gaia_d4k.correct(gaia_quality.read_gaia_csv(cone)), C = read_gaia_csv(copy);
      rows outside the tile's cell dropped, DROP_COLS dropped; X / C written as Parquet (zstd), tile.json with sha256; the tile dir is
      committed by one rename (an existing tile is never replaced).
 Registration (once per table, from the field's CURRENT files): the table's row order (source_ids), columns, dtypes and null kinds,
-the tiles it touches and a digest of the whole frame (identity reference)."""
+the tiles it touches and a digest of the whole frame (identity reference).
+store3: ensure_field(field, X, C) registers missing records and builds missing tiles (main process).  A NEW field works from its first
+run: its cone / dr4extra / d4kin / d4k copy come from the regular Step 1 (local files only; gaia_d4k builds a missing d4kin sidecar
+with spur_subset + the store3 builder), then are registered here."""
 from __future__ import annotations
 
 import argparse
@@ -36,9 +39,28 @@ from . import gaia_store as S
 
 HERE = Path(__file__).parent
 D4KIN_SCRIPT = HERE / 'store_tools' / 'build_d4kin_v2d_store.py'
-D4KIN_BASE = Path('/bootes_raid6/users/kmckinnon/bp3m/dr4_bp3m/d4kin_1208')
-SPUR_EXTRA = [str(D4KIN_BASE / d) for d in ('spur_fetch_lmcq', 'spur_fetch_all_1209a', 'spur_fetch_all_1209b', 'spur_fetch_am1_1209',
-                                            'spur_fetch_nep_1209')]
+
+
+def spur_pinned():
+    """store4: the optional spurious_signal PIN (--gaia_spur_pinned DIR = env BP3M_GAIA_SPUR_PINNED): (DIR/spur_index, [every
+    DIR/spur_fetch_*/ with done.json]) or None (then every id comes from the local mirror)."""
+    d = os.environ.get('BP3M_GAIA_SPUR_PINNED')
+    if not d:
+        return None
+    d = Path(d)
+    idx = d / 'spur_index'
+    if not (idx / 'index.json').is_file():
+        raise S.StoreError(f'spurious_signal pin {d}: no spur_index/index.json')
+    return idx, [p for p in sorted(d.glob('spur_fetch_*')) if (p / 'done.json').is_file()]
+
+
+def require_local():
+    """store4: tiles / registrations are built from LOCAL files only (--gaia_data_path); server mode is not implemented for the
+    d4k inputs yet -- a hard error, never a silent skip."""
+    from .pipeline import download_gaia_dr4_local as LQ
+    if not LQ.enabled():
+        raise S.StoreError('Gaia store: tiles are built from the local Gaia DR4 archive; pass --gaia_data_path PATH (server mode for '
+                           'the d4k inputs is not implemented yet)')
 CODE_FILES = ('gaia_store_build.py', 'gaia_quality.py', 'gaia_dr4_inputs.py', 'gaia_d4k.py', 'gaia_release.py', 'gaia_dr4_crowding.py',
               'pipeline/download_gaia.py', 'pipeline/download_gaia_dr4_local.py', 'gaia_dr4_local/gaia_dr4_local.py',
               'gaia_dr4_local/dr4_layout.py', 'store_tools/build_d4kin_v2d_store.py')
@@ -74,10 +96,12 @@ def store_key() -> dict:
          'd4k': {'version': pkg.version, 'manifest_sha256': pkg.manifest_sha256, 'module_sha256': pkg.module_sha256,
                  'policy': D.domain_policy(), 'build_version': D.BUILD_VERSION},
          'q0_package_sha256': GQ.verify_package(), 'dr4_input_manifest_sha256': GI.manifest_sha256(),
-         'mirror': LQ.provenance(tables=('all_source_astrometry', 'all_source_photometry', 'all_source_flags', 'gaia_source')),
+         'mirror': LQ.provenance(tables=('all_source_astrometry', 'all_source_photometry', 'all_source_flags', 'gaia_source',
+                                         'spurious_signal')),
          'code_sha256': {n: _sha(HERE / n) for n in CODE_FILES},
-         'spur_index_sha256': _sha(D4KIN_BASE / 'spur_index' / 'index.json'),
-         'spur_extra_done_sha256': {Path(d).name: _sha(Path(d) / 'done.json') for d in SPUR_EXTRA},
+         'spur_pinned': (None if spur_pinned() is None else
+                         {'dir': str(spur_pinned()[0].parent), 'index_sha256': _sha(spur_pinned()[0] / 'index.json'),
+                          'extra_done_sha256': {p.name: _sha(p / 'done.json') for p in spur_pinned()[1]}}),
          'pandas': pd.__version__, 'numpy': np.__version__, 'pyarrow': pyarrow.__version__}
     k['key'] = hashlib.sha256(json.dumps(k, sort_keys=True, default=str).encode()).hexdigest()
     _KEY = k
@@ -173,7 +197,7 @@ def _stage_finish(a):
     return tid, how, len(X), round(time.time() - t0, 1), rss_gb()
 
 
-def _spur_subset(work: Path, cones) -> "tuple[str, list]":
+def spur_subset(work: Path, cones) -> "tuple[str, list]":
     """The spurious_signal index and every extra download restricted to the build's targets (cone + 2p_flagged ids of the tile
     cones): the d4kin builder only LOOKS UP its targets (requested?, row values), so the values are those of the full files; the
     full files are ~3 GB and the builder held ~12+ GB with all five extras.  Written under the work folder (done.json counts of the
@@ -190,8 +214,11 @@ def _spur_subset(work: Path, cones) -> "tuple[str, list]":
     def _in(a):
         k = np.minimum(np.searchsorted(tg, a), max(len(tg) - 1, 0))
         return (tg[k] == a) if len(tg) else np.zeros(len(a), bool)
+    pin = spur_pinned()
+    if pin is None:
+        return None, []                     # store4: no pin -> every target from the local mirror
     base = work / 'spur_subset' / 'spur_index'; base.mkdir(parents=True)
-    src = D4KIN_BASE / 'spur_index'
+    src = pin[0]
     req = np.load(src / 'requested_ids.npy'); np.save(base / 'requested_ids.npy', req[_in(req)]); del req
     rid = np.load(src / 'rows_source_id.npy'); m = _in(rid); np.save(base / 'rows_source_id.npy', rid[m]); del rid
     for f in ('rows_astro_n_obs', 'rows_sig35'):
@@ -199,7 +226,7 @@ def _spur_subset(work: Path, cones) -> "tuple[str, list]":
     shutil.copy2(src / 'index.json', base / 'index.json')
     vs = pa.array(tg)
     extra = []
-    for d in SPUR_EXTRA:
+    for d in pin[1]:
         o = work / 'spur_subset' / Path(d).name; o.mkdir()
         rq = np.load(Path(d) / 'request_ids.npy'); rq = rq[_in(rq)]; np.save(o / 'request_ids.npy', rq)
         pf = pq.ParquetFile(Path(d) / 'rows.parquet')
@@ -225,6 +252,7 @@ def _spur_subset(work: Path, cones) -> "tuple[str, list]":
 def build_tiles(tids, procs: int = 4, keep_work: bool = False) -> dict:
     """Build every missing tile of tids (never replaces one).  Returns timing / counts."""
     import multiprocessing as mp
+    require_local()
     _ensure_key_json()
     sd = S.store_dir()
     tiles_root = sd / 'tiles'; tiles_root.mkdir(exist_ok=True)
@@ -245,12 +273,15 @@ def build_tiles(tids, procs: int = 4, keep_work: bool = False) -> dict:
     lst = work / 'd4kin_list.tsv'
     lst.write_text(''.join(f'cache\t{cones[t]}\n' for t in todo))
     T1 = time.time()
-    sub_base, sub_extra = _spur_subset(work, [cones[t] for t in todo])
+    sub_base, sub_extra = spur_subset(work, [cones[t] for t in todo])
     rep['s_spur_subset'] = round(time.time() - T1, 1)
-    cmd = [sys.executable, '-u', str(D4KIN_SCRIPT), 'batch', str(lst), '--procs', str(procs), '--min-avail-gb', '8',
-           '--spur-extra', *sub_extra]
+    cmd = [sys.executable, '-u', str(D4KIN_SCRIPT), 'batch', str(lst), '--procs', str(procs), '--min-avail-gb', '8'] + \
+          (['--spur-extra', *sub_extra] if sub_extra else [])
     say(f'  [2 d4kin] {" ".join(cmd)}')
-    rc = subprocess.call(cmd, stdin=subprocess.DEVNULL, env=dict(os.environ, BP3M_STORE_SPUR_INDEX=sub_base))
+    env = {k: v for k, v in os.environ.items() if k != 'BP3M_STORE_SPUR_INDEX'}
+    if sub_base:
+        env['BP3M_STORE_SPUR_INDEX'] = sub_base
+    rc = subprocess.call(cmd, stdin=subprocess.DEVNULL, env=env)
     if rc != 0:
         raise S.StoreError(f'd4kin batch rc={rc} (tiles not committed; work folder {work} kept)')
     rep['s_d4kin'] = round(time.time() - T1, 1)
@@ -353,6 +384,35 @@ def register_table(field: str, table, sem: str) -> dict:
     return r
 
 
+def ensure_field(field: str, X=(), C=(), procs: "int | None" = None) -> dict:
+    """store3: a record for every table (registered from the field's current files if missing) and every tile the records touch
+    (built if missing).  MAIN process only (tile builds use a process pool and a d4kin subprocess).  Concurrent runs: records are
+    linked atomically (the first wins, the other is validated on load); tiles are committed by one rename (an existing tile is kept)."""
+    t0 = time.time()
+    require_local()
+    _ensure_key_json()
+    procs = int(procs or os.environ.get('BP3M_GAIA_STORE_PROCS', '4'))
+    tids, n_reg = set(), 0
+    for sem, tabs in (('X', X), ('C', C)):
+        for t in tabs:
+            t = Path(os.path.abspath(t))
+            j, _ = S.record_paths(field, t, sem)
+            if not j.exists():
+                try:
+                    register_table(field, t, sem)
+                    n_reg += 1
+                except FileExistsError:
+                    say(f'  record of {t.name} ({sem}) linked by a concurrent run: validated on load')
+            tids |= set(S.load_record(field, t, sem)['tiles'])
+    todo = sorted(t for t in tids if not (S.tile_dir(t) / 'tile.json').exists())
+    rep = {'field': field, 'n_tables': len(X) + len(C), 'n_registered': n_reg, 'n_tiles': len(tids), 'n_tiles_to_build': len(todo)}
+    if todo:
+        rep['build'] = build_tiles(todo, procs)
+    rep['seconds'] = round(time.time() - t0, 1); rep['maxrss_gb'] = rss_gb()
+    say(f'gaia store ensure {field}: {json.dumps(rep, default=str)}')
+    return rep
+
+
 def verify_table(field: str, table, sem: str) -> dict:
     """Store read of the whole table vs the record's digest (DROP_COLS excluded from the comparison)."""
     t0 = time.time()
@@ -392,12 +452,13 @@ def _diff_detail(field, table, sem, df, cols):
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument('mode', choices=['key', 'register', 'build-field', 'verify'])
+    ap.add_argument('mode', choices=['key', 'register', 'build-field', 'verify', 'ensure'])
     ap.add_argument('field', nargs='?')
     ap.add_argument('--sem', default='X,C'); ap.add_argument('--lists', default=None); ap.add_argument('--procs', type=int, default=4)
     ap.add_argument('--keep-work', action='store_true'); ap.add_argument('--out', default=None)
+    ap.add_argument('--store-path', default=None, help='store folder (= bp3m_run --gaia_store_path; env BP3M_GAIA_STORE_ROOT)')
     A = ap.parse_args(argv)
-    os.environ['BP3M_GAIA_STORE_BUILDING'] = '1'   # store2: crowding refuses one-sided RA-0 counts (inherited by d4kin)
+    S.set_root(A.store_path, None)
     from . import gaia_d4k as D
     D.set_package(os.environ['BP3M_GAIA_D4K_PACKAGE']); D.set_domain_policy(os.environ.get('BP3M_GAIA_D4K_DOMAIN', 'exclude'))
     if A.mode == 'key':
@@ -416,6 +477,8 @@ def main(argv=None):
                 tids |= set(S.load_record(A.field, t, sem)['tiles'])
         rep['build'] = build_tiles(sorted(tids), A.procs, A.keep_work)
         rep['disk_bytes'] = {'tiles_of_field': int(sum(sum(S.tile_meta(t)['bytes'].values()) for t in tids))}
+    elif A.mode == 'ensure':
+        rep['ensure'] = ensure_field(A.field, T['X'] if 'X' in sems else (), T['C'] if 'C' in sems else (), A.procs)
     elif A.mode == 'verify':
         rep['verify'] = [verify_table(A.field, t, sem) for sem in sems for t in T[sem]]
     rep['seconds'] = round(time.time() - t0, 1); rep['maxrss_gb'] = rss_gb()

@@ -133,10 +133,23 @@ def _parse_args():
                         '12-02): gaiadr4.all_source_astrometry AGIS rows (quality_flag=0; 2p + 6p) + photometry / flags, in '
                         '<field>/Gaia_dr4/, Gaia model d4k (12-09; --gaia_d4k_package), results in BP3M_results_dr4 / '
                         '<suffix>_dr4.  dr3 reproduces the DR3 pipeline bit for bit (<field>/Gaia/, BP3M_results).')
-    g.add_argument('--gaia_dr4_local', type=str, default=None, metavar='ROOT',
-                   help='Read Gaia DR4 from the LOCAL Parquet copy at ROOT instead of a TAP server (env GAIA_DR4_ROOT; ours: '
-                        '/bootes_raid6/users/kmckinnon/gaia_dr4).  Same rows and columns as the TAP download (validated on Leo I, '
-                        '12-02); never falls back to TAP.  DR4 only: a hard error with --gaia_release dr3.')
+    g.add_argument('--gaia_data_path', '--gaia_dr4_local', dest='gaia_data_path', type=str, default=None, metavar='PATH',
+                   help='12-16 (user): read EVERY Gaia input from the local Gaia DR4 archive at PATH (the mirror layout: '
+                        '<PATH>/<Category>/<Table>/data/region=*/...; ours: /bootes_raid6/users/kmckinnon/gaia_dr4) -- the cone and '
+                        'candidate tables, the DR4 input sidecar (dr4extra / crowding), the d4kin inputs (spurious_signal incl.).  A '
+                        'missing table / column / file is a hard error naming it; never a fall-back to the server.  Default (no '
+                        'PATH): the ESA / TAP services.  --gaia_dr4_local is an exact alias; env GAIA_DR4_ROOT is the env alias '
+                        '(a different value than PATH is a hard error).  Recorded in run_config.json (gaia_data_mode / '
+                        'gaia_data_path).  DR4 only.')
+    g.add_argument('--gaia_store_path', type=str, default=None, metavar='PATH',
+                   help='12-16: folder of the shared tiled Gaia store (BP3M_GAIA_STORE=1; env alias BP3M_GAIA_STORE_ROOT, a different '
+                        'value is a hard error).  Default: <output_dir>/gaia_store; never inside the Gaia data path.  Ours: '
+                        '/bootes_raid6/users/kmckinnon/bp3m/gaia_store.  Recorded in run_config.json.')
+    g.add_argument('--gaia_spur_pinned', type=str, default=None, metavar='DIR',
+                   help='12-16, optional, local mode only: spurious_signal values PINNED to earlier TAP downloads for every id in '
+                        'DIR (DIR/spur_index from build_spur_index.py + every DIR/spur_fetch_*/ with done.json; ours: '
+                        '/bootes_raid6/users/kmckinnon/bp3m/dr4_bp3m/d4kin_1208): those ids keep their TAP values (float64), all '
+                        'others come from PATH (the mirror stores sig35 as float32).  Env alias BP3M_GAIA_SPUR_PINNED.')
     g.add_argument('--source_table', type=str, default=None,
                    help='Gaia TAP source table (default: the release\'s, gaiadr3.gaia_source for DR3; DR4 accepts only its own)')
     g.add_argument('--sigma_flux_excess', type=float, default=3.0,
@@ -1051,13 +1064,34 @@ def main():
     from bp3m import gaia_release as _gr
     _REL = _gr.set_current(getattr(args, 'gaia_release', None) or os.environ.get(_gr.ENV) or _gr.DEFAULT)
     args.gaia_release = _REL.name
-    if getattr(args, 'gaia_dr4_local', None):
-        # 12-02: local DR4 Parquet copy instead of TAP (bp3m.pipeline.download_gaia_dr4_local); before any worker pool exists
+    _env_root = os.environ.get('GAIA_DR4_ROOT')
+    if getattr(args, 'gaia_data_path', None):
+        # 12-02 / 12-16: every Gaia input from the local DR4 archive (bp3m.pipeline.download_gaia_dr4_local); before any worker pool
         if _REL.name != 'dr4':
-            raise SystemExit('--gaia_dr4_local is a Gaia DR4 option; the run uses Gaia DR3')
-        if not Path(args.gaia_dr4_local).is_dir():
-            raise SystemExit(f'--gaia_dr4_local {args.gaia_dr4_local}: not a directory')
-        os.environ['GAIA_DR4_ROOT'] = str(Path(args.gaia_dr4_local).resolve())
+            raise SystemExit('--gaia_data_path is a Gaia DR4 option; the run uses Gaia DR3')
+        if not Path(args.gaia_data_path).is_dir():
+            raise SystemExit(f'--gaia_data_path {args.gaia_data_path}: not a directory')
+        _p = str(Path(args.gaia_data_path).resolve())
+        if _env_root and str(Path(_env_root).resolve()) != _p:
+            raise SystemExit(f'--gaia_data_path {_p} differs from the environment GAIA_DR4_ROOT={_env_root} (hard error: one Gaia '
+                             f'data path per run)')
+        os.environ['GAIA_DR4_ROOT'] = _p
+    elif _env_root:
+        args.gaia_data_path = str(Path(_env_root).resolve())    # env alias (back-compat with existing wrappers): local mode
+        if not Path(args.gaia_data_path).is_dir():
+            raise SystemExit(f'GAIA_DR4_ROOT={_env_root}: not a directory')
+    _env_pin = os.environ.get('BP3M_GAIA_SPUR_PINNED')
+    if getattr(args, 'gaia_spur_pinned', None):
+        if not getattr(args, 'gaia_data_path', None):
+            raise SystemExit('--gaia_spur_pinned needs --gaia_data_path (local mode)')
+        _q = str(Path(args.gaia_spur_pinned).resolve())
+        if not (Path(_q) / 'spur_index' / 'index.json').is_file():
+            raise SystemExit(f'--gaia_spur_pinned {_q}: no spur_index/index.json')
+        if _env_pin and str(Path(_env_pin).resolve()) != _q:
+            raise SystemExit(f'--gaia_spur_pinned {_q} differs from the environment BP3M_GAIA_SPUR_PINNED={_env_pin}')
+        os.environ['BP3M_GAIA_SPUR_PINNED'] = _q
+    elif _env_pin and not getattr(args, 'gaia_data_path', None):
+        raise SystemExit('BP3M_GAIA_SPUR_PINNED is set but the run has no --gaia_data_path (local mode only)')
     if args.source_table is None:
         args.source_table = _REL.source_table
     if _REL.name == 'dr4':
@@ -1300,6 +1334,10 @@ def main():
     _resolve_pointings(args)
 
     output_dir = Path(args.output_dir)
+    from bp3m import gaia_store as _gstore_root
+    if _gstore_root.enabled() or getattr(args, 'gaia_store_path', None):
+        # 12-16 store5: the store folder, once per run (before any worker pool): --gaia_store_path, env alias, else <output_dir>/gaia_store
+        args.gaia_store_path = str(_gstore_root.set_root(getattr(args, 'gaia_store_path', None), output_dir))
     output_dir.mkdir(parents=True, exist_ok=True)
     field = args.name
 
@@ -1419,6 +1457,12 @@ def main():
             from bp3m.gaia_release import check_stamp as _gr_chk
             _gr_chk(p, 'field Gaia table')
         _gm_set_files([_d4k.build_copy(p) for p in gaia_csv_paths])
+        from bp3m import gaia_store as _gstore
+        if _gstore.enabled():
+            # 12-16 store3 (BP3M_GAIA_STORE=1): records + tiles of this run's Gaia tables in the shared store (X: every cone the
+            # cross-match reads; C: this run's d4k copies).  A NEW field registers its tables here (built above from local files only).
+            from bp3m.gaia_store_build import ensure_field as _gs_ensure
+            _gs_ensure(field, X=sorted(_gaia_dir.glob('*_gaia.csv')), C=[Path(p) for p in _gaia_override()])
     if _gm_cur().zp == 'tpb' and not _gaia_override():
         # 12-02 (user): Gaia DR4 parallax = published - tentative_parallax_bias, through the same corrected-copy override as L21
         from bp3m.gaia_zp import build_copy_tpb as _tpb_build

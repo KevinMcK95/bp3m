@@ -215,12 +215,62 @@ def sidecar_path(cone) -> Path:
     return c.parent / (c.name[:-len('_gaia.csv')] + SIDECAR_SUFFIX + '.parquet')
 
 
+def _autobuild_on() -> bool:
+    """12-16 store3: build a MISSING d4kin sidecar from local files (BP3M_D4KIN_AUTOBUILD=1, or the Gaia store on)."""
+    if os.environ.get('BP3M_D4KIN_AUTOBUILD') == '1':
+        return True
+    from . import gaia_store as _GS
+    return _GS.enabled()
+
+
+def _autobuild_sidecar(cone: Path, sp: Path, sj: Path) -> None:
+    """The d4kin cache-mode builder (bp3m/store_tools/build_d4kin_v2d_store.py: local files only -- the DR4 mirror, the TAP-derived
+    spurious_signal index for requested ids and the mirror's SpuriousSignal for the rest; no network) on this cone, under an exclusive lock next to it (a concurrent run waits, then reads the finished sidecar).  An existing
+    sidecar is never rebuilt; any builder error is a hard error."""
+    import fcntl
+    import subprocess
+    import sys
+    from .pipeline import download_gaia_dr4_local as _lq
+    if not _lq.enabled():
+        raise D4KError(f'Gaia DR4 d4k inputs missing for {cone.name}: building them from the ESA / TAP services (server mode) is not '
+                       f'implemented yet -- pass --gaia_data_path PATH (local Gaia DR4 archive); nothing is skipped')
+    lock = cone.parent / f'.{cone.name}.d4kin.lock'
+    with open(lock, 'a') as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        if sp.is_file() and sj.is_file():
+            return
+        script = Path(__file__).parent / 'store_tools' / 'build_d4kin_v2d_store.py'
+        procs = os.environ.get('BP3M_D4KIN_PROCS', '4')
+        print(f'  [d4k] d4kin inputs missing for {cone.name}: building them from the local DR4 mirror ({script.name}, procs {procs})',
+              flush=True)
+        import shutil
+        import time
+        from . import gaia_store_build as _GSB
+        from . import gaia_store as _GS
+        _wb = os.environ.get('BP3M_D4KIN_AUTOBUILD_WORK') or (str(Path(os.environ[_GS.ENV_ROOT]) / 'autobuild_work')
+                                                              if os.environ.get(_GS.ENV_ROOT) else str(cone.parent / '.d4kin_autobuild'))
+        work = Path(_wb) \
+            / f"{time.strftime('%m%d_%H%M%S')}_{os.getpid()}_{cone.name[:-len('.csv')]}"
+        work.mkdir(parents=True)
+        base, extra = _GSB.spur_subset(work, [cone])          # TAP-derived values of this cone's requested ids (local files)
+        env = {k: v for k, v in os.environ.items() if k != 'BP3M_STORE_SPUR_INDEX'}
+        if base:
+            env['BP3M_STORE_SPUR_INDEX'] = base           # the pinned TAP values (--gaia_spur_pinned) of this cone's requested ids
+        rc = subprocess.call([sys.executable, '-u', str(script), 'cache', str(cone), '--procs', procs] + (['--spur-extra', *extra] if extra else []),
+                             stdin=subprocess.DEVNULL, env=env)
+        if rc != 0:
+            raise D4KError(f'd4kin build for {cone.name} failed (rc {rc}); nothing is used (no fallback; work folder {work} kept)')
+        shutil.rmtree(work)
+
+
 def read_sidecar(cone) -> "tuple[pd.DataFrame, dict, set]":
     """(sidecar rows indexed by source_id, its JSON, source_ids the builder listed as unavailable in the archive).  Hard errors: missing
     files, another cone's sidecar, wrong definitions, id integrity."""
     cone = Path(os.path.abspath(cone))           # NOT resolved: the sidecar lives next to the path given (links allowed)
     sp = sidecar_path(cone)
     sj = Path(str(sp)[:-len('.parquet')] + '.json')
+    if (not sp.is_file() or not sj.is_file()) and _autobuild_on():
+        _autobuild_sidecar(cone, sp, sj)
     if not sp.is_file() or not sj.is_file():
         raise D4KError(f'Gaia DR4 d4k inputs missing for {cone.name}: {sp.name} (+ .json) not found; build it with '
                        f'd4kin_1208/scripts/build_d4kin_v2.py cache {cone} (no fallback)')

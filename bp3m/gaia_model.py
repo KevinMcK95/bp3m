@@ -205,6 +205,23 @@ def set_override_files(paths) -> "list | None":
     return paths
 
 
+def gaia_data_record() -> dict:
+    """12-16: where this process reads Gaia DR4 inputs: 'local' (--gaia_data_path PATH = env GAIA_DR4_ROOT; every input from files
+    under PATH, a missing one is a hard error) or 'server' (the ESA / TAP services).  + the optional spurious_signal pin."""
+    import os
+    root = os.environ.get('GAIA_DR4_ROOT')
+    pin = os.environ.get('BP3M_GAIA_SPUR_PINNED')
+    rec = {'gaia_data_mode': 'local' if root else 'server', 'gaia_data_path': root or None, 'gaia_spur_pinned': pin or None}
+    from . import gaia_store as _gs
+    if _gs.enabled():                       # store5: the shared tiled store folder
+        rec['gaia_store_path'] = os.environ.get(_gs.ENV_ROOT)
+    if root:
+        from .pipeline import download_gaia_dr4_local as _lq
+        rec['gaia_data_tables'] = _lq.provenance(tables=('all_source_astrometry', 'all_source_photometry', 'all_source_flags',
+                                                         'gaia_source', 'spurious_signal'))['tables']
+    return rec
+
+
 def provenance() -> dict:
     """run_config.json entries for the Gaia inputs of this process."""
     ov = override_files()
@@ -218,6 +235,7 @@ def provenance() -> dict:
     m = current()
     if m.release == 'dr4':                 # 12-09: the DR4 correction mode, unmistakably
         out['gaia_correction_mode'] = m.correction_mode
+        out.update(gaia_data_record())     # 12-16: server (ESA / TAP) or local (--gaia_data_path) for every Gaia input
         if m.is_d4k:
             from . import gaia_d4k as _d4k
             pk = _d4k.load()

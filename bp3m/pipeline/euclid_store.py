@@ -194,6 +194,9 @@ class _StoreGaia:
             if not c.exists():
                 raise FileNotFoundError(f'{self.field}: corrected Gaia table missing: {c.name} (build the {model} tables first)')
             self.copies.append(c)
+        # 12-16 store3: records + tiles of the list's copies (registered / built if missing; main process)
+        from bp3m.gaia_store_build import ensure_field
+        ensure_field(self.field, C=self.copies)
         fw = pd.concat(GS.copy_rows(self.field, self.copies, None, usecols=['source_id', 'pmra', 'pmdec', 'parallax', 'ref_epoch']),
                        ignore_index=True)
         self.max_pm = float(np.nanmax(np.nan_to_num(np.hypot(fw.pmra.to_numpy(float), fw.pmdec.to_numpy(float))))) if len(fw) else 0.0
@@ -335,6 +338,7 @@ def prepare_field(output_dir, field, euclid_dir=DEFAULT_ROOT, gaia_model=None, f
     (root / 'quads').mkdir(parents=True, exist_ok=True); (root / 'matched_gaia').mkdir(exist_ok=True)
     from bp3m import gaia_store as _gstore
     if _gstore.enabled():          # 12-16 store1: Gaia rows per exposure from the shared store (no whole-field table)
+        _gstore.set_root(None, output_dir)        # store5: env BP3M_GAIA_STORE_ROOT, else <output_dir>/gaia_store
         G = None; _GS = _StoreGaia(output_dir / field, gaia_model, gaia_list)
     else:
         G = _field_gaia(output_dir / field, gaia_model, gaia_list) if gaia_list else _field_gaia(output_dir / field, gaia_model)

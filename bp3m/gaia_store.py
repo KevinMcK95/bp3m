@@ -1,7 +1,8 @@
 """12-16 store1 PROTOTYPE (BP3M_GAIA_STORE=1 with BP3M_RAMFIX=1; default OFF): a shared, sky-tiled store of the d4k-corrected Gaia
 DR4 table, read by footprint instead of loading each field's whole cone table.
 
-Layout (root = BP3M_GAIA_STORE_ROOT, default /bootes_raid6/users/kmckinnon/bp3m/gaia_store):
+Layout (root = --gaia_store_path = env BP3M_GAIA_STORE_ROOT; store5: no built-in default, bp3m_run / Euclid prep default to
+<base data dir>/gaia_store):
   <root>/d4k_<ver>_<policy>_<key16>/key.json                 every input of the key (see gaia_store_build.store_key)
                                     tiles/<tid>/X.parquet       rows as the cross-match sees them: gaia_d4k.correct(read_gaia_csv(cone))
                                     tiles/<tid>/C.parquet       rows as indv / Euclid see them: read_gaia_csv(the d4k copy CSV)
@@ -33,7 +34,6 @@ import pandas as pd
 
 ENV = 'BP3M_GAIA_STORE'
 ENV_ROOT = 'BP3M_GAIA_STORE_ROOT'
-DEFAULT_ROOT = '/bootes_raid6/users/kmckinnon/bp3m/gaia_store'
 FORMAT = 'bp3m.gaia_store tiles v1'
 TILE_DEG = 0.25
 N_BANDS = int(round(180 / TILE_DEG))
@@ -57,7 +57,32 @@ def enabled() -> bool:
 
 
 def root() -> Path:
-    return Path(os.environ.get(ENV_ROOT, DEFAULT_ROOT))
+    """store5: the store folder from --gaia_store_path (env BP3M_GAIA_STORE_ROOT); unset is a hard error (no hidden default)."""
+    r = os.environ.get(ENV_ROOT)
+    if not r:
+        raise StoreError('Gaia store: no store folder (pass --gaia_store_path PATH, env BP3M_GAIA_STORE_ROOT)')
+    return Path(r)
+
+
+def set_root(path, base_dir=None) -> Path:
+    """store5: resolve the store folder once per run: PATH (--gaia_store_path), else env BP3M_GAIA_STORE_ROOT, else
+    <base_dir>/gaia_store.  A PATH that differs from the env, or a folder inside the local Gaia archive (read-only), is a hard error."""
+    env = os.environ.get(ENV_ROOT)
+    if path:
+        p = Path(path).resolve()
+        if env and Path(env).resolve() != p:
+            raise StoreError(f'--gaia_store_path {p} differs from the environment {ENV_ROOT}={env}')
+    elif env:
+        p = Path(env).resolve()
+    elif base_dir is not None:
+        p = (Path(base_dir) / 'gaia_store').resolve()
+    else:
+        raise StoreError('Gaia store: no store folder (pass --gaia_store_path PATH, env BP3M_GAIA_STORE_ROOT)')
+    g = os.environ.get('GAIA_DR4_ROOT')
+    if g and (p == Path(g).resolve() or Path(g).resolve() in p.parents):
+        raise StoreError(f'Gaia store folder {p} is inside the read-only Gaia archive {g}')
+    os.environ[ENV_ROOT] = str(p)
+    return p
 
 
 # ── grid ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
