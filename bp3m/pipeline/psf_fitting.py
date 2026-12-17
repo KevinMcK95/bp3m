@@ -1830,7 +1830,13 @@ def run_psf_fitting(
     # BP3M_REQUIRE_CACHED=1 (2026-10-28): a re-alignment of an existing field must not silently re-extract its catalogues
     # (the indices of every downstream product would change); any would-be refit / reclassification is a hard error.
     import os as _os_rc
-    if _os_rc.environ.get('BP3M_REQUIRE_CACHED') == '1' and (work or needs_reclassify):
+    _work_chk = work
+    if _os_rc.environ.get('BP3M_REQUIRE_CACHED_ALLOW_MISSING') == '1':
+        # 12-16 (snapshot src_1216_guards only): images WITHOUT a catalogue may be fitted; a refit of an existing catalogue
+        # or a reclassification stays a hard error under BP3M_REQUIRE_CACHED
+        _work_chk = [p for p in work if (p.parent / f"{p.stem}_catalog.fits").exists()]
+        print(f"  BP3M_REQUIRE_CACHED_ALLOW_MISSING: {len(work) - len(_work_chk)} image(s) without a catalogue will be fitted")
+    if _os_rc.environ.get('BP3M_REQUIRE_CACHED') == '1' and (_work_chk or needs_reclassify):
         raise RuntimeError(f"BP3M_REQUIRE_CACHED: {len(work)} image(s) would be (re)fitted and {len(needs_reclassify)} "
                            f"reclassified -- refusing to rewrite cached catalogues "
                            f"(first: {[getattr(p, 'name', str(p)) for p in work][:8]} {needs_reclassify[:8]}); "

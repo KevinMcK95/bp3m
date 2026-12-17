@@ -2439,6 +2439,12 @@ def main():
                     except Exception as _exc_ex:
                         print(f"  WARNING: GDC export of cached images failed: {_exc_ex}")
 
+            if os.environ.get('BP3M_INDV_KEEP_EXISTING') == '1':
+                # 12-16 (snapshot src_1216_guards only): never refit an image that already has a folder in the results dir
+                # (new folders only; an existing fit stays as it is even if its cache key no longer matches)
+                _kept = [n for n in _indv_names if (_indv_root / n / 'image_transformations.csv').exists()]
+                _indv_names = [n for n in _indv_names if n not in set(_kept)]
+                print(f"  BP3M_INDV_KEEP_EXISTING: {len(_kept)} image(s) with an existing fit kept as they are (not refitted)")
             if _defer_load and _indv_names:
                 # full data load ONLY for images that will be fitted; same cuts as the old discovery
                 import bp3m.data_loader_flc as _dlf_rf
