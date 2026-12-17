@@ -928,11 +928,49 @@ def _resolve_pointings(args):
 
 
 
-def _indv_pool_init(match_env=None):
+_INDV_MODES_EXPECT = None      # 12-17 modes fix: the parent's Gaia model + field-modes status (set in every indv worker)
+
+
+def _indv_modes_expect():
+    """12-17 modes fix: what every indv worker must see (the parent's model spec and field-modes status)."""
+    from bp3m.gaia_model import current as _c, field_modes_status as _s
+    return {'spec': _c().spec, 'status': _s()}
+
+
+def _indv_modes_guard(expect):
+    """12-17 modes fix (coordinator): an indv worker that expects field modes but does not have them raises; it never fits.
+    Raised before the image's output folder is touched."""
+    from bp3m.gaia_model import current as _c, field_modes_status as _s
+    spec, st = _c().spec, _s()
+    bad = []
+    if st == 'MISSING':
+        bad.append('field modes MISSING in the worker')
+    if expect is not None:
+        if expect['status'] == 'met' and st != 'met':
+            bad.append(f"parent field modes 'met', worker {st!r}")
+        if spec != expect['spec']:
+            bad.append(f"worker model {spec!r} != parent model {expect['spec']!r}")
+    if st == 'met' and not Path(_c().modes).is_file():
+        bad.append(f'modes file missing: {_c().modes}')
+    if bad:
+        raise RuntimeError('GAIA_FIELD_MODES_GUARD: ' + '; '.join(bad))
+    return st
+
+
+def _indv_pool_init(match_env=None, parent_env=None, modes_expect=None):
     """Initializer for the --fit_indv_images_only worker pool: cap BLAS
     threading (each worker solves a small single-image system; n_processes
     workers x multi-threaded BLAS would oversubscribe the box) and force a
-    headless matplotlib backend.  Respects explicit user settings."""
+    headless matplotlib backend.  Respects explicit user settings.
+    12-17 modes fix: a forkserver child has the environment of the moment the forkserver started (in-run Gaia store tile
+    builds started it in Step 1, before Step 2b set the field-modes model), so the parent's whole environment at pool
+    creation is applied first (parent_env), and the expected model is kept for _indv_modes_guard."""
+    global _INDV_MODES_EXPECT
+    if parent_env is not None:
+        for _k in [k for k in os.environ if k not in parent_env]:
+            os.environ.pop(_k, None)
+        os.environ.update(parent_env)
+    _INDV_MODES_EXPECT = modes_expect
     for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS",
                "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
         os.environ.setdefault(_v, "1")
@@ -1001,6 +1039,7 @@ def _run_indv_one(img_name, run_kw, indv_root, extra_cfg):
 
 def _run_indv_one_rf(img_name, run_kw, indv_root, extra_cfg, gaia_rows=None):
     """12-16 ramfix: _run_indv_one with the image's own rows of the field Gaia table (None: the loader reads the table)."""
+    _indv_modes_guard(_INDV_MODES_EXPECT)          # 12-17 modes fix: raise, never fit without the expected field modes
     import bp3m.data_loader_flc as _dlf
     _dlf._GAIA_RAW_OVERRIDE = gaia_rows
     try:
@@ -1865,6 +1904,10 @@ def main():
         print(f'  Gaia field modes ({len(_imgs) if _imgs else "full table"}{" images" if _imgs else ""}): {Path(_modes).name} -> model {_gm_cur().spec}')
     from bp3m.gaia_model import require_field_modes as _gm_require_modes
     print(f'  Gaia field modes requirement: {_gm_require_modes("bp3m_run")}')     # 11-30 (user): hard error if missing
+    # 12-17 modes fix: a forkserver started before this point (Step 1 in-run Gaia store tile builds) holds the environment of
+    # that moment, without the field-modes model; stop it so every later pool (cross-match, loader, indv) starts from now on.
+    from bp3m.forkserver_env import restart_if_running as _fs_restart
+    _fs_restart('the Gaia model was final (Step 2b)')
 
     # ── Step 3: PSF fitting ───────────────────────────────────────────────────
     if not args.skip_psf:
@@ -2539,7 +2582,8 @@ def main():
                             initializer=_indv_pool_init,
                             initargs=({k: os.environ.get(k) for k in ('BP3M_XMATCH_PARAMS', 'BP3M_XMATCH_PARAMS_FIELD',
                                                                       'BP3M_MATCH_RECORD', 'BP3M_LEGACY_MATCH_FILES',
-                                                                      'BP3M_RAMFIX', 'BP3M_FILE_HASH_CACHE')},)) as _ex:
+                                                                      'BP3M_RAMFIX', 'BP3M_FILE_HASH_CACHE')},
+                                      dict(os.environ), _indv_modes_expect())) as _ex:     # 12-17 modes fix
                         _futs = {_ex.submit(_run_indv_one_rf, _img, _run_kw,
                                             _indv_root,
                                             _cfg_map[_img], (_rf_rows or {}).get(_img)): _img
@@ -2551,12 +2595,16 @@ def main():
                                 _res = (_futs[_fut],
                                         f"{type(_exc).__name__}: {_exc}",
                                         -1, -1, -1, 0.0)
+                            if _res[1] and 'GAIA_FIELD_MODES_GUARD' in str(_res[1]):     # 12-17: abort the run, fit nothing more
+                                _ex.shutdown(wait=True, cancel_futures=True)
+                                raise SystemExit(f'indv worker for {_res[0]}: {_res[1]} (no image of this run is valid)')
                             _n_done += 1
                             if _indv_report(_res):
                                 _n_ok += 1
                             else:
                                 _n_fail += 1
             else:
+                globals()['_INDV_MODES_EXPECT'] = _indv_modes_expect()      # 12-17 modes fix: same guard in the serial path
                 for _img in _indv_names:
                     _res = _run_indv_one_rf(_img, _run_kw, _indv_root,
                                             _cfg_map[_img], (_rf_rows or {}).get(_img))
