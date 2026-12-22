@@ -662,8 +662,45 @@ class _Nystrom:
             self.P.append((comps, U[:, keep] / np.sqrt(lam[keep])))
         self.r = sum(P.shape[1] for _, P in self.P)
 
+    def _amp(self, G):
+        """Large-kernel amplitudes per component (POP order), as d4k.field_cov."""
+        c = self.m['params']; g = np.asarray(G, float) - self.m['G_ref']; b = c['large']['beta_large']
+        return np.stack([np.exp(b[1] * g), np.exp(b[2] * g), np.exp(b[0] * g)], 1) * float(c['large']['a6'])
+
+    def _curl_geo(self, u, G):
+        """Tangent-plane x, y, rotation and amplitude of each point for the curl field, as d4k._curl_block."""
+        q = self.m['params']['large2']; GH, SD, CAP = float(q['G_h']), float(q['sd_mas_yr_at_G21']), float(q['a2_cap_G'])
+        c0 = self.V._unit([self.c[0]], [self.c[1]])[0]; c0 = c0 / np.sqrt(np.sum(c0**2)); cd0 = np.sqrt(c0[0]**2 + c0[1]**2)
+        e0 = np.array([-c0[1], c0[0], 0.0]) / cd0; n0 = np.array([-c0[2] * c0[0], -c0[2] * c0[1], cd0**2]) / cd0
+        cz = u @ c0; cd = np.sqrt(u[:, 0]**2 + u[:, 1]**2)
+        ei = np.stack([-u[:, 1] / cd, u[:, 0] / cd, 0.0 * cd], 1); ni = np.stack([-u[:, 2] * u[:, 0] / cd, -u[:, 2] * u[:, 1] / cd, cd], 1)
+        ph = np.arctan2(ni @ e0 - ei @ n0, ei @ e0 + ni @ n0); c_, s_ = np.cos(ph), np.sin(ph)
+        R = np.stack([np.stack([c_, -s_], 1), np.stack([s_, c_], 1)], 1)
+        return (u @ e0) / cz, (u @ n0) / cz, R, np.clip(np.minimum(np.asarray(G, float), CAP) - GH, 0.0, None) / (21.0 - GH) * SD
+
     def chunk(self, ra, dec, G):
-        """(W (3k x r), exact zero-lag blocks (k, 3, 3)) for k sources."""
+        """(W (3k x r), exact zero-lag blocks (k, 3, 3)) for k sources.  12-22: only the sources x grid block of d4k.field_cov is
+        evaluated (the grid x grid block was recomputed for every chunk); equality with field_cov is checked in build_field_modes."""
+        V, m = self.V, self.m; k, nz = len(ra), len(self.zra); G = np.asarray(G, float)
+        lo, hi = m['params']['g_range_guard']
+        if not ((G >= lo) & (G <= hi)).all():
+            raise D4KError('d4k field modes: G non-finite or outside g_range_guard')
+        u, uz = V._unit(ra, dec), V._unit(self.zra, self.zde); a, az = self._amp(G), self._amp(self.Gz); BL = m['B_large_pop']
+        kk = np.exp(-V._theta_deg(u, uz) / float(m['params']['large']['theta_large_deg']))
+        KL = kk[:, None, :, None] * (a[:, :, None, None] * BL[None, :, None, :] * az[None, None, :, :])
+        x, y, R, s = self._curl_geo(u, G); xz, yz, Rz, sz = self._curl_geo(uz, self.Gz)
+        dx = xz[None, :] - x[:, None]; dy = yz[None, :] - y[:, None]; r = np.sqrt(dx**2 + dy**2)
+        l_ = float(m['params']['large2']['l_deg']) * V.DEG
+        f = np.exp(-r / l_); h = f / (l_ * np.where(r > 0, r, 1.0))
+        Cw = np.stack([np.stack([f - h * dy * dy, h * dx * dy], -1), np.stack([h * dx * dy, f - h * dx * dx], -1)], -2)
+        KC = np.zeros((k, 3, nz, 2))
+        KC[:, :2] = np.einsum('iac,ijcd,jbd->iajb', R, Cw, Rz, optimize=True) * s[:, None, None, None] * sz[None, None, :, None]
+        Kd = a[:, :, None] * BL * a[:, None, :]
+        Kd[:, :2, :2] += np.einsum('iac,ibc->iab', R, R) * (s**2)[:, None, None]
+        return np.concatenate([KL.reshape(3 * k, -1) @ self.P[0][1], KC.reshape(3 * k, -1) @ self.P[1][1]], 1), Kd
+
+    def _chunk_ref(self, ra, dec, G):
+        """chunk() through the package's own field_cov (the pre-12-22 code), for the check in build_field_modes."""
         k = len(ra)
         KL, KC = self.V.field_cov(self.m, np.r_[ra, self.zra], np.r_[dec, self.zde], np.r_[G, self.Gz], *self.c, parts=True)
         Ws = []
@@ -673,12 +710,23 @@ class _Nystrom:
         return np.concatenate(Ws, 1), KL[ar, :, ar, :] + KC[ar, :, ar, :]
 
 
-GRID_REFINE = (1.0, 1 / 1.5, 0.5, 1 / 3, 1 / 4, 1 / 6, 1 / 8, 1 / 12)     # 12-13: inducing-grid spacing factors, tried in order (MAX_INDUCING caps); 12-14: + 1/4 .. 1/12 (NGC_3109, Fornax_dSph, crater_2 failed at 1/3: err 1.2-2.5e-3, 294-423 pts)
+GRID_REFINE = (1.0, 1 / 1.5, 0.5, 1 / 3, 1 / 4, 1 / 4.8, 1 / 6, 1 / 8, 1 / 12)     # 12-13: inducing-grid spacing factors, tried in order (MAX_INDUCING caps); 12-14: + 1/4 .. 1/12 (NGC_3109, Fornax_dSph, crater_2 failed at 1/3: err 1.2-2.5e-3, 294-423 pts)
 MAX_INDUCING = 6000
+GRID_SKIP = 1.0            # 12-22: a spacing is skipped when its full-rank error is above GRID_SKIP x MODE_TOL
 TRACE_STEPS = (0.99, 0.995, 0.998, 0.999, 0.9995, 0.9999, 1.0)
 
 
-def build_field_modes(copies, centre, out_npz, spacing_deg=None, check_n=400, seed=0, chunk=400, verbose=True, footprints=None,
+def build_field_modes(*args, **kw) -> Path:
+    """_build_field_modes, with BP3M_MODES_THREADS BLAS threads for the build only (unset: the process's own setting)."""
+    nt = os.environ.get('BP3M_MODES_THREADS', '').strip()
+    if not nt:
+        return _build_field_modes(*args, **kw)
+    from threadpoolctl import threadpool_limits
+    with threadpool_limits(limits=int(nt), user_api='blas'):
+        return _build_field_modes(*args, **kw)
+
+
+def _build_field_modes(copies, centre, out_npz, spacing_deg=None, check_n=400, seed=0, chunk=400, verbose=True, footprints=None,
                       pad_arcsec=None) -> Path:
     """Field-mode npz (bp3m.gaia_model.FieldModes) of the d4k correlated field term for every d4k row of the copies.  K = the smallest
     trace truncation (TRACE_STEPS) whose reconstruction passes the MODE_TOL check against the exact field_cov.
@@ -717,6 +765,18 @@ def build_field_modes(copies, centre, out_npz, spacing_deg=None, check_n=400, se
         if len(zra) > MAX_INDUCING:
             break
         NY = _Nystrom(pkg, zra, zde, c_ra, c_dec)
+        # 12-22: the source x grid covariance must equal the package's field_cov; and a spacing whose FULL-rank reconstruction already misses
+        # MODE_TOL by a factor GRID_SKIP cannot pass truncated: go to the next one without the pass over every source
+        jc = j[:20]; Wa, ka = NY.chunk(ra[jc], dec[jc], G[jc]); Wb, kb = NY._chunk_ref(ra[jc], dec[jc], G[jc])
+        if np.abs(Wa - Wb).max() > 1e-10 * np.abs(Wb).max() or np.abs(ka - kb).max() > 1e-12 * np.abs(kb).max():
+            raise D4KError('d4k field modes: source x grid covariance differs from field_cov')
+        Wj, kj = NY.chunk(ra[j], dec[j], G[j]); Wj = Wj.reshape(len(j), 3, -1)
+        Kap = np.einsum('ick,jdk->icjd', Wj, Wj, optimize=True); Kap[np.arange(len(j)), :, np.arange(len(j)), :] = kj
+        err = float(np.abs(Kap - Kex).max() / np.abs(Kex).max())
+        if err > GRID_SKIP * MODE_TOL:
+            if verbose:
+                print(f'  d4k field modes: spacing {sp:.4f} deg ({len(zra)} points) skipped, full-rank error {err:.1e}', flush=True)
+            continue
         # pass 1: W^T W and the exact zero-lag blocks
         WtW = np.zeros((NY.r, NY.r)); Kd = np.zeros((n, 3, 3))
         for s in range(0, n, chunk):
@@ -726,8 +786,6 @@ def build_field_modes(copies, centre, out_npz, spacing_deg=None, check_n=400, se
         lam, U = np.linalg.eigh(WtW)
         o = np.argsort(lam)[::-1]; lam, U = np.clip(lam[o], 0, None), U[:, o]
         cum = np.cumsum(lam) / lam.sum()
-        Wj, _ = NY.chunk(ra[j], dec[j], G[j])
-        Wj = Wj.reshape(len(j), 3, -1)
         err, K = None, None
         for f in TRACE_STEPS:
             K = int(min(np.searchsorted(cum, f) + 1, len(lam)))
