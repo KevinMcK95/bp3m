@@ -1354,13 +1354,17 @@ def _save_results(output_dir, solver, images, gaia_catalog, image_names,
         C_r = C_r[:_eo, :_eo]
     if _n_gz and C_r is not None and C_r.shape[0] == _n_r_only + getattr(solver, 'n_ed', 0) + _n_gz:
         _zo = C_r.shape[0] - _n_gz
-        _zc = C_r[_zo:, _zo:]; _zm = np.asarray(r_hat)[_zo:_zo + _n_gz]
+        _zc = C_r[_zo:, _zo:]; _zm = np.asarray(r_hat)[_zo:_zo + _n_gz]; _zx = C_r[:_zo, _zo:]
+        _n_gz_fit = _n_gz
+        if getattr(solver, 'gaia_z_basis', None) is not None:      # 12-22: fitted in the reduced basis -> all K modes of the file
+            from bp3m.gaia_model import expand_modes as _mr_exp
+            _zm, _zc, _zx = _mr_exp(solver.gaia_z_basis, _zm, _zc, _zx); _n_gz = len(_zm)
         np.save(output_dir / "C_gaia_modes.npy", _zc)
-        np.save(output_dir / "C_r_gaia_modes_cross.npy", C_r[:_zo, _zo:])
+        np.save(output_dir / "C_r_gaia_modes_cross.npy", _zx)
         import json as _json_gz
         _fm = solver.gaia_modes
         (output_dir / "gaia_field_modes.json").write_text(_json_gz.dumps({
-            'K': int(_n_gz), 'z_mean': _zm.tolist(), 'z_sd': np.sqrt(np.clip(np.diag(_zc), 0, None)).tolist(),
+            'K': int(_n_gz), 'K_fit': int(_n_gz_fit), 'z_mean': _zm.tolist(), 'z_sd': np.sqrt(np.clip(np.diag(_zc), 0, None)).tolist(),
             'modes_file': _fm.path, 'modes_md5': _fm.md5, 'modes_meta': _fm.meta,
             'n_sources_coupled': int(len(solver.gaia_gz_rows)),
             'note': 'z ~ N(0, I) prior per coefficient; posterior from this alignment (never chained into a later stage)'},

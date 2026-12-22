@@ -1758,6 +1758,7 @@ def run_psf_fitting(
 
     work = []
     skipped = []
+    _ltv_refit = []     # 12-18 ps3x: images re-fitted ONLY because their subarray catalogue predates the LTV fix (7868235)
     for img in tqdm(images, desc="  Checking cached fits", unit="img",
                     dynamic_ncols=True):
         catalog     = img.parent / f"{img.stem}_catalog.fits"
@@ -1792,7 +1793,7 @@ def run_psf_fitting(
                         pass
                 if _ltv_stale(img, catalog):
                     print(f"  {img.name}: subarray catalog predates the LTV fix — re-fitting")
-                    work.append(img)
+                    work.append(img); _ltv_refit.append(img)
                     continue
                 skipped.append(img.name)
                 continue
@@ -1836,6 +1837,13 @@ def run_psf_fitting(
         # or a reclassification stays a hard error under BP3M_REQUIRE_CACHED
         _work_chk = [p for p in work if (p.parent / f"{p.stem}_catalog.fits").exists()]
         print(f"  BP3M_REQUIRE_CACHED_ALLOW_MISSING: {len(work) - len(_work_chk)} image(s) without a catalogue will be fitted")
+    if _os_rc.environ.get('BP3M_REQUIRE_CACHED_ALLOW_LTV') == '1' and _ltv_refit:
+        # 12-18 ps3x (user-approved, narrow): a catalogue flagged ONLY as "subarray catalog predates the LTV fix" may be re-fitted;
+        # every other refit / reclassification stays a hard error under BP3M_REQUIRE_CACHED.  Each exempted image is logged.
+        _ltv_set = set(id(p) for p in _ltv_refit)
+        for p in _ltv_refit:
+            print(f"  BP3M_REQUIRE_CACHED_ALLOW_LTV: re-fitting {p.name} (subarray catalogue predates the LTV fix)")
+        _work_chk = [p for p in _work_chk if id(p) not in _ltv_set]
     if _os_rc.environ.get('BP3M_REQUIRE_CACHED') == '1' and (_work_chk or needs_reclassify):
         raise RuntimeError(f"BP3M_REQUIRE_CACHED: {len(work)} image(s) would be (re)fitted and {len(needs_reclassify)} "
                            f"reclassified -- refusing to rewrite cached catalogues "

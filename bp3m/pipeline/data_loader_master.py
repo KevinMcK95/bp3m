@@ -56,6 +56,7 @@ from __future__ import annotations
 
 from bp3m.gaia_release import subdir as _gaia_subdir   # 12-02: <field>/Gaia (DR3) or <field>/Gaia_dr4 (DR4)
 import glob
+import os
 import json
 import sys
 from pathlib import Path
@@ -423,12 +424,28 @@ def load_master_v2(
     # Specifying both keys is safe: pandas silently ignores dtype entries
     # for columns that don't exist in the file.
     _gaia_id_dtype = {"source_id": np.int64, "SOURCE_ID": np.int64}
-    gaia_raw = pd.concat(
-        [__import__('bp3m.gaia_quality', fromlist=['read_gaia_csv']).read_gaia_csv(f, dtype=_gaia_id_dtype, what='v2 master Gaia table')
-         .rename(columns={"SOURCE_ID": "source_id"})
-         for f in gaia_files],
-        ignore_index=True,
-    ).drop_duplicates("source_id")
+    # 12-22 (user: never read more than needed): only the Gaia rows of sources in the master catalogue are used below, so a DR4
+    # table is read in row chunks and each chunk cut to those ids.  BP3M_V2_GAIA_FULL=1: the old whole-table read.
+    from bp3m import gaia_quality as _gq_v2
+    _want_v2 = (np.unique(master["gaia_source_id"].to_numpy(dtype=np.int64)) if "gaia_source_id" in master.columns else None)
+    if (_want_v2 is not None and os.environ.get("BP3M_V2_GAIA_FULL") != "1"
+            and all(_gq_v2.path_release(f) == "dr4" for f in gaia_files)):
+        _parts_v2 = []; _n_v2 = 0
+        for f in gaia_files:
+            for _c in _gq_v2.read_gaia_csv_chunks(f, 100000, dtype=_gaia_id_dtype, what='v2 master Gaia table'):
+                _c = _c.rename(columns={"SOURCE_ID": "source_id"}); _n_v2 += len(_c)
+                _k = np.isin(_c["source_id"].to_numpy(dtype=np.int64), _want_v2)
+                _parts_v2.append(_c[_k].copy() if _k.any() else _c.iloc[:0].copy())
+        gaia_raw = pd.concat(_parts_v2, ignore_index=True).drop_duplicates("source_id")
+        del _parts_v2
+        print(f"  Gaia rows: {len(gaia_raw):,} of {_n_v2:,} kept (sources of the master catalogue)")
+    else:
+        gaia_raw = pd.concat(
+            [__import__('bp3m.gaia_quality', fromlist=['read_gaia_csv']).read_gaia_csv(f, dtype=_gaia_id_dtype, what='v2 master Gaia table')
+             .rename(columns={"SOURCE_ID": "source_id"})
+             for f in gaia_files],
+            ignore_index=True,
+        ).drop_duplicates("source_id")
 
     gaia_real = (
         gaia_raw[__import__('bp3m.gaia_quality', fromlist=['keep_cols']).keep_cols(_GAIA_COLS, gaia_raw.columns)]   # 12-03: + DR4 carry

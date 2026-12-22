@@ -781,6 +781,16 @@ class BP3MSolver:
             self.v_survey[:, 2:5] -= _gz_M
             self.C_survey[:, 2:5, 2:5] += _gz_R
             self.n_gz = self.gaia_modes.K
+            # 12-22: keep only the mode combinations the sources of THIS fit can see (same model; bp3m.gaia_model.reduce_loadings).
+            # Not with a (mu, z) prior in the file: its cross-covariance is in the file's own basis.
+            from .gaia_model import modes_reduce_on as _mr_on, reduce_loadings as _mr_red
+            self.gaia_z_basis = None
+            if _mr_on() and not self.gaia_modes.has_popfit_mu:
+                _gz_W, self.gaia_z_basis = _mr_red(_gz_W)
+                self.n_gz = _gz_W.shape[2]
+                if self.gaia_z_basis is not None:
+                    self.gaia_z = None                      # a z of another basis never carries over
+                    print(f"  Gaia field modes: {self.gaia_modes.K} in the file, {self.n_gz} seen by the sources of this fit")
 
         # Flag stars with full Gaia astrometry
         self.has_full_astro = (

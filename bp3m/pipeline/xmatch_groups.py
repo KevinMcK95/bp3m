@@ -57,17 +57,67 @@ def matched_zp(path) -> float:
         return float('nan')
 
 
+def _member_threads() -> int:
+    """12-18 ps3z2: threads that read the headers / files of the check ahead of it (BP3M_XMG_MEMBER_THREADS; <= 1: serial, as before)."""
+    return int(os.environ.get('BP3M_XMG_MEMBER_THREADS', '8'))
+
+
+def _zp_one(f):
+    r = Path(f['root']); st = _status(r)
+    if st.get('status') != 'success' or int(st.get('n_matched', 0) or 0) < ZP_REF_MIN_MATCHES:
+        return None
+    z = matched_zp(_mf().path(r, 'matched'))
+    if np.isfinite(z) and z > ZP_FLOOR_MAG:      # a deep field's majority can itself be spurious
+        return filter_key(f['flc']), z
+    return None
+
+
 def field_zp_reference(folders: list) -> dict:
     """(instrume, detector, filter) -> median zero point over the field's matches with >= ZP_REF_MIN_MATCHES."""
     acc = {}
-    for f in folders:
-        r = Path(f['root']); st = _status(r)
-        if st.get('status') != 'success' or int(st.get('n_matched', 0) or 0) < ZP_REF_MIN_MATCHES:
-            continue
-        z = matched_zp(_mf().path(r, 'matched'))
-        if np.isfinite(z) and z > ZP_FLOOR_MAG:      # a deep field's majority can itself be spurious
-            acc.setdefault(filter_key(f['flc']), []).append(z)
+    nt = _member_threads()
+    if nt > 1:                                   # 12-18 ps3z2: per-image reads in threads, results in folder order
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=nt, thread_name_prefix='xmg_zp') as ex:
+            res = list(ex.map(_zp_one, folders))
+    else:
+        res = [_zp_one(f) for f in folders]
+    for kz in res:
+        if kz is not None:
+            acc.setdefault(kz[0], []).append(kz[1])
     return {k: float(np.median(v)) for k, v in acc.items()}
+
+
+def _member_groups(active: list, nt: int, window: int = 64):
+    """12-18 ps3z2: [Member(f) for f in fs] for each group of `active`, in order; with nt > 1 built by nt threads up to `window`
+    groups ahead of the consumer (each Member is the same computation on its own files)."""
+    if nt <= 1:
+        for fs in active:
+            yield [Member(f) for f in fs]
+        return
+    from collections import deque
+    from concurrent.futures import ThreadPoolExecutor
+    ex = ThreadPoolExecutor(max_workers=nt, thread_name_prefix='xmg_member')
+    it = iter(active); q = deque()
+
+    def _more():
+        fs = next(it, None)
+        if fs is None:
+            return False
+        q.append([ex.submit(Member, f) for f in fs])
+        return True
+    try:
+        for _ in range(window):
+            if not _more():
+                break
+        while q:
+            fl = q.popleft(); _more()
+            yield [fu.result() for fu in fl]
+    finally:
+        for fl in q:
+            for fu in fl:
+                fu.cancel()
+        ex.shutdown(wait=True, cancel_futures=True)
 
 
 ZP_DECIDES = False   # 2026-10-01: zp ~ -10 is often a REAL match to saturated stars (wing-fit flux);
@@ -123,7 +173,7 @@ class Member:
         self.n = int(self.status.get('n_matched', 0) or 0) if self.ok else 0
         self.params = get_hst_params(self.flc, catalog_file=self.catalog)
         self.c = np.array([self.params['x_cen'], self.params['y_cen']])
-        cat = fits.getdata(self.catalog)
+        cat = __import__("gaia_cross_match.catcache", fromlist=["table"]).table(self.catalog)   # 12-18 ps3z: Step 4c cache (else getdata)
         x = np.asarray(cat['x_gdc'], float); y = np.asarray(cat['y_gdc'], float); okp = np.isfinite(x) & np.isfinite(y)
         self.empty = int(okp.sum()) < 3          # no usable catalogue: never a sibling, never rematched
         if self.empty:
@@ -440,7 +490,7 @@ def _recoverable(member, aff, master, gaia_df) -> int:
     ms = expected_missing(member, aff, master, gaia_df)
     if not len(ms):
         return 0
-    cat = fits.getdata(member.catalog)
+    cat = __import__("gaia_cross_match.catcache", fromlist=["table"]).table(member.catalog)   # 12-18 ps3z: Step 4c cache (else getdata)
     from scipy.spatial import cKDTree
     xy = np.column_stack([np.asarray(cat['x_gdc'], float), np.asarray(cat['y_gdc'], float)])
     xy = xy[np.all(np.isfinite(xy), axis=1)]
@@ -528,10 +578,17 @@ def run_group_pass(folders: list, gaia_df: pd.DataFrame, match_kwargs: dict, par
     n_changed = 0
     n_demoted = 0
     active = todo
+    # 12-18 ps3z: each catalogue read once per round (thread-prefetched in check order, COLS only); BP3M_XMG_CATCACHE=0: off
+    from gaia_cross_match import catcache as _cc
+    _cache = _cc.CatCache() if _cc.env_enabled() else None
+    _cc.activate(_cache)
     for rnd in range(1, MAX_ROUNDS + 1):
         tasks, ctx = [], {}
+        if _cache is not None:
+            _cache.plan([f['catalog'] for fs in active for f in fs])
+        _mg = _member_groups(active, _member_threads())          # 12-18 ps3z2: Members built ahead by threads, in order
         for gi, fs in enumerate(active):
-            grp = [m for m in (Member(f) for f in fs) if not m.empty]
+            grp = [m for m in next(_mg) if not m.empty]
             if len(grp) < 2:
                 continue
             if all(_status(m.root).get('status') in _SKIP_STATUS for m in grp):
@@ -567,6 +624,11 @@ def run_group_pass(folders: list, gaia_df: pd.DataFrame, match_kwargs: dict, par
                 tmp = m.root / '.xmatch_group_tmp'
                 tasks.append((hst, match_kwargs, guess, str(tmp)))
                 ctx[str(m.root)] = (m, i, guess, reason, gi, master)
+        _mg.close()
+        if _cache is not None:
+            log(f"  [{_ts()}] round {rnd} check: catalogue cache {_cache.n_loads} read(s), {_cache.n_hits} reuse(s), "
+                f"{_cache.n_sync} unplanned ({_cache.threads} reader threads)")
+            _cache.clear()                  # nothing held during the rematch
         if not tasks:
             break
         log(f"  [{_ts()}] round {rnd}: {len(tasks)} image(s) to rematch")
@@ -642,6 +704,9 @@ def run_group_pass(folders: list, gaia_df: pd.DataFrame, match_kwargs: dict, par
         active = [active[g] for g in sorted(changed_groups)]
         if not active:
             break
+    if _cache is not None:
+        _cache.close()
+    _cc.activate(None)
     # zero-point-inconsistent solutions that could not be re-solved are demoted (files renamed, not deleted)
     for fs in todo:
         for f in fs:
@@ -677,6 +742,16 @@ def run_group_pass(folders: list, gaia_df: pd.DataFrame, match_kwargs: dict, par
                 st['group_pass'] = gp
                 if st.get('group_pass') == _status(r).get('group_pass'):
                     continue                     # nothing new to record
+                # 12-19 ps3g (user-approved sculptor_26 fix): this write only RECORDS the group signature / notes (no
+                # match changed: accepted results were already installed by _accept).  Under BP3M_REQUIRE_CACHED=1 a
+                # finalized key that this run did not create stays untouched -- skip the bookkeeping instead of failing.
+                # Cost: the group is re-checked on a later run (its signature is not recorded).
+                _sp = _keyed_for_write(r)['status']
+                if (os.environ.get('BP3M_REQUIRE_CACHED') == '1' and _sp.exists()
+                        and str(_sp.resolve()) not in _mf()._CREATED and _mf().finalized(r, _mf()._key_of(_sp))):
+                    log(f"    BP3M_REQUIRE_CACHED: group-pass signature not recorded for {r.name} (finalized key, "
+                        f"{_sp.name} left unchanged)")
+                    continue
                 _write_status(r, {k: v for k, v in st.items() if k != 'timestamp'},
                               path=_keyed_for_write(r)['status'])          # 11-29: keyed status (legacy never rewritten)
     acc = sum(1 for v in results.values() if v.get('result') == 'accepted')

@@ -773,6 +773,13 @@ def build_index_maps(stars_per_image, gaia_catalog):
 _GAIA_RAW_OVERRIDE = None     # 12-16 ramfix: rows passed by the indv parent (worker side)
 _KEEP_GAIA_RAW = False        # 12-16 ramfix: parent side, keep the raw table of the next load
 _LAST_GAIA_RAW = None
+_INDV_MIN_STARS = None        # 12-22: set by the indv worker when the parent loaded no image; see IndvSkip
+
+
+class IndvSkip(RuntimeError):
+    """12-22: a single-image fit whose image has no usable Gaia star or fewer than --bp3m_min_stars (the parent used to load
+    every image first to drop these; now the image's own worker finds out when it loads it)."""
+
 
 
 def load_image_data_flc(data_root, field_name: str,
@@ -1377,4 +1384,8 @@ def load_image_data_flc(data_root, field_name: str,
         print(f"    {img_name}: {len(df)} matched stars  "
               f"[{meta['instrument']}/{meta['detector']} {meta['filter']}]")
 
+    if _INDV_MIN_STARS is not None and restrict_images is not None and len(restrict_images) == 1:
+        _n1 = len(stars_per_image.get(next(iter(restrict_images)), ()))
+        if _n1 == 0 or _n1 < _INDV_MIN_STARS:
+            raise IndvSkip(f'{_n1} usable Gaia stars (--bp3m_min_stars {_INDV_MIN_STARS})')
     return images, stars_per_image, gaia_catalog

@@ -4639,9 +4639,12 @@ def run_pop_fit(
             None if _sigma_mu_nocte_unc is None else [float(v) for v in _sigma_mu_nocte_unc]),
             note='sigma_mu_pop_* include the CTE-coefficient uncertainty (S C_gamma S^T); details in cte_v2.json')
     if getattr(solver, 'n_gz', 0) and _gaia_final is not None:
-        _Cz_f = _gaia_final['C'][-solver.n_gz:, -solver.n_gz:]
+        _Cz_f = _gaia_final['C'][-solver.n_gz:, -solver.n_gz:]; _zf_f = np.asarray(solver.gaia_z, float)
+        if getattr(solver, 'gaia_z_basis', None) is not None:      # 12-22: reduced basis -> all K modes of the file
+            from bp3m.gaia_model import expand_modes as _mr_exp
+            _zf_f, _Cz_f, _ = _mr_exp(solver.gaia_z_basis, _zf_f, _Cz_f)
         mu_result['gaia_field_modes'] = {
-            'K': int(solver.n_gz), 'z_mean': [float(v) for v in solver.gaia_z],
+            'K': int(len(_zf_f)), 'K_fit': int(solver.n_gz), 'z_mean': [float(v) for v in _zf_f],
             'z_sd': [float(v) for v in np.sqrt(np.clip(np.diag(_Cz_f), 0, None))],
             'modes_file': solver.gaia_modes.path, 'modes_md5': solver.gaia_modes.md5, 'modes_meta': solver.gaia_modes.meta,
             'note': 'sigma_mu_pop and the per-star covariances are marginalised over z; prior N(0, I)'}

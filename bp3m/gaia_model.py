@@ -556,6 +556,70 @@ def inflate_pm_sigma(sig_pmra, sig_pmdec, is_6p, has_pm, gmag=None, model=None, 
             np.where(has_pm, np.sqrt(mult ** 2 * sig_pmdec ** 2 + fl2), sig_pmdec))
 
 
+def modes_reduce_on() -> bool:
+    """12-22: per-fit reduction of the Gaia field modes (default on; BP3M_MODES_REDUCE=0 = every mode of the field file)."""
+    v = os.environ.get('BP3M_MODES_REDUCE', '1')
+    if v not in ('0', '1'):
+        raise SystemExit(f"BP3M_MODES_REDUCE={v!r}: 0 or 1 expected")
+    return v == '1'
+
+
+def npz_member_memmap(path, name):
+    """Read-only memory map of a float64, uncompressed .npy member of an .npz; None if it cannot be mapped (caller loads it)."""
+    import struct
+    import zipfile
+    with zipfile.ZipFile(path) as zf:
+        zi = zf.getinfo(name + '.npy')
+    if zi.compress_type != zipfile.ZIP_STORED:
+        return None
+    with open(path, 'rb') as f:
+        f.seek(zi.header_offset); h = f.read(30)
+        if h[:4] != b'PK\x03\x04':
+            return None
+        n, e = struct.unpack('<HH', h[26:30]); f.seek(zi.header_offset + 30 + n + e)
+        v = np.lib.format.read_magic(f)
+        rd = {(1, 0): np.lib.format.read_array_header_1_0, (2, 0): np.lib.format.read_array_header_2_0}.get(v)
+        if rd is None:
+            return None
+        shape, fortran, dtype = rd(f); off = f.tell()
+    if fortran or dtype != np.dtype('<f8'):
+        return None
+    return np.memmap(path, dtype=dtype, mode='r', offset=off, shape=shape)
+
+
+MODES_REDUCE_RTOL = 1e-9       # singular values of the fit's loadings below RTOL x the largest are numerically zero
+
+
+def reduce_loadings(W, rtol=MODES_REDUCE_RTOL):
+    """12-22: the combinations of the K shared modes that the sources of ONE fit can see.
+
+    W (n, 3, K) loadings of the fit's sources.  With the SVD of the stacked loadings, W = U S V^T, z' = V^T z has the prior
+    N(0, I_r) and W z = (W V) z', so a fit with W V (n, 3, r) is the same model; the K - r combinations orthogonal to V have
+    no loading on any source of the fit and keep their N(0, I) prior.  Returns (W V, V (K, r)), or (W, None) if nothing is gained.
+    The rank follows the sources given: one image keeps ~100-200, a joint fit what its combined footprints need."""
+    n, _, K = W.shape
+    rows = np.flatnonzero(np.any(W != 0, axis=(1, 2)))
+    if K == 0 or len(rows) == 0:
+        return W, None
+    R = np.zeros((0, K)); step = max(1, (2 * K) // 3)
+    for a in range(0, len(rows), step):                      # QR in row blocks: memory ~3K x K, singular values kept to rounding
+        A = np.concatenate([R, W[rows[a:a + step]].reshape(-1, K)])
+        R = np.linalg.qr(A, mode='r') if len(A) > K else A
+    _, s, Vt = np.linalg.svd(R, full_matrices=False)
+    r = max(int((s > rtol * s[0]).sum()), 1)
+    if r >= K:
+        return W, None
+    V = Vt[:r].T.copy(); out = np.zeros((n, 3, r)); out[rows] = W[rows] @ V
+    return out, V
+
+
+def expand_modes(V, z, C, C_cross=None):
+    """Posterior of the reduced modes (z, C, cross block C_cross = cov(r, z')) -> all K modes of the file."""
+    zf = V @ z
+    Cf = V @ (C - np.eye(V.shape[1])) @ V.T; Cf = 0.5 * (Cf + Cf.T); Cf[np.diag_indices_from(Cf)] += 1.0
+    return zf, Cf, (None if C_cross is None else C_cross @ V.T)
+
+
 class FieldModes:
     """Gaia field modes (handoff 3.2): per Gaia source a mean shift M (3: pmra, pmdec mas/yr, parallax mas), loadings
     W (3 x K) of K shared N(0, 1) coefficients z, and an independent remainder R (3 x 3):
@@ -568,7 +632,11 @@ class FieldModes:
         self.path = str(Path(path).resolve())
         z = np.load(self.path, allow_pickle=False)
         self.source_id = z['source_id'].astype(np.int64)
-        self.M = np.asarray(z['M'], float); self.W = np.asarray(z['W'], float); self.R = np.asarray(z['R'], float)
+        # 12-22 (BP3M_MODES_REDUCE, default on): W memory-mapped -- align() reads only the rows of the sources in the fit
+        # (the whole array is n_field x 3 x K doubles, 6.9 GB for smc, and used to be loaded by every worker)
+        _wm = npz_member_memmap(self.path, 'W') if modes_reduce_on() else None
+        self.M = np.asarray(z['M'], float); self.W = np.asarray(z['W'], float) if _wm is None else _wm; self.R = np.asarray(z['R'], float)
+        self.has_popfit_mu = 'popfit_mu_mean' in z.files      # (mu, z) cross-covariance in the file's own mode basis
         n = len(self.source_id)
         if self.M.shape != (n, 3) or self.W.ndim != 3 or self.W.shape[:2] != (n, 3) or self.R.shape != (n, 3, 3):
             raise ValueError(f"{self.path}: bad shapes M {self.M.shape} W {self.W.shape} R {self.R.shape} for {n} sources")

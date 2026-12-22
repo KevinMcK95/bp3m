@@ -241,6 +241,16 @@ def find_jit(flc_path, hdr):
 _CTX = {}   # mast root -> field orbit context (built once per process)
 
 
+def visit_orbit_context(mast, visit):
+    """12-22: field_orbit_context restricted to ONE visit (rootname[:6]): the same scan over the folders named <visit>* only.  An
+    exposure's entries depend on its own visit alone (JIT tables sit in folders of their visit; first_vf / t_in_visit_h are per
+    visit), so its values are those of the whole-field scan, which opened every JIT and FLC of the field in every process."""
+    key = (str(mast), str(visit).lower())
+    if key not in _CTX:
+        _CTX[key] = _scan_orbit_context(str(mast), key[1] + '*', quiet=True)
+    return _CTX[key]
+
+
 def field_orbit_context(mast):
     """Per-field context for the orbit features, mirroring hst_dist_corr/ml/orbit_features.py:
     an index EXPNAME[:8] -> (jit_path, ext) over EVERY *_jit.fits under <mast> (an exposure's ASN_ID often names a
@@ -248,10 +258,14 @@ def field_orbit_context(mast):
     the visit context first_vf (first exposure by EXPSTART of its visit x filter, only if it has a jitter track) and
     t_in_visit_h (hours since the visit's first exposure; 0 without a track).  Cached per process."""
     mast = str(mast)
-    if mast in _CTX: return _CTX[mast]
+    if mast not in _CTX: _CTX[mast] = _scan_orbit_context(mast, '*')
+    return _CTX[mast]
+
+
+def _scan_orbit_context(mast, pat, quiet=False):
     from astropy.io import fits
     jit_idx = {}
-    for jp in sorted(glob.glob(os.path.join(mast, '*', '*_jit.fits'))):
+    for jp in sorted(glob.glob(os.path.join(mast, pat, '*_jit.fits'))):
         try:
             with fits.open(jp, memmap=True) as hd:
                 for i in range(1, len(hd)):
@@ -260,7 +274,7 @@ def field_orbit_context(mast):
         except Exception:
             continue
     rows = []
-    for fp in sorted(glob.glob(os.path.join(mast, '*', '*_flc.fits'))):
+    for fp in sorted(glob.glob(os.path.join(mast, pat, '*_flc.fits'))):
         try:
             h = fits.getheader(fp, 0)
         except Exception:
@@ -278,10 +292,10 @@ def field_orbit_context(mast):
         first = (visit, filt) not in seen_vf; seen_vf.add((visit, filt))
         ctx[root] = dict(first_vf=float(first and has), t_in_visit_h=((t0 - vmin[visit]) * 24.0 if has and np.isfinite(t0) else 0.0))
     n_has = sum(r[4] for r in rows)
-    print(f"  pos_corr orbit context [{os.path.basename(os.path.dirname(os.path.dirname(os.path.dirname(mast))))}]: {len(rows)} FLCs, "
+    if not quiet: print(f"  pos_corr orbit context [{os.path.basename(os.path.dirname(os.path.dirname(os.path.dirname(mast))))}]: {len(rows)} FLCs, "
           f"{len(jit_idx)} exposures indexed from {len(set(v[0] for v in jit_idx.values()))} JIT files, "
           f"{n_has} FLCs with a jitter track ({len(rows) - n_has} without -> orbit terms at 0)", flush=True)
-    _CTX[mast] = (jit_idx, ctx); return _CTX[mast]
+    return jit_idx, ctx
 
 
 # ---------------------------------------------------------------- the applier ----
@@ -358,7 +372,7 @@ class PosCorrBasis:
             if (parent / 'mastDownload' / 'HST').is_dir(): mast = parent / 'mastDownload' / 'HST'; break
         jit, vctx = None, {}
         if mast is not None:
-            jit_idx, ctx = field_orbit_context(mast)
+            jit_idx, ctx = visit_orbit_context(mast, root[:6])          # 12-22: this visit's files only
             hit = jit_idx.get(root[:8]); jit = hit[0] if hit else None; vctx = ctx.get(root, {})
         if jit is None: jit = find_jit(flc, hdr)
         kw = dict(vctx); kw.update(orbit or {})

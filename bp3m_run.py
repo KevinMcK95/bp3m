@@ -1037,15 +1037,22 @@ def _run_indv_one(img_name, run_kw, indv_root, extra_cfg):
     return img_name, err, n_fit, n_astrom, n_det, time.time() - t0
 
 
-def _run_indv_one_rf(img_name, run_kw, indv_root, extra_cfg, gaia_rows=None):
+def _run_indv_one_rf(img_name, run_kw, indv_root, extra_cfg, gaia_rows=None, min_stars=None):
     """12-16 ramfix: _run_indv_one with the image's own rows of the field Gaia table (None: the loader reads the table)."""
     _indv_modes_guard(_INDV_MODES_EXPECT)          # 12-17 modes fix: raise, never fit without the expected field modes
     import bp3m.data_loader_flc as _dlf
     _dlf._GAIA_RAW_OVERRIDE = gaia_rows
+    _dlf._INDV_MIN_STARS = min_stars               # 12-22: not None = the parent loaded no image; the loader raises IndvSkip
+    _new = not (Path(indv_root) / img_name).exists()
     try:
-        return _run_indv_one(img_name, run_kw, indv_root, extra_cfg)
+        _res = _run_indv_one(img_name, run_kw, indv_root, extra_cfg)
+        if _res[1] and _res[1].startswith('IndvSkip:') and _new:      # as before: a dropped image leaves no folder
+            _d = Path(indv_root) / img_name
+            if [p.name for p in _d.iterdir()] == ['processing_log.txt']:
+                (_d / 'processing_log.txt').unlink(); _d.rmdir()
+        return _res
     finally:
-        _dlf._GAIA_RAW_OVERRIDE = None
+        _dlf._GAIA_RAW_OVERRIDE = None; _dlf._INDV_MIN_STARS = None
 
 
 def _mf_resolve_run(output_dir, field, restrict, args):
@@ -1507,12 +1514,22 @@ def main():
         for p in gaia_csv_paths:
             from bp3m.gaia_release import check_stamp as _gr_chk
             _gr_chk(p, 'field Gaia table')
+        if os.environ.get('BP3M_COPY_STREAM', '1') != '0':
+            # 12-20 ps3cs (user OK): the d4k copy is built chunk by chunk (bp3m/gaia_copy_stream.py; same file and sidecar;
+            # gaia_d4k.py unchanged).  BP3M_COPY_STREAM=0: the whole-table build_copy.
+            from bp3m import gaia_copy_stream as _gcs
+            _gcs.install()
         _gm_set_files([_d4k.build_copy(p) for p in gaia_csv_paths])
         from bp3m import gaia_store as _gstore
         if _gstore.enabled():
             # 12-16 store3 (BP3M_GAIA_STORE=1): records + tiles of this run's Gaia tables in the shared store (X: every cone the
             # cross-match reads; C: this run's d4k copies).  A NEW field registers its tables here (built above from local files only).
             from bp3m.gaia_store_build import ensure_field as _gs_ensure
+            if os.environ.get('BP3M_STORE_STREAM_REGISTER', '1') != '0':
+                # 12-18 ps3s: records registered chunk by chunk (bp3m/gaia_store_stream.py; same record; gaia_store_build.py and
+                # so the store key unchanged).  BP3M_STORE_STREAM_REGISTER=0: the whole-table registration.
+                from bp3m import gaia_store_stream as _gss
+                _gss.install()
             _gs_ensure(field, X=sorted(_gaia_dir.glob('*_gaia.csv')), C=[Path(p) for p in _gaia_override()])
     if _gm_cur().zp == 'tpb' and not _gaia_override():
         # 12-02 (user): Gaia DR4 parallax = published - tentative_parallax_bias, through the same corrected-copy override as L21
@@ -1835,7 +1852,10 @@ def main():
         for _tel, _pat in (('HST', '_fl[ct].fits'), ('JWST', '_cal.fits')):
             for _d in sorted(_glob.glob(str(output_dir / field / _tel / 'mastDownload' / _tel / '*'))):
                 _n = Path(_d).name
-                if _restrict is not None and _n not in set(_restrict):
+                # 12-15 seeded retry: BP3M_FIELD_MODES_IMAGES=selected -> the footprints of the production image set
+                # (the download selection), not the --bp3m_images subset, so the cached production modes file is reused
+                _fm_set = (_selected_obsids if os.environ.get('BP3M_FIELD_MODES_IMAGES') == 'selected' else _restrict)
+                if _fm_set is not None and _n not in set(_fm_set):
                     continue
                 _f = sorted(_glob.glob(f'{_d}/{_n}{_pat}'))
                 if _f:
@@ -1862,10 +1882,43 @@ def main():
         # d4k rows inside the image footprints + --gaia_modes_pad_arcsec get modes (the v3 10-29 rule; the full-cone file of
         # smc_gc-ngc_0265 was 13 GB, loaded by every indv worker); without images (Gaia + Euclid / ground) every d4k row, as before.
         from bp3m.pipeline.telescopes import gaia_tables as _tel_tables
+        # 12-18 ps3x (user-approved): finer inducing-grid steps after the existing ones (GD1 3-pointing failed at 1/12: err 2.3e-3,
+        # 235 points).  Set here, not in gaia_d4k.py, so the Gaia store key (code_sha256 of gaia_d4k.py) is unchanged.  The steps are
+        # tried in order and the first passing one is used, so every field that passed before gets the same file; MAX_INDUCING caps.
+        _GR_EXTRA = (1 / 16, 1 / 24, 1 / 32)
+        if tuple(_d4k.GRID_REFINE[-len(_GR_EXTRA):]) != _GR_EXTRA:
+            _d4k.GRID_REFINE = tuple(_d4k.GRID_REFINE) + _GR_EXTRA
         _fm_imgs = _fm_image_files() if _USE_HST else None
-        _modes = _d4k.ensure_field_modes([str(p) for p in _tel_tables(output_dir, field, [Path(p) for p in _gaia_override()])], _cen,
+        _exp0 = os.environ.get('BP3M_EXPECT_FIELD_MODES')
+        if _exp0:
+            # 12-18 ps3x (user-approved): the seeded retry REUSES the field's production modes file as is (1004 / 1067 intent); the
+            # file must exist next to the d4k copies, verify (sha256 of its json), carry the loaded package and the current copies
+            # (md5) and centre.  No modes are built; any mismatch is a hard error.
+            _cps = [Path(os.path.abspath(p)) for p in _tel_tables(output_dir, field, [Path(p) for p in _gaia_override()])]
+            _modes = _cps[0].parent / _exp0
+            _mj = Path(str(_modes) + '.json')
+            if not (_modes.is_file() and _mj.is_file()):
+                raise SystemExit(f'BP3M_EXPECT_FIELD_MODES: production modes file {_modes} (or its json) missing')
+            import json as _json_x
+            _mm = _json_x.loads(_mj.read_text())
+            _pk = _d4k.load()
+            if _mm.get('sha256') != _d4k._sha(_modes):
+                raise SystemExit(f'BP3M_EXPECT_FIELD_MODES: {_modes.name} sha256 differs from its json')
+            if (_mm.get('d4k_package') or {}).get('manifest_sha256') != _pk.manifest_sha256:
+                raise SystemExit(f'BP3M_EXPECT_FIELD_MODES: {_modes.name} built with another d4k package')
+            if sorted(_mm.get('copies_md5') or []) != sorted(_d4k._md5(p) for p in _cps):
+                raise SystemExit(f'BP3M_EXPECT_FIELD_MODES: {_modes.name} built from other d4k copies than this run uses')
+            if [round(float(c), 6) for c in (_mm.get('centre') or [])] != [round(float(c), 6) for c in _cen]:
+                raise SystemExit(f'BP3M_EXPECT_FIELD_MODES: {_modes.name} centre {_mm.get("centre")} != {_cen}')
+            print(f'  BP3M_EXPECT_FIELD_MODES: reusing the production modes file {_modes.name} '
+                  f'({_mm.get("n_sources")} sources, footprint key {_mm.get("footprint_key")}); not rebuilt')
+        else:
+            _modes = _d4k.ensure_field_modes([str(p) for p in _tel_tables(output_dir, field, [Path(p) for p in _gaia_override()])], _cen,
                                          image_files=_fm_imgs or None, half_diag_deg=(_fm_half_diag(_cen) if _fm_imgs else None),
                                          pad_arcsec=args.gaia_modes_pad_arcsec)
+        _exp = os.environ.get('BP3M_EXPECT_FIELD_MODES')
+        if _exp and Path(_modes).name != _exp:      # 12-15 seeded retry: must reuse the production modes file
+            raise SystemExit(f'BP3M_EXPECT_FIELD_MODES: field modes {Path(_modes).name} != production {_exp}')
         _gm_setc(_dc_replace(_gm_cur(), floor='modes', modes=str(Path(_modes).resolve())))
         print(f'  Gaia field modes (d4k field_cov): {Path(_modes).name} -> model {_gm_cur().spec}')
     elif getattr(args, 'gaia_field_modes', False):
@@ -2488,7 +2541,27 @@ def main():
                 _kept = [n for n in _indv_names if (_indv_root / n / 'image_transformations.csv').exists()]
                 _indv_names = [n for n in _indv_names if n not in set(_kept)]
                 print(f"  BP3M_INDV_KEEP_EXISTING: {len(_kept)} image(s) with an existing fit kept as they are (not refitted)")
-            if _defer_load and _indv_names:
+            # 12-22 (user: never read every image first): the parent loads no image data.  Each worker loads its own image and its
+            # own Gaia rows (from the store, or cut from one read of the table by the parent below); an image without usable stars is
+            # dropped by its worker (IndvSkip).  BP3M_INDV_PRELOAD=1: the old whole-list load.  Not with --use_delve (its synthetic
+            # sources are numbered over the loaded images).
+            _lazy = (_defer_load and os.environ.get('BP3M_RAMFIX') == '1' and not args.use_delve
+                     and os.environ.get('BP3M_INDV_PRELOAD') != '1')
+            _lazy_raw = None
+            if _lazy and _indv_names:
+                import bp3m.gaia_store as _gst_lz
+                if not _gst_lz.enabled():
+                    import bp3m.data_loader_flc as _dlf_lz
+                    _dlf_lz._KEEP_GAIA_RAW = True
+                    load_image_data_flc(output_dir, field, pos_err_floor=args.bp3m_pos_err_floor, gaia_csv=gaia_csv_path,
+                                        restrict_images={_indv_names[0]})
+                    _dlf_lz._KEEP_GAIA_RAW = False
+                    _lazy_raw = _dlf_lz._LAST_GAIA_RAW; _dlf_lz._LAST_GAIA_RAW = None
+                    if _lazy_raw['source_id'].duplicated().any():
+                        print('  indv: duplicate source_id rows in the Gaia table -> each worker reads the whole table'); _lazy_raw = None
+                print(f"  indv: {len(_indv_names)} images to fit, none loaded in advance (Gaia rows per image from "
+                      f"{'the store' if _gst_lz.enabled() else 'one read of the field table'})")
+            if _defer_load and _indv_names and not _lazy:
                 # full data load ONLY for images that will be fitted; same cuts as the old discovery
                 import bp3m.data_loader_flc as _dlf_rf
                 _dlf_rf._KEEP_GAIA_RAW = os.environ.get('BP3M_RAMFIX') == '1'   # 12-16 ramfix
@@ -2533,6 +2606,10 @@ def main():
                 import gc as _gc_rf
                 _gc_rf.collect()
                 from bp3m import file_hash as _fh_rf
+                from bp3m.gaia_model import current as _gm_cur_rf
+                _modes_rf = _gm_cur_rf().modes
+                if _modes_rf and _modes_rf != 'none' and Path(_modes_rf).is_file():
+                    _fh_rf.md5(_modes_rf)          # 12-22: FieldModes records the md5; only the sha256 was cached -> every worker re-read the file
                 os.environ[_fh_rf.ENV] = _fh_rf.export_env()      # workers reuse the parent's file digests
 
             from datetime import datetime as _dt
@@ -2546,14 +2623,42 @@ def main():
             print(f"Start: {_dt.now():%Y-%m-%d %H:%M:%S}")
             print("─"*50, flush=True)
 
-            _n_ok, _n_fail, _n_done = 0, 0, 0
+            _n_ok, _n_fail, _n_done, _n_skip = 0, 0, 0, 0
+
+            def _rows_for(_n):
+                """Gaia rows of one image: the parent's cut (preload), a cut of the table read once (lazy), or None (store / table)."""
+                if _lazy_raw is None:
+                    return (_rf_rows or {}).get(_n)
+                import pandas as _pd_lz
+                from bp3m import match_files as _mf_lz
+                try:
+                    _m = _pd_lz.read_csv(_mf_lz.path(output_dir / field / 'HST' / 'mastDownload' / 'HST' / _n, 'matched'),
+                                         usecols=['gaia_source_id'], dtype={'gaia_source_id': np.int64})
+                except ValueError:                 # old file with float ids: the worker reads the same table itself
+                    print(f'  {_n}: matched ids are not integers -> its worker reads the whole Gaia table'); return None
+                return _lazy_raw[_lazy_raw['source_id'].isin(_m['gaia_source_id'])]
+
+            def _tag_of(_n):
+                if _n in _imgs_all or not _lazy:
+                    return _imgs_all.get(_n, {})
+                from astropy.io import fits as _fits_lz
+                from bp3m.data_loader_flc import _get_filter as _gf_lz
+                try:
+                    _h = _fits_lz.getheader(str(output_dir / field / 'HST' / 'mastDownload' / 'HST' / _n / f'{_n}_flc.fits'), 0)
+                    return {'filter': _gf_lz(_h), 'instrument': str(_h.get('INSTRUME', '')).strip(), 'detector': str(_h.get('DETECTOR', '')).strip()}
+                except Exception:
+                    return {}
+            _min_lz = max(int(args.bp3m_min_stars or 0), 0) if _lazy else None
 
             def _indv_report(_res):
                 _img_r, _err, _n_fit, _n_astrom, _n_det, _dt_s = _res
-                _im = _imgs_all.get(_img_r, {})
+                _im = _tag_of(_img_r)
                 _tag = "/".join(str(_im.get(_k) or '?')
                                 for _k in ('instrument', 'detector', 'filter'))
                 _ts = _dt.now().strftime('%Y-%m-%d %H:%M:%S')
+                if _err and _err.startswith('IndvSkip:'):
+                    print(f"  [{_ts}] {_img_r} ({_n_done}/{_n_total}) {_tag}  dropped: {_err[10:]}", flush=True)
+                    return None
                 if _err:
                     print(f"  [{_ts}] {_img_r} ({_n_done}/{_n_total}) {_tag}  "
                           f"FAILED: {_err} — see {_img_r}/processing_log.txt",
@@ -2586,7 +2691,7 @@ def main():
                                       dict(os.environ), _indv_modes_expect())) as _ex:     # 12-17 modes fix
                         _futs = {_ex.submit(_run_indv_one_rf, _img, _run_kw,
                                             _indv_root,
-                                            _cfg_map[_img], (_rf_rows or {}).get(_img)): _img
+                                            _cfg_map[_img], _rows_for(_img), _min_lz): _img
                                  for _img in _batch}
                         for _fut in as_completed(_futs):
                             try:
@@ -2599,7 +2704,10 @@ def main():
                                 _ex.shutdown(wait=True, cancel_futures=True)
                                 raise SystemExit(f'indv worker for {_res[0]}: {_res[1]} (no image of this run is valid)')
                             _n_done += 1
-                            if _indv_report(_res):
+                            _r1 = _indv_report(_res)
+                            if _r1 is None:
+                                _n_skip += 1
+                            elif _r1:
                                 _n_ok += 1
                             else:
                                 _n_fail += 1
@@ -2607,16 +2715,19 @@ def main():
                 globals()['_INDV_MODES_EXPECT'] = _indv_modes_expect()      # 12-17 modes fix: same guard in the serial path
                 for _img in _indv_names:
                     _res = _run_indv_one_rf(_img, _run_kw, _indv_root,
-                                            _cfg_map[_img], (_rf_rows or {}).get(_img))
+                                            _cfg_map[_img], _rows_for(_img), _min_lz)
                     _n_done += 1
-                    if _indv_report(_res):
+                    _r1 = _indv_report(_res)
+                    if _r1 is None:
+                        _n_skip += 1
+                    elif _r1:
                         _n_ok += 1
                     else:
                         _n_fail += 1
 
             print("─"*50)
             print(f"End: {_dt.now():%Y-%m-%d %H:%M:%S}")
-            print(f"\nIndividual fitting complete: {_n_ok} succeeded, {_n_fail} failed")
+            print(f"\nIndividual fitting complete: {_n_ok} succeeded, {_n_fail} failed" + (f", {_n_skip} dropped (no usable Gaia stars or < --bp3m_min_stars)" if _n_skip else ""))
             # one file per table per field for the GDC work (refit AND cached images)
             try:
                 from bp3m.pipeline.residual_export import consolidate_field as _consolidate

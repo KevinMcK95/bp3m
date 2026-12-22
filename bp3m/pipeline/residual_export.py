@@ -369,7 +369,53 @@ def flatten_record(rec: dict) -> dict:
     return row
 
 
-def consolidate_field(field_name: str, data_root, indv_root=None, log=print) -> dict:
+def _read_part(root, i, key):
+    """One image's rows of one field table, read exactly as consolidate_field always has (None: no file)."""
+    d = root / i
+    if key == 'images':
+        return pd.DataFrame([flatten_record(json.loads((d / IMAGE_FILE).read_text()))])
+    f = d / (LABEL_FILE if key == 'stage1' else HDR_FILE)
+    return pd.read_csv(f, dtype={'gaia_id': np.int64}, low_memory=False) if f.exists() else None
+
+
+def _stream_table(root, redo, key, sel, tmp):
+    """12-18 (streaming consolidation, RAM fix): the same file as pd.concat(parts).to_csv(tmp) without holding the table.
+    Pass 1 reads each part once for its columns / dtypes only; the target schema is pd.concat of the ZERO-ROW parts (pandas 3:
+    concat dtypes depend on the parts' dtypes and missing columns only, never on values or row counts, so this is the concat's
+    own schema).  Pass 2 re-reads each part, casts it through pd.concat([target0, part]) (the concat's own casting) and appends
+    it to one gzip stream; in_selection is added per part under the old rule (any rows at all and a selection).  Peak = one
+    part.  Returns the row count."""
+    import gzip
+    zero, n = [], 0
+    for i in redo:
+        p = _read_part(root, i, key)
+        if p is not None:
+            zero.append(p.iloc[:0].copy()); n += len(p)      # 12-19 ps3c: .copy() -- a zero-row iloc slice is a VIEW that kept every part's data alive through pass 1 (1131: > 12 GB on legacy_bulge_00)
+        del p
+    if not zero:
+        pd.DataFrame().to_csv(tmp, index=False)
+        return 0
+    t0 = pd.concat(zero, ignore_index=True); del zero
+    with gzip.open(tmp, 'wt', encoding='utf-8', newline='') as fh:
+        if n == 0:
+            t0.to_csv(fh, index=False)
+            return 0
+        first = True
+        for i in redo:
+            p = _read_part(root, i, key)
+            if p is None:
+                continue
+            p = pd.concat([t0, p], ignore_index=True)
+            if sel is not None:
+                p['in_selection'] = p['image'].astype(str).isin(sel)
+            if len(p) or first:
+                p.to_csv(fh, index=False, header=first); first = False
+            del p
+    return n
+
+
+def consolidate_field(field_name: str, data_root, indv_root=None, log=print, out_root=None) -> dict:
+    # 12-18 ps3y: out_root (default indv root) for outputs + previous manifest; a full rebuild streams (_stream_table)
     """Gather every CURRENT per-image export of a field into one file per table (+ manifest), so the GDC
     work reads three files per field instead of three per image (2026-10-02).
 
@@ -394,23 +440,29 @@ def consolidate_field(field_name: str, data_root, indv_root=None, log=print) -> 
         sel = set(json.loads((Path(data_root) / field_name / 'HST' / f'{field_name}_selected_obsids.json').read_text()))
     except Exception:
         sel = None
+    out = Path(out_root) if out_root else root          # 12-18: outputs (and the previous manifest) may go elsewhere (tests)
     old_man = {}
     try:
-        old_man = json.loads((root / MANIFEST).read_text())
+        old_man = json.loads((out / MANIFEST).read_text())
         if int(old_man.get('label_version', 0)) != LABEL_VERSION:
             old_man = {}
     except Exception:
         old_man = {}
     keep = {i for i, t in cur.items() if old_man.get('images', {}).get(i) == t}
-    if keep and not all((root / f).exists() for f in FIELD_FILES.values()):
+    if keep and not all((out / f).exists() for f in FIELD_FILES.values()):
         keep = set()
     redo = [i for i in cur if i not in keep]
     tables = {}
     for key, fname in FIELD_FILES.items():
+        if not keep:
+            # 12-18 streaming (RAM fix): a full rebuild never holds a table (legacy_bulge_00: 10 M stage-1 rows, 25 GB)
+            tmp = out / (fname + '.tmp.gz')
+            tables[key] = _stream_table(root, redo, key, sel, tmp); tmp.replace(out / fname)
+            continue
         parts = []
         if keep:
             try:
-                old = pd.read_csv(root / fname, dtype={'gaia_id': np.int64} if key != 'images' else None, low_memory=False)
+                old = pd.read_csv(out / fname, dtype={'gaia_id': np.int64} if key != 'images' else None, low_memory=False)
             except pd.errors.EmptyDataError:
                 # a previous consolidation with zero rows (e.g. no header-frame rows in a 3-star field) leaves an
                 # empty gzip; nothing to carry over (2026-10-06: 12 fields failed here on every backlog pass)
@@ -428,16 +480,17 @@ def consolidate_field(field_name: str, data_root, indv_root=None, log=print) -> 
         df = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
         if len(df) and sel is not None:
             df['in_selection'] = df['image'].astype(str).isin(sel)
-        tables[key] = df
-        tmp = root / (fname + '.tmp.gz')
-        df.to_csv(tmp, index=False); tmp.replace(root / fname)
+        tables[key] = len(df)
+        tmp = out / (fname + '.tmp.gz')
+        df.to_csv(tmp, index=False); tmp.replace(out / fname)
+        del df, parts
     man = {'field': field_name, 'label_version': LABEL_VERSION, 'built': time.strftime('%Y-%m-%d %H:%M:%S'),
            'images': cur, 'stale_or_missing_export': stale,
-           'n_rows': {k: int(len(v)) for k, v in tables.items()}, 'files': FIELD_FILES}
-    tmp = root / (MANIFEST + '.tmp'); tmp.write_text(json.dumps(man, indent=1)); tmp.replace(root / MANIFEST)
+           'n_rows': {k: int(v) for k, v in tables.items()}, 'files': FIELD_FILES}
+    tmp = out / (MANIFEST + '.tmp'); tmp.write_text(json.dumps(man, indent=1)); tmp.replace(out / MANIFEST)
     log(f"  GDC export consolidated: {field_name} {len(cur)} images ({len(redo)} re-read, {len(keep)} carried over"
         f"{', ' + str(len(stale)) + ' without a current export' if stale else ''}); rows stage-1 "
-        f"{man['n_rows']['stage1']}, header-frame {man['n_rows']['hdr']} -> {root} ({time.time() - t0:.0f}s)")
+        f"{man['n_rows']['stage1']}, header-frame {man['n_rows']['hdr']} -> {out} ({time.time() - t0:.0f}s)")
     return man
 
 

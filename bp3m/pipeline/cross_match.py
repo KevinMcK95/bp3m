@@ -213,6 +213,9 @@ def _xmatch_cache_status(hst_root: Path, params_meta: dict
         if st == 'skipped' and 'trailed exposure' in str(saved.get('reason', '')):
             # trailed images are matched since 2026-10-02 (flag only); re-judge old skips
             return 'run', 'previously skipped as trailed (now flag-only)'
+        if st == 'failed' and hst_root.name in __import__('bp3m.pipeline.xmatch_seed_retry', fromlist=['seed_list']).seed_list():
+            # 12-15 seeded retry (BP3M_XMATCH_SEED_LIST): re-run a listed failed image seeded with its own old solution
+            return 'run', 'previously failed; seeded retry from its old solution (BP3M_XMATCH_SEED_LIST)'
         if st == 'failed' and os.environ.get('BP3M_XMATCH_RETRY_FAILED') == '1':
             # --retry_failed_xmatch (2026-10-06): re-run only failed images (very-wide third attempt)
             return 'run', 'previously failed; retry requested'
@@ -283,24 +286,11 @@ def _gaia_subset_for_image(image_path, gaia_df, margin_arcsec: float = GAIA_SUBS
     7e6-row bulge catalogue = tens of GB, user 2026-10-07); a 63" NIRCam or 3.4' ACS frame needs a few hundred
     rows.  Falls back to the full table if the header cannot be parsed."""
     try:
-        from astropy.io import fits as _fits
-        ra_c, dec_c, rad = [], [], 0.0
-        with _fits.open(image_path, memmap=True) as hd:
-            scis = [h for h in hd if h.name.upper() == 'SCI' and h.header.get('NAXIS', 0) == 2] or [hd[1]]
-            for h in scis:
-                hh = h.header
-                nx, ny = float(hh['NAXIS1']), float(hh['NAXIS2'])
-                cd = np.array([[hh.get('CD1_1', hh.get('CDELT1', 0.0) * hh.get('PC1_1', 1.0)), hh.get('CD1_2', hh.get('CDELT1', 0.0) * hh.get('PC1_2', 0.0))],
-                               [hh.get('CD2_1', hh.get('CDELT2', 0.0) * hh.get('PC2_1', 0.0)), hh.get('CD2_2', hh.get('CDELT2', 0.0) * hh.get('PC2_2', 1.0))]], float)
-                crpix = np.array([hh.get('CRPIX1', nx / 2), hh.get('CRPIX2', ny / 2)], float)
-                corners = np.array([[0.5, 0.5], [nx + 0.5, 0.5], [0.5, ny + 0.5], [nx + 0.5, ny + 0.5]]) - crpix
-                off = corners @ cd.T                                   # deg in the tangent plane about CRVAL
-                ra0, dec0 = float(hh['CRVAL1']), float(hh['CRVAL2'])
-                ra_c.append(ra0 + float(off[:, 0].mean()) / max(np.cos(np.radians(dec0)), 1e-6)); dec_c.append(dec0 + float(off[:, 1].mean()))
-                rad = max(rad, float(np.hypot(off[:, 0] - off[:, 0].mean(), off[:, 1] - off[:, 1].mean()).max()))
-        ra_m, dec_m = float(np.mean(ra_c)), float(np.mean(dec_c))
-        if len(ra_c) > 1:       # two-chip images: radius about the common centre
-            rad += float(max(np.hypot((np.array(ra_c) - ra_m) * np.cos(np.radians(dec_m)), np.array(dec_c) - dec_m)))
+        # 12-18 ps3fp (user-approved GOODSS fix): the same disc from bp3m.gaia_store._disc_base (verbatim header arithmetic,
+        # _disc_base_from_hdul; per-image cache written by the footprint pass, fadvise read otherwise) instead of a second / third
+        # serial memmap walk of every FLC.  An unparsable header still raises -> the whole table, as before.
+        from bp3m import gaia_store as _gst
+        ra_m, dec_m, rad = _gst._disc_base(image_path)
         r_deg = rad + margin_arcsec / 3600.0
         if tree is not None:          # unit-vector KD-tree built once per field: ms per image instead of 0.3-0.7 s on 1.8e6 rows
             c = np.array([np.cos(np.radians(dec_m)) * np.cos(np.radians(ra_m)), np.cos(np.radians(dec_m)) * np.sin(np.radians(ra_m)), np.sin(np.radians(dec_m))])
@@ -399,6 +389,26 @@ def _match_one(args):
             field_fill=kwargs.get('field_fill', None),
         )
         _off = kwargs.get('discovery_max_offset', 50)
+        from bp3m.pipeline import xmatch_seed_retry as _sr
+        if _sr.is_seeded(name) and _kt['status'].exists() and json.loads(_kt['status'].read_text()).get('status') == 'failed':
+            # 12-15 seeded retry: ONE attempt seeded with the image's own old solution, production gates unchanged; the failed
+            # attempt's keyed status / log are copied to *.pre_seedretry_1215 first (this key's files are then rewritten)
+            _bk = _sr.backup_failed(root_final, _kt)
+            for _w in ('status', 'matched', 'transformation'):
+                _mf.mark_created(_kt[_w])          # BP3M_REQUIRE_CACHED: this process owns this image's keyed files now
+            _ok, _note = _sr.run_seeded(hst_dict, gaia_df, _psi_kw, root, name)
+            _note['backups'] = _bk
+            if _ok:
+                _install_keyed(work, root_final, _kt)
+                _write_xmatch_status(root_final, 'success', params_meta, n_matched=_note['n_matched'])
+            else:
+                _write_xmatch_status(root_final, 'failed', params_meta,
+                                     reason=f"seeded retry (12-15) failed: {_note.get('result')}")
+                _keep_log(work, root_final, _kt)
+            _st = json.loads(_kt['status'].read_text()); _st['seed_retry'] = _note
+            _kt['status'].write_text(json.dumps(_st, indent=2, default=str))
+            print(f"  seed retry {name}: {_note.get('result')} (agree {_note.get('agree_px')} px, n={_note.get('n_matched', 0)})")
+            return name, (_note['n_matched'] if _ok else 0), None
         process_single_image(hst_dict, gaia_df, discovery_max_offset=_off, **_psi_kw)
         post_mtime = out.stat().st_mtime if out.exists() else None
         file_updated = post_mtime is not None and post_mtime != pre_mtime
@@ -854,7 +864,8 @@ def run_cross_match(
             # rewritten in place (failed-retry / unreadable status)
             from bp3m import match_files as _mf
             _kt = _mf.keyed_target(root, params_meta_img)
-            if os.environ.get('BP3M_REQUIRE_CACHED') == '1' and (_kt['matched'].exists() or _kt['status'].exists()):
+            _seeded = __import__('bp3m.pipeline.xmatch_seed_retry', fromlist=['is_seeded']).is_seeded(name) and 'seeded retry' in reason
+            if os.environ.get('BP3M_REQUIRE_CACHED') == '1' and (_kt['matched'].exists() or _kt['status'].exists()) and not _seeded:
                 raise RuntimeError(f"BP3M_REQUIRE_CACHED: {name} would be re-matched ({reason}) -- refusing to rewrite "
                                    f"{_kt['matched'].name}")
 

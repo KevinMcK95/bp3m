@@ -437,28 +437,88 @@ def copy_of_cone_record(field: str, copy):
 
 
 # ── footprints of HST images / Euclid exposures ─────────────────────────────────────────────────────────────────────────────────
+# ── 12-18 footprint pass fix (a)+(b)+(c): same disc arithmetic, cheaper header reads, persistent cache, threads ─────────────────────
+# (a) the FLC is opened through our own file object with POSIX_FADV_RANDOM: astropy still walks every HDU header (same SCI selection),
+#     but the kernel no longer reads ahead MBs of pixel data on each seek (GOODSS_field 12-17: ~14 MB read per 168 MB FLC, ~2 images/s).
+# (b) per-image cache of the margin-free disc (ra, dec, r) keyed by realpath + size + mtime_ns + IMAGE_DISC_VERSION under
+#     $BP3M_IMAGE_DISC_CACHE (default $BP3M_HOME/cache/image_disc; no cache when neither is set); the margin is applied after the cache
+#     with the same arithmetic, so a cached disc is bitwise the computed one.  None (unparsable header) is never cached.
+# (c) images_footprint computes the discs with a thread pool (BP3M_IMAGE_DISC_THREADS, default 8); order and the first-failure
+#     message are those of the serial loop.
+IMAGE_DISC_VERSION = 1
+
+
+def _disc_base_from_hdul(hd):
+    ra_c, dec_c, rad = [], [], 0.0
+    scis = [h for h in hd if h.name.upper() == 'SCI' and h.header.get('NAXIS', 0) == 2] or [hd[1]]
+    for h in scis:
+        hh = h.header
+        nx, ny = float(hh['NAXIS1']), float(hh['NAXIS2'])
+        cd = np.array([[hh.get('CD1_1', hh.get('CDELT1', 0.0) * hh.get('PC1_1', 1.0)), hh.get('CD1_2', hh.get('CDELT1', 0.0) * hh.get('PC1_2', 0.0))],
+                       [hh.get('CD2_1', hh.get('CDELT2', 0.0) * hh.get('PC2_1', 0.0)), hh.get('CD2_2', hh.get('CDELT2', 0.0) * hh.get('PC2_2', 1.0))]], float)
+        crpix = np.array([hh.get('CRPIX1', nx / 2), hh.get('CRPIX2', ny / 2)], float)
+        corners = np.array([[0.5, 0.5], [nx + 0.5, 0.5], [0.5, ny + 0.5], [nx + 0.5, ny + 0.5]]) - crpix
+        off = corners @ cd.T
+        ra0, dec0 = float(hh['CRVAL1']), float(hh['CRVAL2'])
+        ra_c.append(ra0 + float(off[:, 0].mean()) / max(np.cos(np.radians(dec0)), 1e-6)); dec_c.append(dec0 + float(off[:, 1].mean()))
+        rad = max(rad, float(np.hypot(off[:, 0] - off[:, 0].mean(), off[:, 1] - off[:, 1].mean()).max()))
+    ra_m, dec_m = float(np.mean(ra_c)), float(np.mean(dec_c))
+    if len(ra_c) > 1:
+        rad += float(max(np.hypot((np.array(ra_c) - ra_m) * np.cos(np.radians(dec_m)), np.array(dec_c) - dec_m)))
+    return ra_m, dec_m, rad
+
+
+def _disc_cache_dir():
+    d = os.environ.get('BP3M_IMAGE_DISC_CACHE') or (os.path.join(os.environ['BP3M_HOME'], 'cache', 'image_disc')
+                                                      if os.environ.get('BP3M_HOME') else None)
+    return Path(d) if d else None
+
+
+def _disc_cache_file(image_path):
+    d = _disc_cache_dir()
+    if d is None:
+        return None, None
+    rp = os.path.realpath(image_path)
+    st = os.stat(rp)
+    key = f'{rp}|{st.st_size}|{st.st_mtime_ns}|v{IMAGE_DISC_VERSION}'
+    h = hashlib.sha1(key.encode()).hexdigest()
+    return d / h[:2] / f'{h}.json', key
+
+
+def _disc_base(image_path):
+    """(ra_m, dec_m, rad) without margin, cached; raises on an unparsable header."""
+    cf, key = _disc_cache_file(image_path)
+    if cf is not None and cf.is_file():
+        try:
+            r = json.loads(cf.read_text())
+            if r.get('key') == key:
+                return float(r['ra']), float(r['dec']), float(r['rad'])
+        except Exception:
+            pass
+    from astropy.io import fits as _fits
+    with open(image_path, 'rb') as fo:
+        try:
+            os.posix_fadvise(fo.fileno(), 0, 0, os.POSIX_FADV_RANDOM)
+        except (AttributeError, OSError):
+            pass
+        with _fits.open(fo, memmap=False, lazy_load_hdus=True) as hd:
+            b = _disc_base_from_hdul(hd)
+    if cf is not None and all(np.isfinite(b)):
+        try:
+            cf.parent.mkdir(parents=True, exist_ok=True)
+            tmp = cf.with_name(cf.name + f'.{os.getpid()}.{id(b)}')
+            tmp.write_text(json.dumps({'key': key, 'ra': b[0], 'dec': b[1], 'rad': b[2]}))
+            os.replace(tmp, cf)
+        except OSError:
+            pass
+    return b
+
+
 def image_disc(image_path, margin_arcsec: float):
     """(ra, dec, r_deg) of an image as bp3m.pipeline.cross_match._gaia_subset_for_image computes it (same header arithmetic);
-    None if the header cannot be parsed (the consumer then needs the whole table)."""
+    None if the header cannot be parsed (the consumer then needs the whole table).  12-18: cached / fadvise read (see above)."""
     try:
-        from astropy.io import fits as _fits
-        ra_c, dec_c, rad = [], [], 0.0
-        with _fits.open(image_path, memmap=True) as hd:
-            scis = [h for h in hd if h.name.upper() == 'SCI' and h.header.get('NAXIS', 0) == 2] or [hd[1]]
-            for h in scis:
-                hh = h.header
-                nx, ny = float(hh['NAXIS1']), float(hh['NAXIS2'])
-                cd = np.array([[hh.get('CD1_1', hh.get('CDELT1', 0.0) * hh.get('PC1_1', 1.0)), hh.get('CD1_2', hh.get('CDELT1', 0.0) * hh.get('PC1_2', 0.0))],
-                               [hh.get('CD2_1', hh.get('CDELT2', 0.0) * hh.get('PC2_1', 0.0)), hh.get('CD2_2', hh.get('CDELT2', 0.0) * hh.get('PC2_2', 1.0))]], float)
-                crpix = np.array([hh.get('CRPIX1', nx / 2), hh.get('CRPIX2', ny / 2)], float)
-                corners = np.array([[0.5, 0.5], [nx + 0.5, 0.5], [0.5, ny + 0.5], [nx + 0.5, ny + 0.5]]) - crpix
-                off = corners @ cd.T
-                ra0, dec0 = float(hh['CRVAL1']), float(hh['CRVAL2'])
-                ra_c.append(ra0 + float(off[:, 0].mean()) / max(np.cos(np.radians(dec0)), 1e-6)); dec_c.append(dec0 + float(off[:, 1].mean()))
-                rad = max(rad, float(np.hypot(off[:, 0] - off[:, 0].mean(), off[:, 1] - off[:, 1].mean()).max()))
-        ra_m, dec_m = float(np.mean(ra_c)), float(np.mean(dec_c))
-        if len(ra_c) > 1:
-            rad += float(max(np.hypot((np.array(ra_c) - ra_m) * np.cos(np.radians(dec_m)), np.array(dec_c) - dec_m)))
+        ra_m, dec_m, rad = _disc_base(image_path)
         if not (np.isfinite(ra_m) and np.isfinite(dec_m) and np.isfinite(rad)):
             return None
         # the subset's flat-sky separation (hypot(dra cos dec_m, ddec)) can exceed the great circle by ~r^2: + 1 % margin
@@ -467,11 +527,31 @@ def image_disc(image_path, margin_arcsec: float):
         return None
 
 
+def image_disc_reference(image_path, margin_arcsec: float):
+    """The pre-12-18 image_disc, verbatim (memmap open, default readahead, no cache): identity tests only."""
+    try:
+        from astropy.io import fits as _fits
+        with _fits.open(image_path, memmap=True) as hd:
+            ra_m, dec_m, rad = _disc_base_from_hdul(hd)
+        if not (np.isfinite(ra_m) and np.isfinite(dec_m) and np.isfinite(rad)):
+            return None
+        return ra_m, dec_m, (rad + margin_arcsec / 3600.0) * 1.01
+    except Exception:
+        return None
+
+
 def images_footprint(image_paths, margin_arcsec: float):
     """Footprint of HST images (discs as the cross-match subset), or None if any header fails (whole table then)."""
+    image_paths = list(image_paths)
+    nt = max(1, int(os.environ.get('BP3M_IMAGE_DISC_THREADS', '8')))
+    if nt > 1 and len(image_paths) > 1:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(min(nt, len(image_paths))) as ex:
+            res = list(ex.map(lambda p: image_disc(p, margin_arcsec), image_paths))
+    else:
+        res = [image_disc(p, margin_arcsec) for p in image_paths]
     discs = []
-    for p in image_paths:
-        d = image_disc(p, margin_arcsec)
+    for p, d in zip(image_paths, res):
         if d is None:
             print(f"  gaia store: no footprint for {p} (header): the whole table is read", flush=True)
             return None
