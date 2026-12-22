@@ -838,7 +838,8 @@ def _fp_key(polys) -> str:
 def _extended(npz) -> Path:
     """12-22: BP3M_MODES_EXT=1 -> the extended copy <stem>_ext1.npz of a cached mode file (bp3m.gaia_modes_extend: added sources in the
     same basis, old rows bit-identical, covariance error < 1 %) when it lies beside it and its sidecar hash holds; else the file."""
-    e = Path(npz).with_name(Path(npz).stem + '_ext1.npz')
+    e = Path(npz).with_name(Path(npz).stem + '_ext1.npz'); e2 = Path(npz).with_name(Path(npz).stem + '_ext2.npz')
+    e = e2 if e2.exists() else e          # 12-22: _ext2 = the _ext1 sources + those of re-matched images
     if os.environ.get('BP3M_MODES_EXT') != '1' or not e.exists():
         return Path(npz)
     if json.loads(Path(str(e) + '.json').read_text()).get('sha256') != _sha(e):

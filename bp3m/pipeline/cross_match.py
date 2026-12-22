@@ -825,7 +825,12 @@ def run_cross_match(
         # 11-29b: a failure is a HARD error (it was printed and the run went on without group completion: a silent
         # fallback).  The pass is skipped only when disabled explicitly (--no_xmatch_group_pass), which is recorded
         # (keyed status 'group_pass_enabled', run_config 'xmatch_group_pass').
-        return run_group_pass(
+        from . import xmatch_drift as _xd
+        _n_drift = 0
+        if _xd.enabled():          # 12-22 (opt-in BP3M_XMATCH_DRIFT=1): images whose pointing drifted from the header position
+            _n_drift = _xd.run_drift_pass(folders, gaia_df, _kw, lambda m: dict(params_meta, gdc_id=catalog_gdc_id(m.catalog)),
+                                          n_processes=n_processes)[1]
+        return _n_drift + run_group_pass(
             folders, gaia_df, _kw,
             lambda m: dict(params_meta, gdc_id=catalog_gdc_id(m.catalog)), dict(params_meta),
             n_processes=n_processes, force=force_group_pass,
