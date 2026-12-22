@@ -500,7 +500,13 @@ def load_master_v2(
 
     source_records: list[dict] = []
 
-    for row_i, row in master.iterrows():
+    # 12-22: plain per-row dicts of the columns the loop reads (iterrows built a Series over every column for each source)
+    _loop_cols = [c for c in dict.fromkeys(['dec_xmatch', 'det_chi2', 'has_gaia_match', 'n_detect_fit', 'outlier_images', 'parallax_xmatch', 'pass2_hst_indices', 'pmdec_xmatch', 'pmra_xmatch', 'ra_xmatch', 'sigma_pmra_xmatch'] + list(hst_idx_cols)
+                                           + ["mag_wmean_F606W", "mag_wmean_F475W", "mag_wmean_F435W", "mag_wmean_F814W", "mag_wmean_F555W"])
+                  if c in master.columns]
+    _loop_vals = [master[c].tolist() for c in _loop_cols]
+    for row_i, _vals in enumerate(zip(*_loop_vals)):
+        row = dict(zip(_loop_cols, _vals))
         # Select detection set: pass2_hst_indices supersedes hst_indices_*
         pass2 = _parse_detections_column(row.get("pass2_hst_indices", ""))
         if pass2:

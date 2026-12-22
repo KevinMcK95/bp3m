@@ -777,6 +777,18 @@ def _fp_key(polys) -> str:
     return footprint_key(polys)
 
 
+def _extended(npz) -> Path:
+    """12-22: BP3M_MODES_EXT=1 -> the extended copy <stem>_ext1.npz of a cached mode file (bp3m.gaia_modes_extend: added sources in the
+    same basis, old rows bit-identical, covariance error < 1 %) when it lies beside it and its sidecar hash holds; else the file."""
+    e = Path(npz).with_name(Path(npz).stem + '_ext1.npz')
+    if os.environ.get('BP3M_MODES_EXT') != '1' or not e.exists():
+        return Path(npz)
+    if json.loads(Path(str(e) + '.json').read_text()).get('sha256') != _sha(e):
+        raise D4KError(f'{e.name}: sidecar hash does not match the file')
+    print(f'  Gaia field modes: extended file {e.name}', flush=True)
+    return e
+
+
 def ensure_field_modes(copies, centre, out_dir=None, verbose=True, image_files=None, half_diag_deg=None, pad_arcsec=20.0) -> Path:
     """12-13: with `image_files` the modes cover only the d4k rows inside the image footprints + pad_arcsec (the v3 10-29 rule:
     bp3m.gaia_modes.image_footprints / drop_stray_footprints / in_footprints); the footprint key and pad are part of the cache key
@@ -798,5 +810,5 @@ def ensure_field_modes(copies, centre, out_dir=None, verbose=True, image_files=N
     if out.exists() and Path(str(out) + '.json').exists():
         meta = json.loads(Path(str(out) + '.json').read_text())
         if meta.get('sha256') == _sha(out):
-            return out
+            return _extended(out)
     return build_field_modes(copies, centre, out, verbose=verbose, footprints=polys, pad_arcsec=(float(pad_arcsec) if polys else None))
