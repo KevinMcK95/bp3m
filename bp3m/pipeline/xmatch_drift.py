@@ -23,6 +23,8 @@ MIN_DET = 40
 SIB_MIN = 40              # matches a sibling needs to lend its rotation / scale
 HALF_SIB, HALF_NOSIB = 900, 1500          # px
 PEAK_MIN, PEAK_RATIO = 30, 5.0            # peak pair count, and ratio to the next peak
+MAX_PAIRS = 1.5e9                          # detection x Gaia pairs of one SHIFT search; above it both lists keep their brightest
+                                           # (never fewer than 5000 each; the match itself always uses all)
 MIN_NEW, GAIN, MAX_RESID_PX = 40, 5.0, 0.6
 
 
@@ -40,32 +42,61 @@ def accept(n_old: int, n_new: int, resid_px: float) -> bool:
     return bool(n_new >= MIN_NEW and n_new > GAIN * max(n_old, 1) and np.isfinite(resid_px) and resid_px < MAX_RESID_PX)
 
 
-def shift_search(h, g, M, t, half: int):
-    """Shift (px) added to t that best maps detections h (relative to the reference pixel) onto Gaia g: (shift, peak, next peak)."""
+def shift_search(h, g, M, t, half: int, block: int = 0):
+    """Shift (px) added to t that best maps detections h (relative to the reference pixel) onto Gaia g: (shift, peak, next peak).
+    Two passes over blocks of detections (histogram, then the pairs at the peak): no pair list is held, so dense fields stay small."""
     from scipy.ndimage import uniform_filter
     G0 = np.asarray(h) @ np.asarray(M).T + np.asarray(t); g = np.asarray(g, float)
-    b = np.arange(-half, half + 1.0); H = np.zeros((2 * half, 2 * half)); keep = []
-    for i in range(0, len(G0), 500):                       # blocks: bounded memory in dense fields
-        dx = (g[:, 0][:, None] - G0[i:i + 500, 0]).ravel(); dy = (g[:, 1][:, None] - G0[i:i + 500, 1]).ravel()
-        k = (np.abs(dx) < half) & (np.abs(dy) < half)
-        H += np.histogram2d(dx[k], dy[k], [b, b])[0]; keep.append((dx[k].astype('f4'), dy[k].astype('f4')))
-    if not keep:
+    if len(g):
+        lo, hi = (G0.min(0) - half, G0.max(0) + half) if len(G0) else (0, 0)
+        g = g[np.all((g > lo) & (g < hi), axis=1)]
+    if not len(g) or not len(G0):
         return np.zeros(2), 0.0, 0.0
+    block = block or max(1, int(4e6 // len(g)))
+    b = np.arange(-half, half + 1.0); H = np.zeros((2 * half, 2 * half))
+    def pairs(i):
+        return (g[:, 0][:, None] - G0[i:i + block, 0]).ravel(), (g[:, 1][:, None] - G0[i:i + block, 1]).ravel()
+    for i in range(0, len(G0), block):
+        dx, dy = pairs(i); k = (np.abs(dx) < half) & (np.abs(dy) < half)
+        H += np.histogram2d(dx[k], dy[k], [b, b])[0]
     H = uniform_filter(H, 3, mode='constant') * 9
-    a = np.unravel_index(H.argmax(), H.shape); peak = float(H[a]); H2 = H
-    H2[max(0, a[0] - 6):a[0] + 7, max(0, a[1] - 6):a[1] + 7] = 0
-    dx = np.concatenate([p[0] for p in keep]); dy = np.concatenate([p[1] for p in keep])
-    k = (np.abs(dx - b[a[0]] - 0.5) < 2) & (np.abs(dy - b[a[1]] - 0.5) < 2)
-    if not k.any():
-        return np.zeros(2), peak, float(H2.max())
-    return np.array([np.median(dx[k]), np.median(dy[k])], float), peak, float(H2.max())
+    a = np.unravel_index(H.argmax(), H.shape); peak = float(H[a])
+    H[max(0, a[0] - 6):a[0] + 7, max(0, a[1] - 6):a[1] + 7] = 0
+    px, py = [], []
+    for i in range(0, len(G0), block):
+        dx, dy = pairs(i); k = (np.abs(dx - b[a[0]] - 0.5) < 2) & (np.abs(dy - b[a[1]] - 0.5) < 2)
+        px.append(dx[k]); py.append(dy[k])
+    px, py = np.concatenate(px), np.concatenate(py)
+    if not len(px):
+        return np.zeros(2), peak, float(H.max())
+    return np.array([np.median(px), np.median(py)], float), peak, float(H.max())
+
+
+def _brightest(mag, n_max: int):
+    """Index of the n_max brightest (all, in order, when there are no more than that; without magnitudes: an even subsample)."""
+    if len(mag) <= n_max:
+        return np.arange(len(mag))
+    m = np.where(np.isfinite(mag), mag, np.inf)
+    return np.sort(np.argsort(m, kind='stable')[:n_max]) if np.isfinite(mag).any() else np.linspace(0, len(mag) - 1, n_max).astype(int)
+
+
+def _select(h, g, M, t, half: int, mag, gmag):
+    """(Gaia rows, detections) for one shift search: Gaia inside the box of the detections AS MAPPED BY THE GUESS (M, t) +- half (the
+    guess of a drifted sibling is far from the raw positions), and only the brightest of both above MAX_PAIRS pairs."""
+    G0 = np.asarray(h) @ np.asarray(M).T + np.asarray(t)
+    w = np.where(np.all((g > G0.min(0) - half) & (g < G0.max(0) + half), axis=1))[0]; n = len(h) * len(w)
+    if n <= MAX_PAIRS:
+        return w, np.arange(len(h))
+    f = np.sqrt(MAX_PAIRS / n)
+    return w[_brightest(np.asarray(gmag, float)[w], max(5000, int(f * len(w))))], _brightest(mag, max(5000, int(f * len(h))))
 
 
 def _xy(catalog):
     from astropy.io import fits
     c = fits.getdata(catalog); x, y = np.asarray(c['x_gdc'], float), np.asarray(c['y_gdc'], float)
     k = np.isfinite(x) & np.isfinite(y)
-    return x[k], y[k]
+    mag = next((np.asarray(c[n], float) for n in ('mag_gdc', 'mag_st_gdc', 'mag', 'MAG') if n in c.dtype.names), np.full(len(x), np.nan))
+    return x[k], y[k], mag[k]
 
 
 def _drift_task(args):
@@ -76,7 +107,7 @@ def _drift_task(args):
     from bp3m.pipeline.xmatch_groups import _group_task
     note = dict(version=DRIFT_VERSION, sibling=sib['name'] if sib else None)
     try:
-        P = get_hst_params(hst['flc'], catalog_file=hst['catalog']); x, y = _xy(hst['catalog'])
+        P = get_hst_params(hst['flc'], catalog_file=hst['catalog']); x, y, mag = _xy(hst['catalog'])
         c = np.array([P['x_cen'], P['y_cen']]); ext = lambda v: (float(np.percentile(v, 1)), float(np.percentile(v, 99)))
         if sib:
             S = ss.load_sibling(sib['flc'], sib['catalog'], sib['trans'], get_hst_params)
@@ -85,8 +116,9 @@ def _drift_task(args):
             M, t, half = np.eye(2) * P['initial_scale'], c.copy(), HALF_NOSIB
         fr = {k: P[k] for k in ('ra_cen', 'dec_cen', 'x_cen', 'y_cen', 'pixel_scale', 'orientat')}
         gx, gy = ss.sky_to_frame(gaia['ra'].to_numpy(float), gaia['dec'].to_numpy(float), fr)
-        ok = np.isfinite(gx) & np.isfinite(gy)
-        sh, peak, nxt = shift_search(np.column_stack([x, y]) - c, np.column_stack([gx, gy])[ok], M, t, half)
+        ok = np.isfinite(gx) & np.isfinite(gy); h = np.column_stack([x, y]) - c; g = np.column_stack([gx, gy])[ok]
+        w, d = _select(h, g, M, t, half, mag, gaia['gmag'].to_numpy(float)[ok])
+        sh, peak, nxt = shift_search(h[d], g[w], M, t, half)
         note.update(shift_px=[round(float(v), 2) for v in sh], peak=peak, next_peak=nxt)
         if peak < PEAK_MIN or peak < PEAK_RATIO * max(nxt, 1.0):
             note['result'] = 'no unambiguous shift'

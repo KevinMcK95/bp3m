@@ -38,3 +38,24 @@ def test_candidates_and_acceptance():
 def test_off_by_default(monkeypatch):
     monkeypatch.delenv('BP3M_XMATCH_DRIFT', raising=False); assert not xd.enabled()
     monkeypatch.setenv('BP3M_XMATCH_DRIFT', '1'); assert xd.enabled()
+
+
+def test_brightest_cap():
+    m = np.array([20.0, 18.0, np.nan, 19.0, 17.0])
+    assert list(xd._brightest(m, 9)) == [0, 1, 2, 3, 4] and list(xd._brightest(m, 3)) == [1, 3, 4]
+    assert len(xd._brightest(np.full(100, np.nan), 10)) == 10
+
+
+def test_dense_field_memory():
+    import tracemalloc
+    h, g, M, t = _field(np.array([120.0, -75.0]), n=5000); tracemalloc.start()
+    sh, pk, nx = xd.shift_search(h, g, M, t, 900); mem = tracemalloc.get_traced_memory()[1]; tracemalloc.stop()
+    assert np.hypot(*(sh - [120.0, -75.0])) < 0.3 and mem < 4e8
+
+
+def test_window_follows_the_guess():
+    """A drifted sibling's guess is >1000 px from the raw positions: the Gaia window must follow it (12-22: 19 of 20 recovered)."""
+    h, g, M, t = _field(np.array([66.0, -73.0]), n=300); off = np.array([1300.0, -1290.0]); g, t = g + off, np.asarray(t) + off
+    w, d = xd._select(h, g, M, t, 900, np.zeros(len(h)), np.zeros(len(g)))
+    a, b = xd.shift_search(h, g, M, t, 900), xd.shift_search(h[d], g[w], M, t, 900)
+    assert a[1] == b[1] and a[2] == b[2] and np.allclose(a[0], b[0]) and np.hypot(*(b[0] - [66.0, -73.0])) < 0.3
