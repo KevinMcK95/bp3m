@@ -36,7 +36,7 @@ def test_consistency_check():
 
 
 def test_bad_file():
-    d = tempfile.mkdtemp(dir='/tmp/claude-22155/-bootes-raid6-users-kmckinnon-claude-bp3m/5aa187c6-5099-4e12-bb94-f0f6c4167d22/scratchpad')
+    d = tempfile.mkdtemp()
     p = os.path.join(d, 'b.json'); s = json.load(open(F)); del s['per_det']['ACS/WFC']['sigma_chip_px']; json.dump(s, open(p, 'w'))
     with pytest.raises(ValueError):
         P.set_model(p)
