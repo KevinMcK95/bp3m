@@ -2389,6 +2389,47 @@ def _promote_hst_members(solver, image_names: list, member_sidx: np.ndarray,
     return n_prom
 
 
+
+MEMBER_ASTROM_ONLY_MODES = ('keep', 'drop', 'promote')
+
+
+def _unify_member_detections(solver, image_names: list, member_sidx: np.ndarray, mode: str):
+    """12-23 (audit POP-01 / YP-09, test T5): member detections that feed the star terms (and so mu_pop) but not the image
+    equations ("astrometry-only": use_for_astrom and not use_for_fit) are either removed from both ('drop') or put into both
+    ('promote').  'keep' does nothing (the behaviour until now).
+
+    'promote' respects the same screens as the other promotions (use_for_fit_max, det_quality_ok); a member detection that
+    cannot be promoted is dropped, so that no member detection is left in one set of equations only.
+    Monotone: a detection dropped or promoted here stays so if its star later leaves the member list.
+    Returns (n_dropped, n_promoted) of this call."""
+    if mode not in MEMBER_ASTROM_ONLY_MODES:
+        raise ValueError(f'member_astrom_only: {mode!r} is not one of {MEMBER_ASTROM_ONLY_MODES}')
+    if mode == 'keep':
+        return 0, 0
+    is_member = np.zeros(solver.n_stars, dtype=bool)
+    is_member[np.asarray(member_sidx, int)] = True
+    n_drop = n_prom = 0
+    for img in image_names:
+        d = solver._img_data.get(img)
+        if d is None or 'use_for_astrom' not in d:
+            continue
+        use_fit = np.asarray(d['use_for_fit'], dtype=bool)
+        use_ast = np.asarray(d['use_for_astrom'], dtype=bool)
+        mixed = is_member[d['sidx']] & use_ast & ~use_fit
+        if not mixed.any():
+            continue
+        elig = np.zeros_like(mixed)
+        if mode == 'promote':
+            elig = mixed.copy()
+            for k in ('use_for_fit_max', 'det_quality_ok'):
+                if k in d:
+                    elig &= np.asarray(d[k], dtype=bool)
+        d['use_for_fit'] = use_fit | elig
+        d['use_for_astrom'] = use_ast & ~(mixed & ~elig)
+        n_prom += int(elig.sum()); n_drop += int((mixed & ~elig).sum())
+    return n_drop, n_prom
+
+
 # ── Main function ─────────────────────────────────────────────────────────────
 
 def _posthoc_sigma_int(bp3m_dir, output_pfr, mu):
@@ -2562,6 +2603,7 @@ def run_pop_fit(
     member_bp_rp_min: "float | None" = None,
     member_bp_rp_max: "float | None" = None,
     hst_members_fit: bool = False,
+    member_astrom_only: str = 'keep',
     hst_all_fit: bool = False,
     pos_corr_table: "str | None" = None,
     pos_corr_model: "str | None" = None,
@@ -3828,6 +3870,18 @@ def run_pop_fit(
         _s = np.sqrt(np.diag(_C2))
         return float(_s[0]), float(_s[1])
 
+    _unify_tot = [0, 0]
+
+    def _unify(_msidx, _say=False):
+        """12-23 (audit POP-01, T5): --member_astrom_only drop / promote, applied whenever the member list is (re)made."""
+        _nd, _np_ = _unify_member_detections(solver, image_names, _msidx, member_astrom_only)
+        _unify_tot[0] += _nd; _unify_tot[1] += _np_
+        if _say or _nd or _np_:
+            print(f"  --member_astrom_only {member_astrom_only}: {_nd} member detections dropped, {_np_} promoted to fit detections "
+                  f"(totals so far {_unify_tot[0]} / {_unify_tot[1]})")
+
+    if member_astrom_only != 'keep' and n_iter_joint > 0:
+        _unify(member_sidx, _say=True)
     if hst_members_fit and n_iter_joint > 0:
         _n_prom = _promote_hst_members(solver, image_names, member_sidx, _hst_only_glob, all_hst=hst_all_fit)
         print(f"  --{'hst_all_fit' if hst_all_fit else 'hst_members_fit'}: {_n_prom} HST-only "
@@ -3858,6 +3912,8 @@ def run_pop_fit(
             _restrict_to_members(solver, image_names, member_sidx)
         if hst_members_fit:
             _promote_hst_members(solver, image_names, member_sidx, _hst_only_glob, all_hst=hst_all_fit)
+        if member_astrom_only != 'keep':
+            _unify(member_sidx)
         _iter_hist.append(('phase2', mu_pop_current.copy(), len(member_sidx), _plx['off'] if _plx['on'] else None))
         _smu = _sigma_mu_of(C_shared_joint)
         print(f"    iter {jt_iter + 1}/{n_iter_joint}: "
@@ -3908,6 +3964,8 @@ def run_pop_fit(
                 _restrict_to_members(solver, image_names, member_sidx)
             if hst_members_fit:
                 _promote_hst_members(solver, image_names, member_sidx, _hst_only_glob, all_hst=hst_all_fit)
+            if member_astrom_only != 'keep':
+                _unify(member_sidx)
 
             for img, n_use, n_tot, alpha_prev, alpha_raw, alpha_new in alpha_info:
                 tag = '  ← raised' if alpha_new > alpha_prev + 1e-4 else (
@@ -4028,6 +4086,8 @@ def run_pop_fit(
                 _restrict_to_members(solver, image_names, member_sidx)
             if hst_members_fit:
                 _promote_hst_members(solver, image_names, member_sidx, _hst_only_glob, all_hst=hst_all_fit)
+            if member_astrom_only != 'keep':
+                _unify(member_sidx)
 
             n_use_img = sum(d['use_for_fit'].sum()
                             for d in (solver._img_data.get(img) for img in image_names)
@@ -4123,6 +4183,8 @@ def run_pop_fit(
                 _restrict_to_members(solver, image_names, member_sidx)
             if hst_members_fit:
                 _promote_hst_members(solver, image_names, member_sidx, _hst_only_glob, all_hst=hst_all_fit)
+            if member_astrom_only != 'keep':
+                _unify(member_sidx)
 
             _smu = _sigma_mu_of(C_shared_joint_sw)
             print(f"    iter {sw_iter + 1}/{n_iter_phase4}: "
@@ -4645,6 +4707,8 @@ def run_pop_fit(
         'corr_mu_gaia_ra_dec':   _corr_mu_g,
         'n_members':             int(len(member_sidx)),
         'member_list_sha256':    member_list_sha256(solver.star_id_to_idx, member_sidx),
+        'member_astrom_only':    str(member_astrom_only),          # 12-23 (audit POP-01, T5)
+        'n_member_det_dropped':  int(_unify_tot[0]), 'n_member_det_promoted': int(_unify_tot[1]),
         'n_members_gaia_finite': int(_g_ok.sum()),
         'sigma_pm_masyr':        float(sigma_pm),
         'plx_pop_mas':           float(plx_pop),
@@ -4728,6 +4792,7 @@ def run_pop_fit(
             'mu_pop_prior_sigma': mu_pop_prior_sigma,
             'n_iter_mu': n_iter_mu, 'n_iter_joint': n_iter_joint,
             'hst_members_fit': bool(hst_members_fit), 'hst_all_fit': bool(hst_all_fit),
+            'member_astrom_only': str(member_astrom_only),
             'poly_prior_px': poly_prior_px, 'restrict_filters': restrict_filters, 'restrict_instdet': restrict_instdet, 'restrict_images': restrict_images,
             'pos_err_floor_override': pos_err_floor,   # None = mirrored the v1 run's floor
             'pos_err_floor': _floor,
@@ -5324,6 +5389,11 @@ def main(argv=None):
     parser.add_argument('--members_hst_only', action='store_true',
                         help='TEST: bar Gaia-matched stars from membership; '
                              'only HST-only stars inform mu_pop')
+    parser.add_argument('--member_astrom_only', choices=MEMBER_ASTROM_ONLY_MODES, default='keep',
+                        help='12-23 (audit POP-01, test T5): what to do with MEMBER detections that feed the star terms and mu_pop but '
+                             'not the image equations.  keep (default): as before.  drop: remove them from both.  promote: put them '
+                             'into the image equations too (those failing the detection screens are dropped).  A test switch until '
+                             'T5 decides the default.')
     parser.add_argument('--hst_members_fit', action='store_true',
                         help='master_v2: let HST-only MEMBER stars constrain the '
                              'alignment in the joint phases (their PMs are tied to '
@@ -5571,6 +5641,7 @@ def main(argv=None):
         member_bp_rp_min=args.member_bp_rp_min,
         member_bp_rp_max=args.member_bp_rp_max,
         hst_members_fit=args.hst_members_fit or args.hst_all_fit,
+        member_astrom_only=args.member_astrom_only,
         hst_all_fit=args.hst_all_fit,
         pos_corr_table=args.pos_corr_table,
         pos_err_floor=args.pos_err_floor,
