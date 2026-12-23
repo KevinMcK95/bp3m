@@ -1128,6 +1128,16 @@ def main():
     from bp3m import gaia_release as _gr
     _REL = _gr.set_current(getattr(args, 'gaia_release', None) or os.environ.get(_gr.ENV) or _gr.DEFAULT)
     args.gaia_release = _REL.name
+    if getattr(args, 'test_synthetic', False):
+        # 12-23 (audit YS-02): say so at the start.  On DR4 the built-in synthetic test wrote an unkeyed tree and stopped at the
+        # first match-file lookup after generating everything; with epoch distortion its last step has no model for it.
+        if _REL.name == 'dr4':
+            raise SystemExit('--test_synthetic does not run on DR4: it writes an unkeyed match tree, which DR4 refuses.  Its generator '
+                             'also shares the solver\'s geometry (audit YS-01), so it is not an independent test.  For a synthetic '
+                             'field on DR4 see docs/SYNTHETIC_FIELD.md (--synthetic_field).')
+        if getattr(args, 'fit_epoch_distortion', False):
+            raise SystemExit('--test_synthetic with --fit_epoch_distortion: the conditional-solve step has no epoch-distortion model; '
+                             'not run.')
     _env_root = os.environ.get('GAIA_DR4_ROOT')
     if getattr(args, 'gaia_data_path', None):
         # 12-02 / 12-16: every Gaia input from the local DR4 archive (bp3m.pipeline.download_gaia_dr4_local); before any worker pool
@@ -2892,15 +2902,7 @@ def main():
                 min_stars_split_ccd=args.min_stars_split_ccd,
                 poly_order=args.poly_order,
                 inflate_hst_errors=not args.no_inflate_hst_errors,
-                two_phase_align=args.two_phase_align,
-                fit_epoch_distortion=args.fit_epoch_distortion,
-                epoch_dist_order=args.epoch_dist_order,
-                epoch_gap_days=args.epoch_gap_days,
-                epoch_dist_sigma=args.epoch_dist_sigma,
-                epoch_breaks=args.epoch_breaks,
-                epoch_dist_min_images=args.epoch_dist_min_images,
-                epoch_dist_groupby=args.epoch_dist_groupby,
-            )
+            )          # 12-23 (audit YS-02): 8 keywords this function never accepted (two_phase_align, epoch_*) removed: TypeError since 09-01
         else:
             _joint_bp3m_dir = None
             if args.bp3m_results_suffix:

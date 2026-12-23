@@ -71,3 +71,15 @@ def test_later_stage_record_check():
         SF.check_record({'synthetic': True}, 's', 'up', environ={})
     with pytest.raises(SystemExit, match='not marked synthetic'):
         SF.check_record({}, 's', 'up', environ={SF.ENV: '1'})
+
+
+def test_conditional_solve_call_matches_its_signature():
+    """Audit YS-02: bp3m_run passed 8 keywords run_conditional_solve never accepted (TypeError at the end of --test_synthetic)."""
+    import ast, inspect, pathlib
+    from bp3m.pipeline.synthetic import run_conditional_solve
+    src = (pathlib.Path(__file__).resolve().parents[1] / 'bp3m_run.py').read_text()
+    calls = [n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Call) and getattr(n.func, 'id', None) == 'run_conditional_solve']
+    assert calls
+    accepted = set(inspect.signature(run_conditional_solve).parameters)
+    for c in calls:
+        assert {k.arg for k in c.keywords} <= accepted, {k.arg for k in c.keywords} - accepted
