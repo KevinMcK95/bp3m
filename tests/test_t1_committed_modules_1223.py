@@ -59,7 +59,7 @@ def test_fast_pairwise_zps_identical_to_reference(seed, monkeypatch):
     from gaia_cross_match import validator as V
     monkeypatch.delenv('BP3M_XMV_FAST_PAIRS', raising=False)
     rng = np.random.default_rng(seed)
-    g = _group(rng, n_img=int(rng.integers(2, 9)), n_src=int(rng.integers(40, 400)), dup=seed % 2 == 0, nan=seed % 3 != 0)
+    g = _group(rng, n_img=int(rng.integers(3, 9)), n_src=int(rng.integers(40, 400)), dup=seed % 2 == 0, nan=seed % 3 != 0)
     slow, fast = V._compute_pairwise_zps_slow(g), V.compute_pairwise_zps(g)
     assert list(fast.keys()) == list(slow.keys())               # same pairs, same insertion order (the BFS depends on it)
     for k in slow:
@@ -82,3 +82,11 @@ def test_group_pass_imports_from_a_checkout():
     import importlib
     for m in ('gaia_cross_match.catcache', 'bp3m.pipeline.xmatch_groups', 'gaia_cross_match.cross_match'):
         importlib.import_module(m)
+
+
+def test_fast_pairwise_zps_nothing_shared():
+    """Two images with fewer than 3 stars in common: both routines return an empty dict (seed 11 of the first version of
+    the test above was this case; it is tested here on purpose instead of by accident)."""
+    from gaia_cross_match import validator as V
+    g = _group(np.random.default_rng(11), n_img=2, n_src=120)
+    assert V._compute_pairwise_zps_slow(g) == {} and V.compute_pairwise_zps(g) == {}
