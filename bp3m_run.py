@@ -2284,6 +2284,32 @@ def main():
             syn_name=syn_name,
         )
 
+    # ── Step 4g (12-23): the field modes must hold every matched d4k star ──────────────────────────────────
+    # Step 2b selects the mode file's sources from the HEADER footprints (+ pad) before any matching; an image matched at a
+    # pointing farther off than the pad then failed 'N Gaia sources with a PM are not in the mode file' (87 images in the
+    # Magellanic Cloud fields, 12-23).  Now that the matches of this run are final, the missing matched d4k sources are added
+    # by bp3m.gaia_d4k.ensure_modes_cover (extension file; original rows unchanged) and that file becomes the model.
+    from bp3m.gaia_model import current as _gm_cur_g
+    if _USE_HST and getattr(args, 'gaia_field_modes', False) and _gm_cur_g().is_d4k and getattr(_gm_cur_g(), 'modes', None):
+        import pandas as _pd_g
+        from dataclasses import replace as _dc_replace_g
+        from bp3m.gaia_model import set_current as _gm_setc_g
+        from bp3m import match_files as _mf_g, gaia_d4k as _d4k_g
+        from bp3m.pipeline.telescopes import gaia_tables as _tel_tables_g
+        _need_g = []
+        for _f_g in _fm_image_files():
+            _m_g = _mf_g.path(Path(_f_g).parent, 'matched')
+            if _m_g.exists():
+                _t_g = _pd_g.read_csv(_m_g, usecols=['gaia_source_id', 'has_gaia_pms'], dtype={'gaia_source_id': np.int64})
+                _need_g.append(_t_g.gaia_source_id[_t_g.has_gaia_pms.astype(bool)].to_numpy(np.int64))
+        if _need_g:
+            _cur_g = Path(_gm_cur_g().modes)
+            _new_g = _d4k_g.ensure_modes_cover(_cur_g, [str(p) for p in _tel_tables_g(output_dir, field, [Path(p) for p in _gaia_override()])],
+                                               np.concatenate(_need_g))
+            if Path(_new_g).resolve() != _cur_g.resolve():
+                _gm_setc_g(_dc_replace_g(_gm_cur_g(), modes=str(Path(_new_g).resolve())))
+                print(f'  Step 4g: Gaia field modes now {Path(_new_g).name} -> model {_gm_cur_g().spec}')
+
     # ── Step 5: Bayesian alignment ────────────────────────────────────────────
     if not args.skip_alignment:
         from bp3m.pipeline.run_alignment import run_alignment

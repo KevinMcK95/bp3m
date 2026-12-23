@@ -838,14 +838,68 @@ def _fp_key(polys) -> str:
 def _extended(npz) -> Path:
     """12-22: BP3M_MODES_EXT=1 -> the extended copy <stem>_ext1.npz of a cached mode file (bp3m.gaia_modes_extend: added sources in the
     same basis, old rows bit-identical, covariance error < 1 %) when it lies beside it and its sidecar hash holds; else the file."""
-    e = Path(npz).with_name(Path(npz).stem + '_ext1.npz'); e2 = Path(npz).with_name(Path(npz).stem + '_ext2.npz')
-    e = e2 if e2.exists() else e          # 12-22: _ext2 = the _ext1 sources + those of re-matched images
+    _x = _ext_files(npz)                  # 12-23: the highest _ext<N> (was: _ext2, else _ext1)
+    e = _x[-1][1] if _x else Path(npz).with_name(Path(npz).stem + '_ext1.npz')
     if os.environ.get('BP3M_MODES_EXT') != '1' or not e.exists():
         return Path(npz)
     if json.loads(Path(str(e) + '.json').read_text()).get('sha256') != _sha(e):
         raise D4KError(f'{e.name}: sidecar hash does not match the file')
     print(f'  Gaia field modes: extended file {e.name}', flush=True)
     return e
+
+
+def _ext_base(npz) -> Path:
+    """The original mode file of an extended one (<stem>_ext<N>.npz -> <stem>.npz); a file that is not extended is returned."""
+    import re
+    p = Path(npz); return p.with_name(re.sub(r'_ext\d+$', '', p.stem) + '.npz')
+
+
+def _ext_files(npz) -> list:
+    """[(N, path)] of the extended copies <stem>_ext<N>.npz of a mode file that lie beside it, ascending N."""
+    import re
+    b = _ext_base(npz); out = []
+    for q in b.parent.glob(b.stem + '_ext*.npz'):
+        m = re.fullmatch(re.escape(b.stem) + r'_ext(\d+)', q.stem)
+        if m:
+            out.append((int(m.group(1)), q))
+    return sorted(out)
+
+
+def ensure_modes_cover(npz, copies, needed_ids, verbose=True) -> Path:
+    """12-23 (lmc missing-star failures; audit R17/R18): the mode file that holds every d4k source of `needed_ids`.
+
+    A mode file holds the d4k sources inside the HEADER footprints of the images + a pad.  The matchers accept images whose true
+    pointing is farther from the header than the pad (first-pass discovery, sibling pass, drift search), so matched d4k stars
+    near such an image's edge can be absent and FieldModes.align then refuses the image.  This returns the newest file of the
+    family (<stem>.npz, <stem>_ext<N>.npz) when it already holds every needed d4k source; otherwise it writes <stem>_ext<N+1>.npz
+    = the ORIGINAL file + the sources of the newest extension + the missing ones (bp3m.gaia_modes_extend: original rows
+    bit-identical, same mode basis, covariance error of every added source < 1 % or nothing is written) and returns it.
+    Sources of needed_ids that are not d4k rows of the copies (2p, out of domain) carry no field term and are ignored.
+    Nothing is ever overwritten.  The caller makes the returned file the process's model."""
+    base = _ext_base(npz); xs = _ext_files(base); cur = xs[-1][1] if xs else base
+    if json.loads(Path(str(cur) + '.json').read_text()).get('sha256') != _sha(cur):
+        raise D4KError(f'{cur.name}: sidecar hash does not match the file')
+    with np.load(cur, allow_pickle=False) as z:
+        have = z['source_id'].astype(np.int64)
+    need = np.unique(np.asarray(needed_ids, np.int64)); need = need[need > 0]
+    miss = need[~np.isin(need, have)]
+    if len(miss):
+        d4 = np.concatenate([(lambda d: d.source_id[d.d4k_status == STATUS_D4K].to_numpy(np.int64))(
+            pd.read_csv(p, usecols=['source_id', 'd4k_status'], dtype={'source_id': np.int64})) for p in copies])
+        miss = miss[np.isin(miss, d4)]
+    if len(miss) == 0:
+        return cur
+    with np.load(base, allow_pickle=False) as z:
+        b_ids = z['source_id'].astype(np.int64)
+    prev = have[~np.isin(have, b_ids)]
+    out = base.with_name(f'{base.stem}_ext{(xs[-1][0] if xs else 0) + 1}.npz')
+    from .gaia_modes_extend import extend_field_modes
+    rec = extend_field_modes(base, copies, np.r_[prev, miss], out)
+    if verbose:
+        print(f"  Gaia field modes: {len(miss)} matched d4k source(s) were not in {cur.name} (outside the header footprints + pad); "
+              f"extended file {out.name} written ({rec['n_added']} added to the original rows, covariance check "
+              f"{100 * rec['new_check_rel_err']:.2f} %)", flush=True)
+    return out
 
 
 def ensure_field_modes(copies, centre, out_dir=None, verbose=True, image_files=None, half_diag_deg=None, pad_arcsec=20.0) -> Path:
