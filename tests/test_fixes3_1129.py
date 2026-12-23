@@ -281,8 +281,10 @@ def test_euclid_calibration_file_by_declared_version(tmp_path, monkeypatch):
     monkeypatch.delenv('BP3M_EUCLID_FLOOR_MAS', raising=False)
     monkeypatch.setattr(GM, 'override_files', lambda: ['/x/F_gaiacorr_v3j2cand_1.1.0_kposX.csv'])
     pd.DataFrame({'unit': [1]}).to_csv(tmp_path / 'units.csv', index=False)
+    monkeypatch.delenv('BP3M_EUCLID_ALLOW_LEGACY_FP', raising=False)
+    # 12-23 (audit T1-B): since 12-07 a store must record a pixel-defined focal plane; the test's calibration predates that
     good = {'gaia_model': 'v3j2cand_1.1.0_kposX', 'nep_only': True, 'floor_env_required': 'BP3M_EUCLID_FLOOR_MAS=0',
-            'inputs': [{'role': 'camera', 'sha256': 'hh'}]}
+            'inputs': [{'role': 'camera', 'sha256': 'hh'}], 'fp_registration': {'kind': 'pixel'}}
     stale = dict(good, nep_only=False, inputs=[{'role': 'camera', 'sha256': 'old'}])
     (tmp_path / 't13.json').write_text(json.dumps({'version': 't14x2hy', 'floor_env': 'BP3M_EUCLID_FLOOR_MAS=0'}))
     (tmp_path / 'calibration_t14x2hy.json').write_text(json.dumps(good))
@@ -340,3 +342,15 @@ def test_validation_failure_is_fatal_unless_disabled(tmp_path, monkeypatch, clea
         assert "'xmatch_validation': not getattr(args, 'no_xmatch_validation', False)" in src      # recorded in run_config
     finally:
         CM.set_validation(True)
+
+
+def test_euclid_store_without_pixel_focal_plane_is_refused(tmp_path, monkeypatch):
+    """12-23 (audit T1-B): the refusal that made the test above fail for weeks is the intended behaviour; pin it."""
+    from bp3m.pipeline import euclid_store as ES
+    monkeypatch.delenv('BP3M_EUCLID_ALLOW_LEGACY_FP', raising=False)
+    f = tmp_path / 'calibration_x.json'
+    with pytest.raises(SystemExit):
+        ES.check_fp_registration(tmp_path, f, {'gaia_model': 'm'})
+    with pytest.raises(SystemExit):
+        ES.check_fp_registration(tmp_path, f, {'fp_registration': {'kind': 'header'}})
+    ES.check_fp_registration(tmp_path, f, {'fp_registration': {'kind': 'pixel'}})
