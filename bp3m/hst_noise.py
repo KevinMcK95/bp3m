@@ -39,10 +39,10 @@ _UNCOVERED: set = set()
 # the environment (workers inherit it); run_config records it ('hst_noise_uncovered_floor_px') with the per-key counts
 # ('hst_noise_uncovered'); downstream stages inherit the recorded value.  Unset = the floor passed in (pre-11-28 behaviour).
 UNC_ENV = 'BP3M_HST_NOISE_UNCOVERED_FLOOR'
-LEGACY_FLOOR_PX = 0.05
+LEGACY_FLOOR_PX = 0.01          # 12-23 (user 12-23: "I want 0.01 pix to be the default floor for now"): was 0.05
 # 12-23 (audit section 2, user decision 12-22): THE default scalar HST position-error floor when no noise model is given.
 # One constant for bp3m_run, run_alignment and run_alignment_v2 (it was a literal 0.05 in each).  LEGACY_FLOOR_PX above (keys a
-# noise model does not cover, user decision 4 of 11-28) is a separate setting and is unchanged.
+# noise model does not cover, user decision 4 of 11-28) is a separate setting; the user set it to 0.01 px as well on 12-23.
 DEFAULT_FLOOR_PX = 0.01
 
 

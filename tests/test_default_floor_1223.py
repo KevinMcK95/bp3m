@@ -7,7 +7,7 @@ ROOT = Path(__file__).resolve().parent.parent
 def test_one_constant_is_the_default():
     from bp3m import hst_noise as HN
     assert HN.DEFAULT_FLOOR_PX == 0.01
-    assert HN.LEGACY_FLOOR_PX == 0.05          # floor of keys a noise model does not cover: unchanged (separate decision)
+    assert HN.LEGACY_FLOOR_PX == 0.01          # keys a noise model does not cover: 0.01 px too (user 12-23; was 0.05)
 
 
 def test_alignment_entry_points_default_to_it():

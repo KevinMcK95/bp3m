@@ -240,7 +240,7 @@ def test_uncovered_keys_keep_legacy_floor_and_counts():
         c = np.full(3, 1e-4)
         assert np.allclose(HN.covariance(meta, np.zeros(3), c, c, 0 * c, 0.0)[0], 1e-4)         # unset: pre-11-28 (floor 0)
         HN.set_uncovered_floor(HN.LEGACY_FLOOR_PX)
-        assert np.allclose(HN.covariance(meta, np.zeros(3), c, c, 0 * c, 0.0)[0], 1e-4 + 0.05 ** 2)
+        assert np.allclose(HN.covariance(meta, np.zeros(3), c, c, 0 * c, 0.0)[0], 1e-4 + HN.LEGACY_FLOOR_PX ** 2)   # 12-23: the constant (0.01 px since the user's 12-23 decision; was a literal 0.05)
         cov_meta = dict(instrument='ACS', detector='WFC', filter='F814W')                         # covered: model, unchanged
         a = HN.covariance(cov_meta, np.full(3, -12.0), c, c, 0 * c, 0.0)
         HN.set_uncovered_floor(None)
