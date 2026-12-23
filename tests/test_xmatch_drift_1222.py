@@ -59,3 +59,26 @@ def test_window_follows_the_guess():
     w, d = xd._select(h, g, M, t, 900, np.zeros(len(h)), np.zeros(len(g)))
     a, b = xd.shift_search(h, g, M, t, 900), xd.shift_search(h[d], g[w], M, t, 900)
     assert a[1] == b[1] and a[2] == b[2] and np.allclose(a[0], b[0]) and np.hypot(*(b[0] - [66.0, -73.0])) < 0.3
+
+
+def test_retry_from_a_nearer_recovered_image(tmp_path, monkeypatch):
+    """d fails from the far sibling a, c is recovered in round 1 -> d is tried again from c (12-22, iev908drq); the rest stops."""
+    from types import SimpleNamespace as NS
+    from astropy.io import fits
+    from bp3m.pipeline import cross_match as cm, xmatch_groups as xg
+    st = {'iev908aaq': ('success', 300), 'iev908acq': ('failed', 0), 'iev908adq': ('failed', 0), 'iev908aeq': ('failed', 0)}; F = []
+    for j, n in enumerate(st):
+        d = tmp_path / n; d.mkdir(); fits.HDUList([fits.PrimaryHDU(header=fits.Header({'EXPSTART': 60000.0 + j}))]).writeto(d / 'f.fits')
+        F.append(dict(root=str(d), flc=str(d / 'f.fits'), catalog=n))
+    mf = NS(names=lambda k: dict(status='none.json'), key_for=lambda p: 'k', path=lambda r, w: r / w, _CREATED=set())
+    monkeypatch.setattr(xg, '_mf', lambda: mf); monkeypatch.setattr(xg, '_status', lambda r: dict(status=st[r.name][0], n_matched=st[r.name][1]))
+    monkeypatch.setattr(xg, '_accept', lambda *a: None); monkeypatch.setattr(xd, '_xy', lambda c: (np.zeros(500),) * 3)
+    monkeypatch.setattr(cm, 'gaia_unit_tree', lambda g: None); monkeypatch.setattr(cm, '_gaia_subset_for_image', lambda *a, **k: None)
+    calls = []
+    def task(a):
+        n, s = a[0]['catalog'], a[1]['name']; calls.append((n, s)); ok = (n, s) in (('iev908acq', 'iev908aaq'), ('iev908adq', 'iev908acq'))
+        return a[0]['root'], (str(tmp_path / 'x') if ok else None), 100 if ok else 0, dict(sibling=s, resid_px=0.2, shift_px=[1.0, 2.0])
+    monkeypatch.setattr(xd, '_drift_task', task)
+    notes, n = xd.run_drift_pass(F, None, {}, lambda m: {}, n_processes=1, log=lambda s: None)
+    assert n == 2 and notes['iev908adq']['result'] == 'accepted' and notes['iev908aeq']['result'] != 'accepted'
+    assert [c for c in calls if c[0] == 'iev908aeq'] == [('iev908aeq', 'iev908aaq'), ('iev908aeq', 'iev908acq'), ('iev908aeq', 'iev908adq')]

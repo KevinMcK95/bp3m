@@ -23,6 +23,7 @@ MIN_DET = 40
 SIB_MIN = 40              # matches a sibling needs to lend its rotation / scale
 HALF_SIB, HALF_NOSIB = 900, 1500          # px
 PEAK_MIN, PEAK_RATIO = 30, 5.0            # peak pair count, and ratio to the next peak
+MAX_ROUNDS = 5
 MAX_PAIRS = 1.5e9                          # detection x Gaia pairs of one SHIFT search; above it both lists keep their brightest
                                            # (never fewer than 5000 each; the match itself always uses all)
 MIN_NEW, GAIN, MAX_RESID_PX = 40, 5.0, 0.6
@@ -207,12 +208,12 @@ def run_drift_pass(folders: list, gaia_df, match_kwargs: dict, params_meta_for, 
                 _done(_drift_task(_task(n, sibs[n])))
         return sibs
     had = _round(cand)
-    if apply and won:
-        vis = {n[:6] for n in won}
-        again = [n for n in cand if n not in won and had[n] is None and n[:6] in vis]
-        if again:
-            log(f"  drifting-pointing search, round 2: {len(again)} image(s) with a newly matched image in their visit")
-            _round(again)
+    for k in range(2, MAX_ROUNDS + 1):         # again from every newly matched image that is nearer in time than the last guess
+        again = [n for n in cand if n not in won and (_sib(n) or {}).get('name') != (had[n] or {}).get('name')] if apply and won else []
+        if not again:
+            break
+        log(f"  drifting-pointing search, round {k}: {len(again)} image(s) with a newly matched image in their visit")
+        had.update(_round(again))
     err = [f"{k}: {v['error']}" for k, v in notes.items() if v.get('error')]
     log(f"  drifting-pointing search: {n_ok} image(s) re-matched, {len(cand) - n_ok} unchanged")
     if err:

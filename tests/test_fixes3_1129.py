@@ -181,7 +181,8 @@ def test_reader_grep_routes_through_match_files():
     out = subprocess.run(['grep', '-rnE', r"/ ['\"](matched_gaia|transformation)\.csv['\"]", '--include=*.py', 'bp3m', 'bp3m_run.py'],
                          cwd=ROOT, capture_output=True, text=True).stdout.splitlines()
     allowed = ('xmatch_groups.py', 'cross_match.py', 'synthetic.py', 'ground_stores.py', 'cross_match_cfht.py',
-               'download_hst.py', 'match_files.py')
+               'download_hst.py', 'match_files.py',
+               'xmatch_drift.py', 'xmatch_seed_retry.py')          # 12-22: their own temporary folder only
     bad = [l for l in out if not any(a in l.split(':')[0] for a in allowed) and not re.match(r'^\S+:\d+:\s*#', l)]
     assert bad == [], bad
 
