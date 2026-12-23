@@ -22,7 +22,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-SEED_RETRY_VERSION = 1
+SEED_RETRY_VERSION = 2          # 2 (12-23): residual-sigma gate judged on well-predicted Gaia rows (TIGHT_ERR_PX)
+TIGHT_ERR_PX = 0.5              # user OK 12-23: the 1 px scatter gate uses rows whose predicted Gaia position is good to < this (>= 8 rows, else all)
 ACCEPT_PX = 2.0
 GUESS_MAX_OFFSET = 10.0
 ZP_TOL_MAG = 1.0
@@ -105,9 +106,9 @@ def run_seeded(hst_dict: dict, gaia_df, psi_kw: dict, work: Path, name: str):
     params = get_hst_params(hst_dict['flc'], catalog_file=hst_dict['catalog'])
     xr, yr = catalogue_extent(hst_dict['catalog'])
     guess, note = guess_from_seed(seed, params, xr, yr)
-    note.update(version=SEED_RETRY_VERSION, seed_transformation=seed, accept_px=ACCEPT_PX, guess_max_offset=GUESS_MAX_OFFSET)
+    note.update(version=SEED_RETRY_VERSION, seed_transformation=seed, accept_px=ACCEPT_PX, guess_max_offset=GUESS_MAX_OFFSET, resid_tight_px=TIGHT_ERR_PX)
     process_single_image(hst_dict, gaia_df, discovery_max_offset=int(np.ceil(GUESS_MAX_OFFSET)),
-                         guess_affine=guess, guess_max_offset=GUESS_MAX_OFFSET, **psi_kw)
+                         guess_affine=guess, guess_max_offset=GUESS_MAX_OFFSET, resid_tight_px=TIGHT_ERR_PX, **psi_kw)
     out, tp = work / 'matched_gaia.csv', work / 'transformation.csv'
     if not (out.exists() and tp.exists()):
         note['result'] = 'rejected by the production gates (see processing_log_xmatch)'

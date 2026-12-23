@@ -951,6 +951,15 @@ def field_fill_from_table(gaia_df):
     return f
 
 
+def tight_mask(err, lim, min_n=8):
+    """12-23 (user OK; seeded retry only): rows whose own predicted Gaia position is good to < lim px.  None = off (lim None / 0) or
+    fewer than min_n such rows (the caller then keeps the standard rule)."""
+    if not lim:
+        return None
+    k = np.asarray(err, float) < float(lim)
+    return k if int(k.sum()) >= min_n else None
+
+
 def counted_resid_sigma(dx, dy, has_pms, ref_ok=None):
     """Robust per-axis residual sigma (half the 16-84 percentile width, max of x and y) of counted matches, from the best star set
     with >= 3 rows: q0_ref_ok rows with their own PMs, else rows with PMs, else all.  12-05 smoke: over ALL counted / PM rows the
@@ -1058,7 +1067,7 @@ def _select_discovery(discovered, params):
 
 
 def _run_affine_refinement(best_4p, hst_d, gaia_f, tree_gaia, max_mag_diff, use_resid_floor=True,
-                           sigma_rot_deg=None, sigma_scale=None, sigma_skew=None):
+                           sigma_rot_deg=None, sigma_scale=None, sigma_skew=None, resid_tight_px=None):
     """
     Upgrades 4P seeds to a 6P affine transform and iterates until convergence.
 
@@ -1146,8 +1155,9 @@ def _run_affine_refinement(best_4p, hst_d, gaia_f, tree_gaia, max_mag_diff, use_
         A, B, C, D, xs_o, ys_o, xt_o, yt_o = fit_res_new
         M = np.array([[A, B], [C, D]])
 
-        resid_sigma_x = 0.5 * np.diff(np.nanpercentile(good['dx'], [16, 84]))[0]
-        resid_sigma_y = 0.5 * np.diff(np.nanpercentile(good['dy'], [16, 84]))[0]
+        _tk = tight_mask(gaia_f['err'][g_f], resid_tight_px); _gd = good if _tk is None else good[_tk]   # 12-23: seeded retry
+        resid_sigma_x = 0.5 * np.diff(np.nanpercentile(_gd['dx'], [16, 84]))[0]
+        resid_sigma_y = 0.5 * np.diff(np.nanpercentile(_gd['dy'], [16, 84]))[0]
         resid_cov = np.diag(np.array([resid_sigma_x, resid_sigma_y])**2) if use_resid_floor else np.zeros((2, 2))
         zp = np.median(good['mag_diff'])
 
@@ -1224,7 +1234,7 @@ def _pos_corr_applier(spec):
 
 
 def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_pm=False, max_mag_diff=3.0, scale_sweep=False, discovery_max_offset=50, use_resid_floor=True, sigma_rot_deg=None, sigma_scale=None, sigma_skew=None, init_resid_max=5.0, pos_corr_model=None,
-                         guess_affine=None, guess_max_offset=10.0, log_mode="w", raise_errors=False, field_fill=None):
+                         guess_affine=None, guess_max_offset=10.0, log_mode="w", raise_errors=False, field_fill=None, resid_tight_px=None):
     """guess_affine: optional (M, t) predicting this image's HST-pixel -> Gaia-frame mapping
     g = M (h - c) + t, c = (x_cen, y_cen) of its header frame (visit-group completion: own previous
     solution or the sibling-transferred header error).  The Gaia guess positions are then taken from
@@ -1544,7 +1554,8 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
                 best_all = cand
             A, B, C, D, xs_o, ys_o, xt_o, yt_o, C_params, resid_cov, zp, h_f, g_f, _init_rx, _init_ry = \
                 _run_affine_refinement(best_all, hst_data_all, gaia_field, tree_gaia_all, max_mag_diff, use_resid_floor=use_resid_floor,
-                                       sigma_rot_deg=sigma_rot_deg, sigma_scale=sigma_scale, sigma_skew=sigma_skew)
+                                       sigma_rot_deg=sigma_rot_deg, sigma_scale=sigma_scale, sigma_skew=sigma_skew,
+                                       resid_tight_px=resid_tight_px)
 
             # Sanity check: if the 4P seed was spurious, the Init 6P residuals
             # (on the seed pairs before any iteration inflates resid_cov) are large.
@@ -1630,6 +1641,11 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
                                                  f'< {max(3, int(min_matches))}) — rejected.')
                 _rs = counted_resid_sigma(final_mdf['dx'].values[_cnt_all], final_mdf['dy'].values[_cnt_all],
                                           in_has_pms[g_final][_cnt_all], ref_ok=np.asarray(in_clean, bool)[g_final][_cnt_all])
+                _tk = tight_mask(np.where(_cnt_all, g_err_in[g_final], np.inf), resid_tight_px)
+                if _tk is not None:   # 12-23 (user OK): seeded retry judges the scatter on well-predicted Gaia rows only
+                    print(f"  Seeded retry: residual sigma of all counted matches {_rs:.3f} px; judged on {int(_tk.sum())} rows "
+                          f"with a predicted Gaia position good to < {resid_tight_px} px")
+                    _rs = counted_resid_sigma(final_mdf['dx'].values[_tk], final_mdf['dy'].values[_tk], np.ones(int(_tk.sum()), bool))
                 print(f"  Residual sigma of the counted matches: {_rs:.3f} px (gate {RESID_RMS_MAX_PX} px)")
                 if not (_rs <= RESID_RMS_MAX_PX):   # 12-05 fix 6
                     return dict(ok=False, reason=f'residual sigma {_rs:.2f} px > {RESID_RMS_MAX_PX} px — wrong solution rejected.')
