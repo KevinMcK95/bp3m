@@ -210,7 +210,7 @@ def inherit_hst_settings(bp3m_dir) -> dict:
     return res
 
 
-def inherit_alignment_settings(bp3m_dir, stage='bp3m-cte', pos_err_floor=None, legacy_floor=0.05) -> dict:
+def inherit_alignment_settings(bp3m_dir, stage='bp3m-cte', pos_err_floor=None, legacy_floor=None) -> dict:
     """11-28 (audit A7 / A8 / F7): EVERY setting a standalone CTE / rotation stage must share with the alignment it starts
     from, as run_pop_fit inherits them: the result-affecting BP3M_* environment and model files (hard error on a
     difference), the Gaia model + files (resolve_inherited_files + resolve_inherited, which runs check_zp_consistency),
@@ -253,7 +253,10 @@ def inherit_alignment_settings(bp3m_dir, stage='bp3m-cte', pos_err_floor=None, l
             raise SystemExit(f'{stage}: --pos_err_floor {pos_err_floor} differs from the {up} alignment\'s {rec}')
         floor = rec
     else:
-        floor = float(pos_err_floor) if pos_err_floor is not None else float(legacy_floor)
+        # 12-23 (audit S6): the default legacy_floor was 0.05, an assumption about the alignment.  Now: an explicit floor, else
+        # a legacy_floor the CALLER states as its own stage default (bp3m-joint-cte: 5e-3), else stop.
+        floor = (float(pos_err_floor) if pos_err_floor is not None else float(legacy_floor) if legacy_floor is not None
+                 else __import__('bp3m.hst_noise', fromlist=['recorded_floor']).recorded_floor(None, stage, up, None))
         if cfg is not None:
             print(f'  WARNING: {stage}: {up} run_config records no pos_err_floor: {floor} (not verifiable)')
     try:
@@ -4671,8 +4674,7 @@ def run_alignment_cte(
 
     # 11-28 (A7): every setting of the alignment this run warm-starts from (BP3M_results): GDC correction + table, floor,
     # prior widths, 8p layout, Gaia model / files, HST noise / prior / sibling, environment + model files
-    _inh = inherit_alignment_settings(data_root / field_name / _RD.v1(), 'bp3m-cte', pos_err_floor=pos_err_floor,
-                                      legacy_floor=0.05)
+    _inh = inherit_alignment_settings(data_root / field_name / _RD.v1(), 'bp3m-cte', pos_err_floor=pos_err_floor)   # 12-23 (audit S6): no assumed 0.05
     pos_err_floor = _inh['pos_err_floor']
 
     # ── Load data (same as v2) ─────────────────────────────────────────────────

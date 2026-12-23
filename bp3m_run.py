@@ -1221,7 +1221,7 @@ def main():
     from bp3m.hst_noise import set_uncovered_floor as _hn_unc, check_consistent as _hn_check, LEGACY_FLOOR_PX as _hn_legacy
     if args.hst_noise_model:
         print(f'  hst_noise_model: {args.hst_noise_model} (extra scalar floor {args.bp3m_pos_err_floor} px)')
-        # 11-28 (audit H8, user decision 4): keys the model does not cover keep the legacy floor (explicit floor, else 0.05 px)
+        # 11-28 (audit H8, user decision 4): keys the model does not cover keep the legacy floor (explicit floor, else LEGACY_FLOOR_PX = 0.01 px since 12-23; was 0.05)
         _unc = _hn_unc(args.bp3m_pos_err_floor if _floor_explicit else _hn_legacy)
         print(f'  hst_noise_model: keys it does not cover keep the scalar floor {_unc} px (legacy)')
         _hn_ro = __import__('bp3m.hst_noise', fromlist=['readout_record']).readout_record()     # 11-29 (starHF3)

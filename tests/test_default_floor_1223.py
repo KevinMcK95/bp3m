@@ -42,3 +42,22 @@ def test_v2_refuses_a_v1_without_a_recorded_floor():
         RI.inherit_pos_err_floor({}, None)                                           # not recorded: no guess
     with pytest.raises(SystemExit):
         RI.inherit_pos_err_floor({'pos_err_floor': 0.05}, 0.01)                      # v2 on other settings than its v1 (T9 / ALN-08)
+
+
+def test_recorded_floor_never_assumes_a_value():
+    """Audit S6 (12-23): a later stage takes the alignment's recorded floor or an explicit one; with neither it stops."""
+    import pytest
+    from bp3m import hst_noise as HN
+    assert HN.recorded_floor({'pos_err_floor': 0.02}, 's', 'up') == 0.02
+    assert HN.recorded_floor({'pos_err_floor': 0.02}, 's', 'up', 0.01) == 0.01
+    assert HN.recorded_floor({}, 's', 'up', 0.03) == 0.03
+    for cfg in ({}, None, {'pos_err_floor': None}):
+        with pytest.raises(SystemExit, match='records no pos_err_floor'):
+            HN.recorded_floor(cfg, 's', 'up')
+
+
+def test_no_assumed_floor_left_in_the_later_stages():
+    import pathlib, re
+    root = pathlib.Path(__file__).resolve().parents[1]
+    for f in ('bp3m/pipeline/run_pop_fit.py', 'bp3m/pipeline/run_pop_fit_rotation.py', 'bp3m/pipeline/hst_catalog_crossmatch.py'):
+        assert not re.search(r"get\('pos_err_floor', *0\.05\)", (root / f).read_text()), f

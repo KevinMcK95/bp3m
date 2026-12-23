@@ -942,7 +942,7 @@ def indv_context(field_dir: Path, run_cfg: dict) -> dict:
     want = None
     if 'poly_order' in cfg:
         want = _indv_run_settings(
-            gaia_csv=cfg.get('gaia_csv'), pos_corr_model=cfg.get('pos_corr_model'), pos_err_floor=cfg.get('pos_err_floor', 0.05),
+            gaia_csv=cfg.get('gaia_csv'), pos_corr_model=cfg.get('pos_corr_model'), pos_err_floor=cfg.get('pos_err_floor', 0.0),
             poly_order=cfg.get('poly_order', 1), fit_chip_offset=cfg.get('fit_chip_offset', False),
             split_ccd=cfg.get('split_ccd', True), pos_corr_table=cfg.get('pos_corr_table'),
             exclude_2p_from_alignment=cfg.get('exclude_2p_from_alignment', False),
@@ -950,6 +950,8 @@ def indv_context(field_dir: Path, run_cfg: dict) -> dict:
                                                            'sigma_chip_px')})
         if 'gaia_csv' not in cfg:
             want.pop('gaia_csv_md5')
+        if 'pos_err_floor' not in cfg:          # 12-23 (audit S6): not recorded -> not compared (it was compared with an assumed 0.05)
+            want.pop('pos_err_floor')
         if 'prior_hyperparams_cli' not in cfg:
             want.pop('prior_hyperparams_cli')
     from bp3m.hst_prior import HST_KEYS

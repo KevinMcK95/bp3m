@@ -1303,7 +1303,7 @@ def run_pop_fit_rotation(
     print(f"\n  Loading bp3m input data for '{field_name}'...")
     # Floor for this solve: mirror the source run (until 2026-09-25 the loader default of
     # 0.05 px was always used here); --pos_err_floor overrides it.
-    _floor = pos_err_floor if pos_err_floor is not None else v1_cfg.get('pos_err_floor', 0.05)
+    _floor = __import__('bp3m.hst_noise', fromlist=['recorded_floor']).recorded_floor(v1_cfg, 'bp3m-pop-fit-rotation', Path(bp3m_dir).name, pos_err_floor)   # 12-23 (audit S6): no assumed 0.05
     print(f"  pos_err_floor: {_floor} px ({'override' if pos_err_floor is not None else 'source run'})")
     imgs, stars_per_image, gaia_catalog = load_image_data_flc(
         data_root, field_name,

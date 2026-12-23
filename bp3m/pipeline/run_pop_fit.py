@@ -2730,14 +2730,14 @@ def run_pop_fit(
     # population prior, so the floor is a property of this solve (user 2026-09-23).
     # Applies to BOTH loaders: until 2026-09-25 the master_v2 branch never passed it, so
     # every v2 pop fit loaded positions at the loader default of 0.05 px.
-    _floor = pos_err_floor if pos_err_floor is not None else v1_cfg.get('pos_err_floor', 0.05)
+    _floor = __import__('bp3m.hst_noise', fromlist=['recorded_floor']).recorded_floor(v1_cfg, 'bp3m-pop-fit', Path(bp3m_dir).name, pos_err_floor)   # 12-23 (audit S6): no assumed 0.05
     # 11-27: the HST noise model (bp3m/hst_noise.py) mirrors the source run; _floor is then an EXTRA floor
     _hn = _hst['hst_noise_model']            # set above (inherit_hst_settings, 11-28)
     if _hn:
         print(f"  hst_noise_model (source run): {_hn}; extra scalar floor {_floor} px")
     if pos_err_floor is not None:
         print(f"  pos_err_floor: {_floor} px (overrides the source run's "
-              f"{v1_cfg.get('pos_err_floor', 0.05)})")
+              f"{v1_cfg.get('pos_err_floor', 'not recorded')})")
 
     if data_source == 'master_v2':
         # ── Load data from the v2 master catalog (incl. HST-only stars) ──────

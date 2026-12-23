@@ -13,7 +13,7 @@ itself, so it is not added here.  Magnitudes outside the fitted bins take the en
 With a model set, a detection whose key the model covers gets
     C = k^2 (C_cat + 1e-6 I) + c_floor I + pos_err_floor^2 I
 (pos_err_floor = an EXTRA floor, 0 unless given explicitly: floor sweeps stay meaningful), and a key the model does not
-cover (WFC3/IR, WFPC2, ground) keeps the LEGACY scalar floor (11-28: uncovered_floor(), 0.05 px unless an explicit floor was
+cover (WFC3/IR, WFPC2, ground) keeps the LEGACY scalar floor (11-28: uncovered_floor(); 0.01 px since 12-23, was 0.05, unless an explicit floor was
 given): C = C_cat + floor^2 I, reported once per key and counted per run (uncovered_counts -> run_config).
 The model path travels in the environment (BP3M_HST_NOISE_MODEL) so loader worker processes see it, and is recorded
 in run_config.json ('hst_noise_model') so v2 and the pop fit inherit it.
@@ -35,7 +35,7 @@ _STATE = {'path': None, 'spec': None}
 _UNCOVERED: set = set()
 
 # 11-28 (audit H8, user decision 4): a key the model does NOT cover keeps the LEGACY scalar floor (the pre-noise-model
-# default 0.05 px, or the explicit --bp3m_pos_err_floor), not the model run's extra floor (0 by default).  bp3m_run sets it in
+# default (0.01 px since 12-23; was 0.05), or the explicit --bp3m_pos_err_floor), not the model run's extra floor (0 by default).  bp3m_run sets it in
 # the environment (workers inherit it); run_config records it ('hst_noise_uncovered_floor_px') with the per-key counts
 # ('hst_noise_uncovered'); downstream stages inherit the recorded value.  Unset = the floor passed in (pre-11-28 behaviour).
 UNC_ENV = 'BP3M_HST_NOISE_UNCOVERED_FLOOR'
@@ -190,6 +190,20 @@ def set_uncovered_floor(px):
         os.environ.pop(UNC_ENV, None); return None
     os.environ[UNC_ENV] = repr(float(px))
     return float(px)
+
+
+def recorded_floor(cfg, stage, upstream, cli_value=None):
+    """12-23 (audit S6): the position-error floor a later stage takes from the alignment it starts from.  An explicit value wins;
+    otherwise the alignment's recorded pos_err_floor; if it recorded none, STOP.  No value is assumed: alignments from before
+    the floor was recorded used 0.05 px by the default of their time, but that cannot be verified from the record, and the
+    default has since changed to 0.01 px."""
+    if cli_value is not None:
+        return float(cli_value)
+    if cfg and 'pos_err_floor' in cfg and cfg['pos_err_floor'] is not None:
+        return float(cfg['pos_err_floor'])
+    raise SystemExit(f"{stage}: the {upstream} run_config records no pos_err_floor and none was given.  Give --pos_err_floor "
+                     f"explicitly (alignments older than the record used 0.05 px by default; today's default is "
+                     f"{DEFAULT_FLOOR_PX} px); no value is assumed.")
 
 
 def uncovered_floor(pos_err_floor):
