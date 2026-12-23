@@ -188,8 +188,8 @@ def test_compute_logprob_cost_finite():
     dy = np.array([0.0, 0.1, 0.2, 0.3])
     cost = compute_logprob_cost(dx, dy, C)
     assert np.all(np.isfinite(cost))
-    # All costs should be positive (log(det > 0) + mahal >= 0)
-    assert np.all(cost > 0)
+    # cost = log(det C) + mahal^2; negative whenever det < 1 (here det = 0.5^4), so the old 'cost > 0' was wrong (12-23, audit N2)
+    assert np.allclose(cost, np.log(0.5 ** 4) + (dx ** 2 + dy ** 2) / 0.25)
 
 
 # ---------------------------------------------------------------------------

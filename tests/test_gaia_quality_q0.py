@@ -314,6 +314,8 @@ ALLOW = {
     'bp3m/gaia_modes.py': None, 'bp3m/qso_allsky.py': None,                    # DR3 QSO TAP queries (DR4 QSO rule = open gap)
     'bp3m/gaia_release.py': None,                                              # LEGACY constant + DR3 run_config text
     'bp3m/pipeline/download_gaia.py': None,                                    # DR3 flags + frozen DR4 cache text (legacy col)
+    'bp3m/gaia_d4k.py': ['n10 > 137, star RUWE'],                              # module docstring prose, not a rule (12-23)
+    'bp3m/gaia_store.py': ["['clean_label'] * ('clean_label' in keep)"],       # column pass-through, not a rule (12-23)
     'bp3m/solver.py': ['ruwe <= 1.4', 'lost to ruwe/q_hst/resid filter'],     # DR3 branch of _cache_gaia; a log message
     'bp3m/gaia_sys/gaia_v3.py': None,                                          # DR3 v3 kernel (RUWE is a kernel covariate)
     'bp3m/pipeline/run_pop_fit_v2.py': ["df['ruwe'].to_numpy(float) > 1.4", 'sources with RUWE > 1.4'],  # DR3 else-branch of q0_ref_ok

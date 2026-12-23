@@ -2,8 +2,8 @@
 
 import numpy as np
 import pytest
-import sys, os
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+# 12-23 (audit N2): no sys.path insert here.  It put tests/ first, so tests/pypass hid the real pypass package
+# ('from pypass import run_photometry' failed); pyproject pythonpath = ['.', 'tests/pypass'] gives both.
 
 from pypass.core import eval_psf_and_grad
 

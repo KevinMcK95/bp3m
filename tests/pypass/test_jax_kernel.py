@@ -287,7 +287,8 @@ def test_prepare_jax_inputs_shapes(gauss_psf):
         gain=1.0, read_noise=5.0,
     )
 
-    assert result['psf_tiles'].shape        == (n_stars, TS, TS)
+    assert result['psf_peak'].shape         == (n_stars,)      # 5568816 (06-17): psf_tiles replaced by the scalar psf_peak on purpose
+    assert 'psf_tiles' not in result
     assert result['psf_coeff_tiles'].shape  == (n_stars, TS, TS)
     assert result['psf_coeff_tiles'].dtype  == np.float64
     assert result['pixel_vals'].shape       == (n_stars, N_PIX)

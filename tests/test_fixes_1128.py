@@ -537,6 +537,7 @@ def test_a9_reference_domain_record(monkeypatch):
 def _t14x2_store(root, gaia='v3j2cand_1.1.0_kposX', nep=True, floor='BP3M_EUCLID_FLOOR_MAS=0 (E1 baked in)'):
     pd.DataFrame({'unit': [1]}).to_csv(root / 'units.csv', index=False)
     json.dump({'gaia_model': gaia, 'nep_only': nep, 'floor_env_required': floor, 'camera_id': 'cam',
+               'fp_registration': {'kind': 'pixel'},      # 12-23: required by check_fp_registration since 72b9ce2 (12-06)
                'inputs': [{'role': 'camera', 'sha256': 'aa'}, {'role': 'E1x2 error model', 'sha256': 'bb'}],
                'output_quads': {'1': 'cc'}}, open(root / 'calibration_t14x2.json', 'w'))
 

@@ -40,9 +40,8 @@ def test_nan_mag_is_error():
     H.set_model(None)
 
 
-def test_bad_model_rejected():
-    import tempfile
-    d = tempfile.mkdtemp(dir='/tmp/claude-22155/-bootes-raid6-users-kmckinnon-claude-bp3m/5aa187c6-5099-4e12-bb94-f0f6c4167d22/scratchpad')
+def test_bad_model_rejected(tmp_path):
+    d = str(tmp_path)      # 12-23 (audit S5): was a hard-coded folder of one past session
     p = os.path.join(d, 'bad.json'); json.dump({'model': 'starH', 'per_key': {'A/B/C': {'mag_edges': [1], 's_meas': [1], 'floor_px2': 0}}}, open(p, 'w'))
     with pytest.raises(ValueError):
         H.set_model(p)
@@ -63,7 +62,6 @@ ROWS = '/home/jupyter-kmckinnon/data_bootes/hst_dist_corr/ml/v13a/v13cA/noise_st
 GROWS = '/home/jupyter-kmckinnon/data_bootes/hst_dist_corr/ml/v13a/v13cA/noise_starHF/gaia'
 GH = '/home/jupyter-kmckinnon/data_bootes/bp3m/GaiaHub_results'
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SCR = '/tmp/claude-22155/-bootes-raid6-users-kmckinnon-claude-bp3m/5aa187c6-5099-4e12-bb94-f0f6c4167d22/scratchpad'
 
 
 def _training():

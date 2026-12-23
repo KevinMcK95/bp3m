@@ -87,14 +87,15 @@ def test_build_gaia_cov_symmetric():
 def test_inflation_6p():
     """
     For a 6p star with pmra_error=2.0, the inflated PM variance should be
-    sigma² * mult_6p + pm_sys_err² = 4.0 * 1.22 + 0.026² = 4.880676.
+    (sigma * mult_6p)² + pm_sys_err² = 4.0 * 1.22² + 0.026² = 5.954276 (mult_* multiply SIGMA: ea4224f, 09-21,
+    which fixed build_gaia_cov; this test kept the old, under-inflating expectation until 12-23).
     (The floor adds pm_sys_err² as a systematic component, not a minimum.)
     """
     df = _fake_gaia_df(n=1, solution_type='6p')
     df['pmra_error'] = 2.0
     C = build_gaia_cov(df)
     pm_floor = GAIA_SYS['pm_sys_err'] ** 2
-    expected = 4.0 * GAIA_SYS['mult_6p'] + pm_floor
+    expected = 4.0 * GAIA_SYS['mult_6p'] ** 2 + pm_floor
     assert C[0, 2, 2] == pytest.approx(expected, rel=1e-6)
 
 
@@ -103,7 +104,7 @@ def test_inflation_5p():
     df['pmra_error'] = 2.0
     C = build_gaia_cov(df)
     pm_floor = GAIA_SYS['pm_sys_err'] ** 2
-    expected = 4.0 * GAIA_SYS['mult_5p'] + pm_floor
+    expected = 4.0 * GAIA_SYS['mult_5p'] ** 2 + pm_floor
     assert C[0, 2, 2] == pytest.approx(expected, rel=1e-6)
 
 

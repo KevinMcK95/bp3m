@@ -33,7 +33,7 @@ def _catalog(tmp, n=4000, seed=1, two_chips=True):
     flc = os.path.join(tmp, 'jtest01abq_flc.fits')
     fits.BinTableHDU.from_columns(cols).writeto(flc.replace('_flc.fits', '_flc_catalog.fits'), overwrite=True)
     fits.PrimaryHDU().writeto(flc, overwrite=True)
-    return flc, fits.getdata(flc.replace('_flc.fits', '_flc_catalog.fits'))
+    return flc, fits.getdata(flc.replace('_flc.fits', '_flc_catalog.fits'), memmap=False)   # 12-23: a memory-mapped table kept the file open, so the temp folder could not be removed on NFS
 
 
 class _Fake:

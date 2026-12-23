@@ -28,17 +28,22 @@ def _parse(argv):
 REQUIRED = ['--name', 'TestField']
 
 
-def test_parse_args_defaults():
+def test_parse_args_defaults(tmp_path, monkeypatch):
+    # 12-23 (audit N2): the default is $BP3M_HOME/config.toml's lib_dir, else bp3m.setup.DEFAULT_LIB_DIR (e94a5ae, 4403308:
+    # "never GaiaHub-master/lib"); the old expectation was the pre-06-04 path and depended on the machine's config.
+    import bp3m.setup as S
+    monkeypatch.setenv('BP3M_HOME', str(tmp_path))                     # no config file here
     args = _parse(REQUIRED)
+    assert args.lib_dir == str(S.DEFAULT_LIB_DIR) and 'GaiaHub-master' not in args.lib_dir
+    (tmp_path / 'config.toml').write_text('lib_dir = "/from/config/lib"\n')
+    assert _parse(REQUIRED).lib_dir == '/from/config/lib'
     assert args.name == 'TestField'
-    from pathlib import Path
-    assert args.lib_dir == str(Path.home() / 'GaiaHub-master' / 'lib')
-    assert args.min_gmag == 16.0
+    assert args.min_gmag == 0.0         # 1efa9e3 (07-21): no bright limit by default (was 16.0)
     assert args.max_gmag is None        # no faint limit by default
     assert args.time_baseline is None   # no baseline limit by default
     assert args.hst_im_type == '_flc'
     assert args.telescope == 'HST'
-    assert args.n_bp3m_iter == 20
+    assert args.n_bp3m_iter == 50      # 12ee53c (08-05): default 20 -> 50
     assert args.poly_order == 1
 
 
@@ -56,9 +61,10 @@ def test_parse_args_name_target():
 
 def test_parse_args_ra_dec():
     args = _parse(['--ra', '15.0', '--dec', '-33.7', '--search_radius', '0.3'])
-    assert args.ra == pytest.approx(15.0)
-    assert args.dec == pytest.approx(-33.7)
-    assert args.search_radius == pytest.approx(0.3)
+    # dc6b889 (08-12): --ra/--dec/--search_radius take one value per pointing (nargs='+')
+    assert args.ra == pytest.approx([15.0])
+    assert args.dec == pytest.approx([-33.7])
+    assert args.search_radius == pytest.approx([0.3])
 
 
 def test_parse_args_skip_flags():

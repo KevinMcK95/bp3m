@@ -290,7 +290,7 @@ def _parse_args():
     # ── Alignment (BP3M) ──────────────────────────────────────────────────────
     bp = p.add_argument_group('Bayesian alignment (BP3M)')
     bp.add_argument('--n_bp3m_iter', type=int, default=50,
-                    help='Maximum BP3M outer iterations (default 20)')
+                    help='Maximum BP3M outer iterations (default 50)')
     bp.add_argument('--n_samples', type=int, default=1000,
                     help='Posterior samples for uncertainty estimation (default 1000). '
                          'Only used when --mcmc_posteriors is set.')
