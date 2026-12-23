@@ -3961,7 +3961,7 @@ def _measure_astrometry_proper(
         n_outliers = len(outlier_snames)
         if fit is None or not det_data:
             base_row['n_outliers_xmatch'] = n_outliers
-            base_row['outlier_images']    = ','.join(set(outlier_snames))
+            base_row['outlier_images']    = ','.join(sorted(set(outlier_snames)))
             return base_row
 
         u   = fit['u']    # (5,) mas: corrections relative to Gaia reference
@@ -4032,7 +4032,7 @@ def _measure_astrometry_proper(
             'corr_pmra_pmdec_xmatch':  corr_pm,
             'n_detect_fit':            fit['N'],
             'n_outliers_xmatch':       n_outliers,
-            'outlier_images':          ','.join(set(outlier_snames)),
+            'outlier_images':          ','.join(sorted(set(outlier_snames))),
             'det_chi2':                det_chi2_str,
             'epoch_ref_xmatch':        __import__('bp3m.gaia_release', fromlist=['current']).current().ref_epoch,
             'chi2_xmatch':             chi2_dof,
