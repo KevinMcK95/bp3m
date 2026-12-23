@@ -1223,6 +1223,7 @@ def _save_results(output_dir, solver, images, gaia_catalog, image_names,
         rows.append(dict(
             image_name=img,
             n_stars_alignment=n_align,
+            fit_support=__import__('bp3m.star_flags', fromlist=['fit_support']).fit_support(n_align),   # 12-23 (audit OR-1)
             n_stars_astrometry_only=n_astrom,
             a=a, b=b, c=c, d=d,
             delta_ra0_mas=(meta.get('ra0_final', meta['ra0']) - meta['ra0']) * 3_600_000.0,

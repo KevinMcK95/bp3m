@@ -2755,6 +2755,22 @@ def main():
             print("─"*50)
             print(f"End: {_dt.now():%Y-%m-%d %H:%M:%S}")
             print(f"\nIndividual fitting complete: {_n_ok} succeeded, {_n_fail} failed" + (f", {_n_skip} dropped (no usable Gaia stars or < --bp3m_min_stars)" if _n_skip else ""))
+            # 12-23 (audit OR-1; user 12-23): "succeeded" includes fits that rest on fewer than 3 alignment stars and so mostly
+            # return their prior.  They are kept, but counted here and labelled in image_transformations.csv (fit_support).
+            try:
+                import csv as _csv_s
+                from bp3m.star_flags import fit_support as _fs_s
+                _sup = {'ok': 0, 'thin': 0, 'prior_dominated': 0}
+                for _img in _indv_names:
+                    _f_s = Path(_indv_root) / _img / 'image_transformations.csv'
+                    if _f_s.is_file():
+                        with open(_f_s) as _h_s:
+                            for _row_s in _csv_s.DictReader(_h_s):
+                                _sup[_fs_s(float(_row_s['n_stars_alignment']))] += 1
+                print(f"Fit support (alignment stars per fitted image or chip): {_sup['ok']} ok (>= 6), {_sup['thin']} thin (3-5), "
+                      f"{_sup['prior_dominated']} prior-dominated (< 3: effectively not measured)")
+            except Exception as _e_s:
+                print(f"  fit-support count not made: {type(_e_s).__name__}: {_e_s}")
             # one file per table per field for the GDC work (refit AND cached images)
             try:
                 from bp3m.pipeline.residual_export import consolidate_field as _consolidate

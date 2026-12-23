@@ -4407,6 +4407,7 @@ def run_pop_fit(
         _rows.append(dict(
             image_name=img,
             n_stars_alignment=int(np.sum(d_img.get('use_for_fit', np.zeros(0, bool)))),
+            fit_support=__import__('bp3m.star_flags', fromlist=['fit_support']).fit_support(int(np.sum(d_img.get('use_for_fit', np.zeros(0, bool))))),   # 12-23 (audit OR-1)
             n_stars_astrometry_only=int(np.sum(
                 use_ast & ~d_img.get('use_for_fit', np.zeros(0, bool)))),
             a=a, b=b, c=c, d=d,

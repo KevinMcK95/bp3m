@@ -311,6 +311,40 @@ def propagate_zps_bfs(component, pairwise_zps, ref_name):
     return zps
 
 
+def zp_mode():
+    """12-23 (audit eighth review, item 2).  BP3M_XMV_ZP = 'bfs' (default: zero points along one spanning tree from the
+    reference image, each image judged against the reference) or 'lsq' (zero points from all overlaps at once, each image
+    judged against all the images it overlaps).  'lsq' has no path and no special image, so its flags do not depend on the
+    order or the names of the images."""
+    m = os.environ.get('BP3M_XMV_ZP', 'bfs').strip().lower()
+    if m not in ('bfs', 'lsq'):
+        raise ValueError(f"BP3M_XMV_ZP={m!r}: expected 'bfs' or 'lsq'")
+    return m
+
+
+def solve_zps_lsq(component, pairwise_zps, ref_name):
+    """Zero points of one overlap component from ALL its pairwise offsets: minimise
+        sum over pairs (a, b) of n_shared * (zp_b - zp_a - pairwise_zps[(a, b)][0]) ** 2
+    with zp[ref_name] = 0 (the same sign convention as propagate_zps_bfs).  The weight is the number of shared stars (the
+    variance of a median of n differences falls as 1 / n).  The solution is unique for a connected component and does not
+    depend on any path; ref_name only sets the constant, which cancels in every flag.  Images are put in name order before the
+    system is built so that the floating-point result is the same in every run."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.linalg import spsolve
+    names = sorted(component); ix = {n: i for i, n in enumerate(names)}; N = len(names)
+    if N == 1:
+        return {ref_name: 0.0}
+    r_, c_, v_ = [], [], []; rhs = np.zeros(N)
+    for (a, b) in sorted(k for k in pairwise_zps if k[0] < k[1] and k[0] in ix and k[1] in ix):
+        z, n = pairwise_zps[(a, b)]; w = float(n); i, j = ix[a], ix[b]
+        r_ += [i, j, i, j]; c_ += [i, j, j, i]; v_ += [w, w, -w, -w]
+        rhs[j] += w * z; rhs[i] -= w * z
+    keep = np.array([i for i in range(N) if names[i] != ref_name])
+    L = coo_matrix((v_, (r_, c_)), shape=(N, N)).tocsc()[keep][:, keep]
+    x = np.zeros(N); x[keep] = spsolve(L, rhs[keep])
+    return {n: float(x[ix[n]]) for n in names}
+
+
 def mad(x):
     return float(np.median(np.abs(x - np.median(x))))
 
@@ -345,7 +379,7 @@ def wcs_offset_px(d_i, d_ref):
 # ---------------------------------------------------------------------------
 
 def validate_filter_group(group, ref_name, zp_dict, mag_scatter_thr, offset_tol_mag,
-                          offset_tol_px, cross_camera_extra_tol=0.05, z_outlier=3.0):
+                          offset_tol_px, cross_camera_extra_tol=0.05, z_outlier=3.0, image_test='ref'):
     """
     Validate a set of images forming one overlap-connected component.
 
@@ -413,6 +447,28 @@ def validate_filter_group(group, ref_name, zp_dict, mag_scatter_thr, offset_tol_
         .apply(per_source_stats)
         .reset_index())
 
+    # --- 12-23, image_test='consensus' (BP3M_XMV_ZP=lsq): each image against ALL the images it shares stars with ---
+    # per detection, the mean of the OTHER images' normalised magnitudes of that star (inverse-variance weights when errors
+    # exist), minus this image's; the image's offset is the median over its stars seen in two or more images.  No image is
+    # special, so the verdict does not depend on which image is the reference.  The extra cross-camera tolerance goes to
+    # images whose camera is not the component's most common one (ties: first camera name).
+    _cons = None
+    if image_test == 'consensus':
+        _c = combined[np.isfinite(combined['mag_norm'].to_numpy())].copy()
+        _w = (1.0 / (np.clip(_c['mag_err'].to_numpy(), 1e-4, None) + 0.01) ** 2) if has_err else np.ones(len(_c))
+        _w = np.where(np.isfinite(_w), _w, 0.0)
+        _c['_w'] = _w; _c['_wm'] = _w * _c['mag_norm'].to_numpy()
+        _g = _c.groupby('gaia_source_id')
+        _sw, _swm = _g['_w'].transform('sum').to_numpy(), _g['_wm'].transform('sum').to_numpy()
+        _den = _sw - _w
+        _ok = _den > 1e-12 * np.maximum(_sw, 1e-300)
+        _c['_d'] = np.where(_ok, (_swm - _c['_wm'].to_numpy()) / np.where(_ok, _den, 1.0) - _c['mag_norm'].to_numpy(), np.nan)
+        _cons = {n: g['_d'].to_numpy()[np.isfinite(g['_d'].to_numpy())] for n, g in _c.groupby('image')}
+        _cams = sorted(d['camera'] for d in group.values())
+        _main_cam = max(sorted(set(_cams)), key=_cams.count)
+    elif image_test != 'ref':
+        raise ValueError(f'image_test={image_test!r}')
+
     # --- Per-image stats vs reference ---
     image_stats = {}
     for name, d in group.items():
@@ -433,10 +489,16 @@ def validate_filter_group(group, ref_name, zp_dict, mag_scatter_thr, offset_tol_
         else:
             residual_after_zp = np.nan
             offset_mag_ok     = True
+        if _cons is not None:
+            _dv = _cons.get(name, np.zeros(0))
+            tol = offset_tol_mag if d['camera'] == _main_cam else offset_tol_mag + cross_camera_extra_tol
+            n_shared = int(len(_dv))
+            residual_after_zp = float(np.median(_dv)) if n_shared >= 3 else np.nan
+            offset_mag_ok = (abs(residual_after_zp) < tol) if n_shared >= 3 else True
 
         image_stats[name] = {
             'ref_image':          ref_name,
-            'mag_scale':          'mag_st_gdc+CrossZP',
+            'mag_scale':          'mag_st_gdc+CrossZP' if _cons is None else 'mag_st_gdc+LsqZP',
             'same_camera_as_ref': same_camera,
             'used_stmag':         True,
             'n_shared_with_ref':  n_shared,
@@ -1026,7 +1088,7 @@ def validate_target(target, data_dir, mag_scatter_thr=0.1,
     if not images:
         print(f'No processed images found for {target}'); return
 
-    print(f'{target}: {len(images)} processed images')
+    print(f'{target}: {len(images)} processed images (zero points: {zp_mode()})')
 
     # Group by filter only — overlap-connectivity within each filter is
     # determined from the pairwise ZP graph, not assumed from the camera/detector.
@@ -1082,11 +1144,13 @@ def validate_target(target, data_dir, mag_scatter_thr=0.1,
                 continue
 
             ref_name = pick_reference(comp, {n: len(images[n]['matched']) for n in comp})
-            zp_dict  = propagate_zps_bfs(comp, pairwise, ref_name)
+            _zm = zp_mode()
+            zp_dict  = propagate_zps_bfs(comp, pairwise, ref_name) if _zm == 'bfs' else solve_zps_lsq(comp, pairwise, ref_name)
             group    = {n: images[n] for n in comp_names}       # 12-23: name order (was set order)
 
             source_stats, image_stats = validate_filter_group(
-                group, ref_name, zp_dict, mag_scatter_thr, offset_tol_mag, offset_tol_px)
+                group, ref_name, zp_dict, mag_scatter_thr, offset_tol_mag, offset_tol_px,
+                image_test='ref' if _zm == 'bfs' else 'consensus')
 
             for name in comp_names:
                 out = write_source_quality(images[name], source_stats, image_stats,

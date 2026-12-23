@@ -44,3 +44,26 @@ def ids_of_file(path) -> np.ndarray:
     t = pd.read_csv(path, usecols=lambda c: c in ('Gaia_id', COLUMN, 'chi2_hst', 'n_det_chi2'), dtype={'Gaia_id': np.int64})
     g = t['Gaia_id'].to_numpy(np.int64)[of_table(t)]
     return np.unique(g[g > 0])
+
+
+# ── Support of an image fit (audit OR-1; user decision 2026-12-23) ───────────────────────────────────────────────────────────
+# A six-parameter image fit needs 3 alignment stars; with fewer the result is mostly its prior.  Such fits are still made and
+# kept (user: "attempting to fit all images, even the prior dominated ones"), but they are labelled so that no reader takes
+# "fitted" to mean "measured".
+MIN_ALIGN_6P = 3          # below this: 'prior_dominated' (user: "fewer than 3 stars is effectively failed for a 6p fit")
+THIN_ALIGN = 6            # below this: 'thin'
+SUPPORT_COLUMN = 'fit_support'
+
+
+def fit_support(n_align) -> str:
+    """'prior_dominated' (< 3 alignment stars), 'thin' (< 6) or 'ok'."""
+    n = int(n_align)
+    return 'prior_dominated' if n < MIN_ALIGN_6P else ('thin' if n < THIN_ALIGN else 'ok')
+
+
+def support_of_table(t) -> np.ndarray:
+    """fit_support per row of an image_transformations table; recomputed from n_stars_alignment when the column is absent
+    (tables written before 2026-12-23)."""
+    if SUPPORT_COLUMN in t.columns:
+        return t[SUPPORT_COLUMN].astype(str).to_numpy()
+    return np.array([fit_support(n) for n in t['n_stars_alignment']], dtype=object)

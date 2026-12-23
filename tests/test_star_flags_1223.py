@@ -54,3 +54,21 @@ def test_member_list_sha256_is_order_free_and_sensitive():
     assert h != member_list_sha256(ids, [1, 3, 2])
     want = '\n'.join(str(g) for g in sorted([9223372036854775680, 4611686018427388032, 128]))
     assert h == hashlib.sha256(want.encode()).hexdigest()
+
+
+def test_fit_support_classes():
+    """Audit OR-1 / user 12-23: fewer than 3 alignment stars = prior-dominated, fewer than 6 = thin."""
+    import pandas as pd
+    from bp3m import star_flags as sf
+    assert [sf.fit_support(n) for n in (0, 1, 2, 3, 5, 6, 400)] == ['prior_dominated'] * 3 + ['thin'] * 2 + ['ok'] * 2
+    old = pd.DataFrame({'n_stars_alignment': [2, 4, 9]})
+    assert list(sf.support_of_table(old)) == ['prior_dominated', 'thin', 'ok']
+    new = old.assign(fit_support=['ok', 'ok', 'thin'])                      # a stored column wins over a recount
+    assert list(sf.support_of_table(new)) == ['ok', 'ok', 'thin']
+
+
+def test_fit_support_is_written_by_every_image_table_writer():
+    import pathlib
+    root = pathlib.Path(__file__).resolve().parents[1]
+    for f in ('bp3m/pipeline/run_alignment.py', 'bp3m/pipeline/run_pop_fit.py', 'bp3m/pipeline/run_pop_fit_rotation.py'):
+        assert 'fit_support=' in (root / f).read_text(), f
