@@ -3349,6 +3349,48 @@ _GAIA_T_REF_MJD = 57388.5   # MJD of J2016.0 (DR3 only; 12-02: the code reads ga
 _GAIA_T_REF_YR  = 2016.0
 
 
+_P4_CHUNK = 500      # sources per task of the process mode
+_P4_FN = None        # the per-source fit, inherited by the forked workers (a closure cannot be pickled)
+
+
+def _phase4_procs() -> int:
+    """12-22: number of forked worker processes of the per-source fits (BP3M_PHASE4_PROCS; unset / 0 / 1 = threads as before)."""
+    raw = os.environ.get('BP3M_PHASE4_PROCS', '').strip()
+    if not raw:
+        return 1
+    n = int(raw)
+    if n < 0:
+        raise ValueError(f'BP3M_PHASE4_PROCS={raw}: must be >= 0')
+    return max(1, n)
+
+
+def _p4_init():
+    try:
+        from threadpoolctl import threadpool_limits
+        threadpool_limits(1)      # small matrices: one BLAS thread per worker
+    except ImportError:
+        pass
+
+
+def _p4_chunk(idx):
+    return [(ri, _P4_FN(ri)) for ri in idx]
+
+
+def _fork_map(fn, chunks, n_proc):
+    """fn over every index of every chunk in n_proc forked processes; yields the chunks' [(index, result)] in order.  The lookups are
+    shared copy-on-write; a worker that dies raises BrokenProcessPool (never a silent gap)."""
+    global _P4_FN
+    import multiprocessing as mp
+    from concurrent.futures import ProcessPoolExecutor
+    _P4_FN = fn
+    sys.stdout.flush(); sys.stderr.flush()
+    try:
+        with ProcessPoolExecutor(n_proc, mp_context=mp.get_context('fork'), initializer=_p4_init) as ex:
+            yield from ex.map(_p4_chunk, chunks)
+    finally:
+        _P4_FN = None
+
+
 def _measure_astrometry_proper(
     combined_df: pd.DataFrame,
     det_df: pd.DataFrame,
@@ -4005,7 +4047,9 @@ def _measure_astrometry_proper(
     n_total     = len(all_indices)
     n_workers   = min(8, os.cpu_count() or 1)
 
-    print(f"  [phase4] dispatching {n_total} sources across {n_workers} threads ...")
+    _n_proc = _phase4_procs() if n_total >= 200 else 1
+    print(f"  [phase4] dispatching {n_total} sources across "
+          f"{f'{_n_proc} processes' if _n_proc > 1 else f'{n_workers} threads'} ...", flush=True)
     _t_dispatch = time.perf_counter()
 
     # Thread-safe progress counter
@@ -4059,10 +4103,18 @@ def _measure_astrometry_proper(
             _report_progress(len(chunk_indices))
             return results
 
-        with ThreadPoolExecutor(max_workers=n_workers) as executor:
-            for chunk_results in executor.map(_process_chunk, chunks):
+        if _n_proc > 1:      # 12-22: forked processes (BP3M_PHASE4_PROCS); the threads above hold the GIL (Leo_I: 1.4 cores of 8)
+            # interleaved small chunks (heaviest sources spread evenly) so that few results are in flight at once
+            _nc = max(_n_proc, -(-n_total // _P4_CHUNK)); _pc = [all_indices[i::_nc] for i in range(_nc)]
+            for chunk_results in _fork_map(_fit_one_source, _pc, _n_proc):
                 for ri, res in chunk_results:
                     _store(ri, res)
+                _report_progress(len(chunk_results))
+        else:
+            with ThreadPoolExecutor(max_workers=n_workers) as executor:
+                for chunk_results in executor.map(_process_chunk, chunks):
+                    for ri, res in chunk_results:
+                        _store(ri, res)
     else:
         for row_i in all_indices:
             _store(row_i, _fit_one_source(row_i))
