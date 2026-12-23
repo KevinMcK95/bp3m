@@ -1070,7 +1070,8 @@ def load_image_data_flc(data_root, field_name: str,
     # images each star is trustworthy in.  Initial use_for_alignment rules:
     #
     #   Global exclusion (all images):
-    #     n_trustworthy <= 1               → excluded (poor cross-match consistency)
+    #     n_trustworthy == 0, or any_trustworthy False → excluded (poor cross-match consistency)
+    #       (this comment said "<= 1" until 12-23; the code below has used == 0 throughout)
     #     is_star_any_image == False        → excluded (classified non-star everywhere)
     #
     #   Per-image exclusion (specific star×image pair):
