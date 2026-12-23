@@ -15,6 +15,21 @@ from pathlib import Path
 import numpy as np
 
 
+
+def extras_for_base(extra, base_name: str, image_name: str, meta: dict):
+    """Rows of `extra` (detections of image_name, loader frame) that belong to the image entry base_name (audit YE-01 / YE-02,
+    12-23).  An UNSPLIT entry (base_name == image_name) takes every row.  A split half (<image>_hi / <image>_lo) takes the rows
+    of its chip by the rule of data_loader_flc.split_images_by_ccd: Y_orig (else Y) > y_split is the upper chip.  Every row
+    goes to exactly one half."""
+    if base_name == image_name or not base_name.endswith(('_hi', '_lo')):
+        return extra
+    import numpy as _np
+    from bp3m.data_loader_flc import _get_amp_splits
+    y = extra['Y_orig'] if 'Y_orig' in extra.columns else extra['Y']
+    hi = _np.asarray(y, float) > _get_amp_splits(meta)['y_split']
+    return extra[hi if base_name.endswith('_hi') else ~hi]
+
+
 def make_store(label: str, root):
     """The store of one survey label at its root (recorded in run_config['ground_surveys'])."""
     if label == 'cfht':
@@ -275,10 +290,9 @@ def join_ground(data_root, field_name, imgs, filtered_spi, gaia_catalog, stores,
                     continue
                 for _bn in _base:
                     _spi_df = filtered_spi[_bn]
-                    # respect the CCD split: keep extras in this half's Y range
-                    _ymin, _ymax = (_spi_df.Y.min() - 300,
-                                    _spi_df.Y.max() + 300)
-                    _e = _extra[(_extra.Y >= _ymin) & (_extra.Y <= _ymax)]
+                    # 12-23 (audit YE-01 / YE-02): the loader's own chip rule (extras_for_base), not a +-300 px window around
+                    # the Gaia stars' Y range (which gave gap stars to BOTH halves and cut an unsplit image's faint stars)
+                    _e = extras_for_base(_extra, _bn, _img_nm, imgs.get(_bn) or imgs.get(_base[0]) or {})
                     _e = _e[~_e.Gaia_id.isin(_spi_df.Gaia_id)]
                     if len(_e):
                         filtered_spi[_bn] = _pd_c.concat(
@@ -314,7 +328,7 @@ def join_ground(data_root, field_name, imgs, filtered_spi, gaia_catalog, stores,
                             continue
                         for _bn in _base:
                             _spi_df = filtered_spi[_bn]
-                            _e = _extra[(_extra.Y >= _spi_df.Y.min() - 300) & (_extra.Y <= _spi_df.Y.max() + 300)]
+                            _e = extras_for_base(_extra, _bn, _img_nm, imgs.get(_bn) or imgs.get(_base[0]) or {})      # 12-23 (audit YE-01 / YE-02): chip rule, no Y window
                             _e = _e[~_e.Gaia_id.isin(_spi_df.Gaia_id)]
                             # no double counting: a detection already in the image (same raw position) is never added again under another star
                             _dup = _pd_c.MultiIndex.from_arrays([_e.X_orig, _e.Y_orig]).isin(_pd_c.MultiIndex.from_arrays([_spi_df.X_orig, _spi_df.Y_orig]))
