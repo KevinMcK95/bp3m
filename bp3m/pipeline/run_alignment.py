@@ -1302,6 +1302,15 @@ def _save_results(output_dir, solver, images, gaia_catalog, image_names,
         g['chi2_hst_red'] = np.where(n_chi2 > 0, chi2_hst / (2 * n_chi2), np.nan)
     from bp3m.star_flags import hst_misfit as _hst_misfit, COLUMN as _MISFIT_COL
     g[_MISFIT_COL] = _hst_misfit(chi2_hst, n_chi2)       # 12-23 (audit SH-1): HST detections disagree with each other; ok_star unchanged
+    # 12-23 (audit LV-1 / SX-02): stars that had HST detections when loaded and have none in the reported solution.  Their row
+    # is Gaia alone.  Always written; ok_star follows it only with BP3M_ASTROM_TEST3=1 (below).
+    _n_load = np.zeros(solver.n_stars, dtype=int)
+    for img in image_names:
+        d_img = solver._img_data.get(img)
+        if d_img is not None and 'use_for_astrom_load' in d_img:
+            np.add.at(_n_load, d_img['sidx'][d_img['use_for_astrom_load']], 1)
+    g['n_det_loaded'] = _n_load
+    g['hst_all_rejected'] = (_n_load > 0) & (n_chi2 == 0)
 
     # Star-level test diagnostics (parity with ground_to_gaia_xmatch).
     # sigma_from_gaia_prior = sqrt(chi2_gaia) from the FINAL star tests, so it
@@ -1314,7 +1323,7 @@ def _save_results(output_dir, solver, images, gaia_catalog, image_names,
         from bp3m.star_flags import FAIL_COLUMN as _FAILC
         g['ok_star_gaia_test'] = g['ok_star'].to_numpy(bool).copy()      # the Gaia-compatibility verdict alone (SX-02)
         g[_FAILC] = _hst_fail
-        g['ok_star'] = g['ok_star'].to_numpy(bool) & ~_hst_fail
+        g['ok_star'] = g['ok_star'].to_numpy(bool) & ~_hst_fail & ~g['hst_all_rejected'].to_numpy(bool)
     g['prior_fallback']        = _used_prior
     g['delta_racosdec_bp3m'] = v_mean[:, 0]
     g['delta_dec_bp3m']      = v_mean[:, 1]

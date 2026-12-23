@@ -1305,6 +1305,9 @@ class BP3MSolver:
                 # (e.g. DELVE-only stars) whose HST positions still constrain their
                 # own v_hat via h_all (astrometry-only path in _solve_one_pass).
                 "use_for_astrom" : good_for_fitting | df['use_for_fit'].to_numpy(bool),
+                # 12-23 (audit LV-1): the astrometry mask as loaded, never modified; lets the star table say which stars had HST
+                # detections at the start and none at the end.
+                "use_for_astrom_load": (good_for_fitting | df['use_for_fit'].to_numpy(bool)).copy(),
                 "use_for_fit_max": ok_init.copy(),    # hard ceiling: only blocks 100px+ outliers
                 # detection-level bad-data mask (loader column; q_hst > 0 when absent).  Any
                 # path that admits detections outside use_for_fit (HST-only enable, member
