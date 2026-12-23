@@ -912,6 +912,69 @@ def _ensure_modes_cover_locked(base, copies, needed_ids, verbose) -> Path:
     return out
 
 
+_FAMILY_CACHE: dict = {}
+
+
+def _family_view(npz):
+    """(scalars that define the shared model, sorted ids, order, M, W, R) of a mode file; W memory-mapped when it can be."""
+    p = Path(os.path.abspath(npz)); k = (str(p), p.stat().st_mtime_ns, p.stat().st_size)
+    if k not in _FAMILY_CACHE:
+        from .gaia_model import npz_member_memmap
+        with np.load(p, allow_pickle=False) as z:
+            ids = z['source_id'].astype(np.int64)
+            head = {q: z[q].tolist() for q in ('model', 'calibration', 'sha256_calibration', 'conditioning', 'centre', 'spacing_deg',
+                                               'n_inducing', 'K', 'modes_version') if q in z.files}
+            arr = {}
+            for q in ('M', 'W', 'R'):
+                m = npz_member_memmap(p, q)
+                arr[q] = m if m is not None else z[q]
+        o = np.argsort(ids, kind='stable')
+        if len(_FAMILY_CACHE) > 8:
+            _FAMILY_CACHE.clear()
+        _FAMILY_CACHE[k] = (head, ids[o], o, arr)
+    return _FAMILY_CACHE[k]
+
+
+def modes_family_equivalent(file_a, file_b, star_ids):
+    """Audit, fourth review item 4 / sixth review item 3 (2026-12-23): may a fit made with mode file `file_a` be treated as made
+    with the same Gaia model as one that uses `file_b`?
+
+    True only when ALL of these hold; otherwise (False, reason) and the caller starts cold:
+      * both files belong to one family (the same original file beside them: <stem>.npz and its <stem>_ext<N>.npz copies);
+      * the quantities that define the shared modes and their prior are identical (model, calibration and its hash, conditioning,
+        centre, spacing, number of inducing points, K, modes version); the prior of the mode amplitudes is the unit normal in
+        every file, so identical K and basis definition is the whole shared part;
+      * each of `star_ids` is in both files or in neither, and for those in both the rows M, W and R are byte-identical.
+    Rows of the ORIGINAL file are copied unchanged into every extension, so they pass; a source ADDED by two different
+    extensions agrees only to rounding and fails here by design.
+    Returns (ok, reason, n_checked)."""
+    a, b = Path(os.path.abspath(file_a)), Path(os.path.abspath(file_b))
+    if a == b:
+        return True, 'same file', 0
+    if _ext_base(a) != _ext_base(b):
+        return False, 'different mode-file families', 0
+    if not (a.exists() and b.exists()):
+        return False, 'mode file missing', 0
+    ha, ia, oa, xa = _family_view(a); hb, ib, ob, xb = _family_view(b)
+    if ha != hb:
+        return False, 'shared mode definition differs (' + ','.join(sorted(q for q in set(ha) | set(hb) if ha.get(q) != hb.get(q))) + ')', 0
+    ids = np.unique(np.asarray(star_ids, np.int64)); ids = ids[ids > 0]
+    in_a, in_b = np.isin(ids, ia), np.isin(ids, ib)
+    if np.any(in_a != in_b):
+        return False, f'{int(np.sum(in_a != in_b))} star(s) in only one of the two files', 0
+    ids = ids[in_a]
+    ra = oa[np.searchsorted(ia, ids)]; rb = ob[np.searchsorted(ib, ids)]
+    def _rows(x, r):                      # rows r of x in the order given; a memory map is read in ascending file order
+        o = np.argsort(r, kind='stable'); v = np.ascontiguousarray(x[r[o]]); inv = np.empty_like(o); inv[o] = np.arange(len(o))
+        return v[inv]
+    for q in ('M', 'W', 'R'):
+        for s0 in range(0, len(ids), 20000):
+            va, vb = _rows(xa[q], ra[s0:s0 + 20000]), _rows(xb[q], rb[s0:s0 + 20000])
+            if va.shape != vb.shape or va.tobytes() != vb.tobytes():
+                return False, f'rows of {q} differ for stars the image uses', len(ids)
+    return True, f'same family, rows of {len(ids)} star(s) byte-identical', len(ids)
+
+
 def ensure_field_modes(copies, centre, out_dir=None, verbose=True, image_files=None, half_diag_deg=None, pad_arcsec=20.0) -> Path:
     """12-13: with `image_files` the modes cover only the d4k rows inside the image footprints + pad_arcsec (the v3 10-29 rule:
     bp3m.gaia_modes.image_footprints / drop_stray_footprints / in_footprints); the footprint key and pad are part of the cache key

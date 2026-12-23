@@ -1054,7 +1054,22 @@ def _apply_indv_init(solver, image_names, data_root, field_name, indv_results_na
         _gm_indv = _gm_rec(_cfg.get('gaia_model')).spec
         _gm_now = getattr(getattr(solver, 'gaia_model', None), 'spec', _GM().spec)
         if _gm_indv != _gm_now:
-            _fb(f'Gaia model {_gm_indv} != {_gm_now}', len(subs)); continue
+            # 12-23 (audit, sixth review item 3): two mode files of ONE family (<stem>.npz and its _ext<N> copies) are the same
+            # model for this image when the shared mode definition is identical and the rows of every star of the indv fit are
+            # byte-identical in both files.  Checked per image and counted; anything else starts cold as before.
+            _fam_ok, _fam_why = False, None
+            try:
+                _ga, _gb = _gm_rec(_cfg.get('gaia_model')), _gm_rec(_gm_now)
+                if _ga.modes != 'none' and _gb.modes != 'none' and _ga.spec.replace(_ga.modes, '') == _gb.spec.replace(_gb.modes, ''):
+                    from bp3m.gaia_d4k import modes_family_equivalent as _mfe
+                    _ids_indv = _pd.read_csv(d_indv / 'stellar_astrometry.csv', usecols=['Gaia_id'], dtype={'Gaia_id': np.int64})['Gaia_id'].to_numpy()
+                    _ids_now = np.concatenate([_sol_gid[np.asarray(solver._img_data[_s]['sidx'], int)] for _s in subs if _s in solver._img_data] or [np.zeros(0, np.int64)])
+                    _fam_ok, _fam_why, _ = _mfe(_ga.modes, _gb.modes, np.r_[_ids_indv, _ids_now])
+            except Exception as _e:
+                _fam_ok, _fam_why = False, f'family check failed: {type(_e).__name__}'
+            if not _fam_ok:
+                _fb(f'Gaia model {_gm_indv} != {_gm_now}' + (f' [{_fam_why}]' if _fam_why else ''), len(subs)); continue
+            stats['n_modes_family_equal'] = stats.get('n_modes_family_equal', 0) + len(subs)
         # 11-20 (handoff 15, C4): a Gaia model PACKAGE run warm-starts only from indv fits made with the same package, position table
         # and Gaia table (the spec string alone is the same for v3real4c and v3j2cand); a package-free run never from a package fit
         from bp3m.gaia_model import package_key as _gm_pkey, override_files as _gm_ov, files_md5 as _gm_md5
@@ -1159,6 +1174,9 @@ def _apply_indv_init(solver, image_names, data_root, field_name, indv_results_na
           f"({stats['n_seed_dets']} seeded alignment dets, "
           f"{stats['n_rejected_dets']} indv-rejected dets hard-blocked); "
           f"{stats['n_fallback']} images fell back")
+    if stats.get('n_modes_family_equal'):
+        print(f"    {stats['n_modes_family_equal']} image(s) used an indv fit made with another mode file of the same family "
+              f"(shared definition identical, rows of the image's stars byte-identical)")
     for r, n in sorted(stats['fallback_reasons'].items()):
         print(f"    fallback [{r}]: {n} images")
     if _hst_unverified:
