@@ -621,6 +621,7 @@ def run_alignment(  # noqa: C901
             'hst_noise_uncovered_floor_px': _hn_unc_floor,
             'pos_corr_status': _pc_status,
             'bp3m_env': _prov.env_record(),
+            'code': _prov.code_record(),                       # 12-23 (audit T1): commit / dirty flag / hash of the code imported
             # 11-29 (decision 9): the cross-match files this fit read (path, key, kind, sha256); every downstream stage
             # (v2 cross-match, pop fit, CTE, rotation, egsf, ...) uses exactly these
             'match_files': __import__('bp3m.match_files', fromlist=['record']).record(

@@ -516,6 +516,11 @@ def _clean(o):
 def _write_status(root: Path, base: dict, path: "Path | None" = None) -> None:
     import datetime
     base = dict(base); base['timestamp'] = datetime.datetime.now().isoformat(timespec='seconds')
+    try:                                                   # 12-23 (audit T1): the code and switches of THIS writer
+        from bp3m.pipeline.cross_match import _code_and_env
+        base.update(_code_and_env())
+    except Exception as _e:
+        base['code'] = {'errors': [f'{type(_e).__name__}: {_e}']}
     p = path if path is not None else root / 'xmatch_status.json'
     _mf().guard_write(p, 'cross-match status'); _mf().mark_created(p)
     p.write_text(json.dumps(_clean(base), indent=2, default=str)); _mf().invalidate()

@@ -285,7 +285,7 @@ def inherited_record(inh: dict) -> dict:
             **__import__('bp3m.gaia_model', fromlist=['provenance']).provenance(),
             **__import__('bp3m.hst_prior', fromlist=['current_settings']).current_settings(),
             'hst_noise_readout': __import__('bp3m.hst_noise', fromlist=['readout_record']).readout_record(),     # 11-29
-            'bp3m_env': _prov.env_record()}
+            'bp3m_env': _prov.env_record(), 'code': _prov.code_record()}
 
 
 def _chip_from_image(img: str) -> str | None:

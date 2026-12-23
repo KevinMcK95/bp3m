@@ -58,6 +58,13 @@ def _find_image_folders(output_dir: Path, field_name: str,
     return folders
 
 
+def _code_and_env() -> dict:
+    """12-23 (audit T1): {'code': run_provenance.code_record(), 'bp3m_env_all': every BP3M_* variable in effect} for a match
+    status file, so a match can be traced to the code copy and switches (drift search, seed list, ...) that wrote it."""
+    from bp3m import run_provenance as _prov
+    return {'code': _prov.code_record(), 'bp3m_env_all': {k: str(v) for k, v in sorted(os.environ.items()) if k.startswith('BP3M_')}}
+
+
 def _write_xmatch_status(root: Path, status: str, params_meta: dict,
                           reason: str = '', n_matched: int = 0) -> None:
     """Write xmatch_status_<key>.json recording the outcome of a cross-match attempt (11-29, decision 9: keyed by the full
@@ -73,6 +80,7 @@ def _write_xmatch_status(root: Path, status: str, params_meta: dict,
         'n_matched': n_matched,
         'params':    params_meta,
         'timestamp': datetime.datetime.now().isoformat(timespec='seconds'),
+        **_code_and_env(),                                 # 12-23 (audit T1): code + every BP3M_* switch in effect
     }, indent=2))
 
 

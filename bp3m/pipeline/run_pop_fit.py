@@ -4744,6 +4744,7 @@ def run_pop_fit(
                     'cte_n_iter': cte_n_iter},
             'exclude_2p_from_alignment': v1_exclude_2p, 'inflate_hst_errors': v1_inflate,
             'bp3m_env': _prov.env_record(),
+            'code': _prov.code_record(),
             'mu_pop_ra': float(mu_pop_current[0]),
             'mu_pop_dec': float(mu_pop_current[1]),
             'n_members': int(len(member_sidx)),

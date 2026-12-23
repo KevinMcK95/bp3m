@@ -2204,6 +2204,7 @@ def run_pop_fit_rotation(
             'pos_err_floor_override': pos_err_floor,
             **__import__('bp3m.gaia_model', fromlist=['provenance']).provenance(),
             'bp3m_env': _prov.env_record(),
+            'code': _prov.code_record(),
             'f_star_mult': float(f_current),
             'sigma_f_star_mult': None if np.isnan(sigma_f_final) else float(sigma_f_final),
             'theta_offset_deg': float(np.degrees(theta_current)),

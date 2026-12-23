@@ -227,3 +227,85 @@ def setting_from_record(cfg, key, cli_value, stage: str, upstream: str, legacy, 
     print(f"  WARNING: {stage}: the {upstream} run_config.json records no {key} (run before 11-28): using {val!r} "
           f"({'CLI' if cli_value is not None else 'pre-11-28 behaviour of this stage'}; not verifiable)")
     return val
+
+
+# ---------------------------------------------------------------------------
+# 12-23 (audit T1 / AUD-02): which code produced a result.
+# ---------------------------------------------------------------------------
+CODE_PACKAGES = ('bp3m', 'gaia_cross_match', 'ground_to_gaia_xmatch', 'pypass')
+CODE_TOP_FILES = ('bp3m_run.py', 'v2_match.py', 'run_joint_cte.py', 'direct_match_tag.py')
+_CODE_CACHE = {}
+
+
+def code_files(root) -> list:
+    """Relative paths of every .py file under the code packages of `root` (and the top-level scripts), sorted.
+    __pycache__ and notebooks/ are skipped."""
+    root = Path(root); out = []
+    for pkg in CODE_PACKAGES:
+        for dp, dn, fn in os.walk(root / pkg):
+            dn[:] = sorted(d for d in dn if d not in ('__pycache__', 'notebooks'))
+            out += [os.path.relpath(os.path.join(dp, f), root) for f in fn if f.endswith('.py')]
+    out += [f for f in CODE_TOP_FILES if (root / f).is_file()]
+    return sorted(set(out))
+
+
+def code_tree_sha256(root) -> tuple:
+    """(digest, n_files): sha256 over the sorted list of 'relative/path\0<sha256 of the file bytes>\n'.  Two source
+    trees have the same digest exactly when they hold the same .py files with the same bytes, wherever they are."""
+    h = hashlib.sha256(); files = code_files(root)
+    for rel in files:
+        h.update(rel.replace(os.sep, '/').encode() + b'\0' + hashlib.sha256((Path(root) / rel).read_bytes()).hexdigest().encode() + b'\n')
+    return h.hexdigest(), len(files)
+
+
+def _git(root, *args):
+    import subprocess
+    try:
+        r = subprocess.run(['git', '-C', str(root), *args], capture_output=True, text=True, timeout=60)
+        return r.stdout if r.returncode == 0 else None
+    except Exception:
+        return None
+
+
+def code_record(root=None) -> dict:
+    """The code this process imported bp3m from (run_config / xmatch status key 'code'):
+      source_root      folder that holds the bp3m package
+      code_sha256      code_tree_sha256(source_root): identifies the exact files, git or not
+      n_code_files
+      git_commit       HEAD of source_root when it is a git checkout, else None
+      git_dirty        True when a tracked code file differs from HEAD or an untracked .py sits in a code package
+                       (None when not a git checkout)
+      declared_commit  first token of SNAPSHOT_COMMIT / COMMIT.txt in source_root, when present (a private copy's own
+                       statement; NOT verified here -- compare code_sha256 with the commit's export to verify)
+    Never raises: a field that cannot be determined is None and 'errors' says why."""
+    if root is None:
+        import bp3m as _b
+        root = Path(_b.__file__).resolve().parent.parent
+    root = Path(root).resolve(); key = str(root)
+    if key in _CODE_CACHE:
+        return dict(_CODE_CACHE[key])
+    rec = {'source_root': key, 'code_sha256': None, 'n_code_files': None, 'git_commit': None, 'git_dirty': None,
+           'declared_commit': None, 'errors': []}
+    try:
+        rec['code_sha256'], rec['n_code_files'] = code_tree_sha256(root)
+    except Exception as e:
+        rec['errors'].append(f'code_sha256: {type(e).__name__}: {e}')
+    if (root / '.git').exists():
+        head = _git(root, 'rev-parse', 'HEAD')
+        st = _git(root, 'status', '--porcelain', '--untracked-files=all', '--', *CODE_PACKAGES, *CODE_TOP_FILES)
+        if head is None or st is None:
+            rec['errors'].append('git: rev-parse or status failed')
+        else:
+            rec['git_commit'] = head.strip()
+            rec['git_dirty'] = any(l[3:].strip().endswith('.py') and '/notebooks/' not in l for l in st.splitlines())
+    for f in ('SNAPSHOT_COMMIT', 'COMMIT.txt'):
+        try:
+            t = (root / f).read_text().split()
+            if t:
+                rec['declared_commit'] = t[0]; break
+        except OSError:
+            pass
+    if not rec['errors']:
+        del rec['errors']
+    _CODE_CACHE[key] = rec
+    return dict(rec)
