@@ -26,6 +26,11 @@ MAX_ITER = 20
 GAIN     = 1.0
 RN       = 5.0
 SKY      = 200.0
+# Flux threshold for the end-to-end tests.  With sky 200 and read noise 5 the
+# noise in a 7x7 fit window is a few hundred counts, so fmin=100 lets ~115
+# noise peaks through (find_sources has no significance cut); the injected
+# stars are 3000-8000 counts.  Audit N2, seventh review item 3 (2026-12-23).
+FMIN_TEST = 1000.0
 
 
 @pytest.fixture(scope="module")
@@ -267,7 +272,7 @@ def test_run_photometry_jax_finds_stars(gauss_psf):
     true_ys = np.array([y for x, y, f in stars], dtype=float)
 
     records = run_photometry(data, gauss_psf, psf_scale=PSF_SCALE, half_width=3,
-                             gain=GAIN, read_noise=RN, fmin=100.0,
+                             gain=GAIN, read_noise=RN, fmin=FMIN_TEST,
                              backend='jax')
 
     assert len(records) == 3, f"Expected 3 stars, got {len(records)}"
@@ -288,7 +293,7 @@ def test_run_photometry_jax_vs_numpy_positions(gauss_psf):
     data  = inject_stars(stars, gauss_psf, PSF_SCALE, sky=SKY, seed=11)
 
     kw = dict(psf_scale=PSF_SCALE, half_width=3,
-              gain=GAIN, read_noise=RN, fmin=100.0,
+              gain=GAIN, read_noise=RN, fmin=FMIN_TEST,
               sigma_clip=False)
 
     rec_np  = run_photometry(data, gauss_psf, backend='numpy', **kw)
@@ -313,7 +318,7 @@ def test_run_photometry_jax_vs_numpy_flux(gauss_psf):
     data = inject_stars([(100, 100, 5000)], gauss_psf, PSF_SCALE, sky=SKY, seed=12)
 
     kw = dict(psf_scale=PSF_SCALE, half_width=3,
-              gain=GAIN, read_noise=RN, fmin=100.0,
+              gain=GAIN, read_noise=RN, fmin=FMIN_TEST,
               sigma_clip=False)
 
     rec_np  = run_photometry(data, gauss_psf, backend='numpy', **kw)
@@ -336,7 +341,7 @@ def test_sigma_clip_clipped_mask_populated(gauss_psf):
     data[82, 81] += 3000.0   # cosmic-ray spike inside fit window
 
     records = run_photometry(data, gauss_psf, psf_scale=PSF_SCALE, half_width=3,
-                             gain=GAIN, read_noise=RN, fmin=100.0,
+                             gain=GAIN, read_noise=RN, fmin=FMIN_TEST,
                              sigma_clip=True, sigma_clip_sigma=4.0, sigma_clip_iter=2,
                              backend='jax')
     assert len(records) == 1
@@ -456,7 +461,7 @@ def test_run_photometry_jax_starrecord_fields(gauss_psf):
 
     data = inject_stars([(80, 80, 5000)], gauss_psf, PSF_SCALE, sky=SKY, seed=13)
     records = run_photometry(data, gauss_psf, psf_scale=PSF_SCALE, half_width=3,
-                             gain=GAIN, read_noise=RN, fmin=100.0,
+                             gain=GAIN, read_noise=RN, fmin=FMIN_TEST,
                              backend='jax')
 
     assert len(records) == 1
@@ -475,3 +480,24 @@ def test_run_photometry_jax_starrecord_fields(gauss_psf):
     assert np.all(np.linalg.eigvalsh(r.cov) > 0)
     assert r.pass_number == 1
     assert isinstance(r.converged, bool)
+
+
+# ---------------------------------------------------------------------------
+# 13. False detections on pure sky (audit N2, seventh review item 3)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize('backend', ['numpy', 'jax'])
+def test_run_photometry_pure_sky_false_detections(gauss_psf, backend):
+    """An image with no stars gives no detections at the tests' threshold.
+
+    This counts false detections; it does not test a significance cut, which
+    find_sources does not have.  At fmin=100 the same image returns of order
+    100 noise peaks, which is a known property and not asserted here.
+    """
+    from pypass import run_photometry
+
+    data = inject_stars([], gauss_psf, PSF_SCALE, sky=SKY, seed=21)
+    records = run_photometry(data, gauss_psf, psf_scale=PSF_SCALE, half_width=3,
+                             gain=GAIN, read_noise=RN, fmin=FMIN_TEST,
+                             sigma_clip=False, backend=backend)
+    assert len(records) == 0, f"{backend}: {len(records)} false detections on pure sky"

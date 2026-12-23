@@ -1308,7 +1308,8 @@ def run_pop_fit_rotation(
     imgs, stars_per_image, gaia_catalog = load_image_data_flc(
         data_root, field_name,
         pos_corr_table=pos_corr_table, pos_corr_model=pos_corr_model,
-        pos_err_floor=_floor, gaia_csv=v1_cfg.get('gaia_csv'))
+        pos_err_floor=_floor, gaia_csv=v1_cfg.get('gaia_csv'),
+        write_summary=False)   # audit PF-1: a population fit only reads the field
     if imgs is None or len(imgs) == 0:
         raise RuntimeError(f"No usable images found for '{field_name}'.")
 

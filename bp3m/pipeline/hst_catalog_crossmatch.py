@@ -4760,9 +4760,14 @@ def run_hst_crossmatch(
     _fill2 = None
     if _v1_astrom_path.exists():
         _va = pd.read_csv(_v1_astrom_path,
-                          usecols=['pmra_bp3m', 'pmdec_bp3m', 'parallax_bp3m',
-                                   'n_hst_used', 'prior_fallback'])
+                          usecols=lambda c: c in ('pmra_bp3m', 'pmdec_bp3m', 'parallax_bp3m',
+                                                  'n_hst_used', 'prior_fallback',
+                                                  'chi2_hst', 'n_det_chi2', 'hst_misfit'))
         _ok = (_va['n_hst_used'] > 0) & ~_va['prior_fallback'].astype(bool)
+        # audit SH-1: stars whose HST detections disagree with each other do
+        # not enter the field-typical motion (flag recomputed for old tables)
+        from bp3m.star_flags import of_table as _misfit_of_table
+        _ok &= ~np.asarray(_misfit_of_table(_va), dtype=bool)
         _fill2 = field_typical_astrometry(
             _va.loc[_ok, 'pmra_bp3m'], _va.loc[_ok, 'pmdec_bp3m'],
             plx=_va.loc[_ok, 'parallax_bp3m'])

@@ -2818,7 +2818,8 @@ def run_pop_fit(
                 data_root, field_name, pos_corr_table=_pct,
                 pos_err_floor=_floor, gaia_csv=_gcsv,
                 pos_corr_model=pos_corr_model,
-                n_processes=min(8, os.cpu_count() or 1))
+                n_processes=min(8, os.cpu_count() or 1),
+                write_summary=False)   # audit PF-1: a population fit only reads the field
             if imgs is None or len(imgs) == 0:
                 raise RuntimeError(f"No usable images found for '{field_name}'.")
 

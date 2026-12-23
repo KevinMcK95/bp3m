@@ -790,9 +790,16 @@ def load_image_data_flc(data_root, field_name: str,
                         delve_use_for_align: bool = False,
                         pos_corr_table: "str | Path | None" = None,
                         n_processes: int = 1,
-                        pos_corr_model: "str | None" = None):
+                        pos_corr_model: "str | None" = None,
+                        write_summary: bool = True):
     """
     Load BP3M inputs from the new FLC-based pipeline layout.
+
+    write_summary : the field-level HST/image_transformation_summaries.csv is
+        written only when this is True and the load is not restricted to an
+        image list.  Population fits pass False: they are readers of a field
+        and must not replace a file that the alignment pipeline owns (audit
+        PF-1, 2026-12-23).
 
     Directory layout expected::
 
@@ -1371,10 +1378,13 @@ def load_image_data_flc(data_root, field_name: str,
     # Full loads only: a restricted load (per-image indv fits, resume passes)
     # would clobber the field-level summary with a partial one — last writer
     # wins, and downstream completeness checks then under-count the field.
-    if summary_rows and restrict_images is None:
+    if summary_rows and restrict_images is None and write_summary:
         summary_df  = pd.DataFrame(summary_rows)
         summary_path = hst_root.parent.parent / "image_transformation_summaries.csv"
-        summary_df.to_csv(summary_path, index=False)
+        # private name, then rename: two loads at once cannot leave a torn file
+        _tmp_summary = summary_path.with_name(f"{summary_path.name}.tmp{os.getpid()}")
+        summary_df.to_csv(_tmp_summary, index=False)
+        os.replace(_tmp_summary, summary_path)
         print(f"  Image summary written to '{summary_path}'")
 
     print(f"  {len(images)} images loaded, "

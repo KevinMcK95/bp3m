@@ -1180,6 +1180,17 @@ def fit_batch_jax(
     psf_scale = inputs_dict['psf_scale']
     has_nm    = inputs_dict.get('has_noise_map', False)
     n_stars   = len(inputs_dict['dx0'])
+    if n_stars == 0:
+        # No candidates (e.g. a blank image): the chunk loop below would run
+        # zero times and np.concatenate would raise.  Return empty results of
+        # the right shapes, as the NumPy backend does.  (Found by the pure-sky
+        # test, audit N2, 2026-12-23.)
+        _e = np.zeros(0)
+        return dict(flux=_e.copy(), dx=_e.copy(), dy=_e.copy(), sky=_e.copy(),
+                    cov=np.zeros((0, 4, 4)), n_iter=np.zeros(0, dtype=int),
+                    converged=np.zeros(0, dtype=bool), delta_max=_e.copy(),
+                    qfit=_e.copy(), chi2=_e.copy(), psf_frac=_e.copy(),
+                    central_res=_e.copy())
     n_devices = len(jax.devices())
     from .hst1pass_scheme import psf_scheme as _ps
     _scheme   = _ps()
