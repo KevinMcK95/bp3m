@@ -707,6 +707,10 @@ def _parse_args():
                      help='Re-query MAST if the cached obs table is older than N days '
                           '(default 30). Set to 0 to always re-query, or use '
                           '--skip_mast_download to never re-query.')
+    ctl.add_argument('--synthetic_field', action='store_true',
+                     help='12-23 (audit YS-02): the field folder is SYNTHETIC (it carries SYNTHETIC_FIELD.json; see bp3m/synthetic_field.py '
+                          'and docs/SYNTHETIC_FIELD.md).  Required to run such a folder and refused for any other; every run_config.json '
+                          'of the run is marked "synthetic": true.  Changes nothing in the fit.')
     ctl.add_argument('--offline', action='store_true',
                      help='12-17: refuse ANY network use (sets BP3M_OFFLINE=1 for this run and every subprocess / worker): a socket guard '
                           'raises on any connection, astropy internet / IERS downloads are off, and each known download site (MAST, '
@@ -1097,6 +1101,8 @@ def main():
     from bp3m.run_provenance import announce_gaia_env as _announce_gaia_env
     _announce_gaia_env('bp3m')         # 11-28 (F18): Gaia model / files inherited from the ENVIRONMENT are said out loud
     args = _parse_args()
+    if getattr(args, 'synthetic_field', False):                    # 12-23 (audit YS-02): consent, inherited by every worker / later stage
+        os.environ['BP3M_SYNTHETIC_OK'] = '1'
     if getattr(args, 'offline', False) or os.environ.get('BP3M_OFFLINE', '') == '1':      # 12-17 offline mode (bp3m/offline.py)
         from bp3m.offline import install_guard as _offline_guard
         if args.ra is None or args.dec is None:
@@ -1393,6 +1399,10 @@ def main():
     _resolve_pointings(args)
 
     output_dir = Path(args.output_dir)
+    from bp3m import synthetic_field as _synf          # 12-23 (audit YS-02): marker and consent must agree, before anything is read or written
+    _syn_marker = _synf.guard(output_dir / args.name, 'bp3m')
+    if _syn_marker is not None:
+        print(f'  SYNTHETIC FIELD: {output_dir / args.name} ({_synf.MARKER}: {_syn_marker}); every run_config of this run is marked synthetic')
     from bp3m import gaia_store as _gstore_root
     if _gstore_root.enabled() or getattr(args, 'gaia_store_path', None):
         # 12-16 store5: the store folder, once per run (before any worker pool): --gaia_store_path, env alias, else <output_dir>/gaia_store

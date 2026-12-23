@@ -158,6 +158,8 @@ def run_alignment(  # noqa: C901
     import pandas as pd
 
     data_root   = Path(output_dir)
+    from bp3m import synthetic_field as _synf          # 12-23 (audit YS-02): also for callers that do not come through bp3m_run
+    _synf.guard(data_root / field_name, 'bp3m v1 alignment')
     output_bp3m = Path(bp3m_dir) if bp3m_dir is not None else data_root / field_name / "BP3M_results"
     output_bp3m.mkdir(parents=True, exist_ok=True)
     from bp3m.hardlinks import detach_tree as _detach_tree
@@ -1627,6 +1629,8 @@ def _save_results(output_dir, solver, images, gaia_catalog, image_names,
                    'hst_noise_readout': _hn.readout_record()})        # 11-29 (starHF3): readout-distance term in use?
     if run_config:
         config.update(run_config)
+    from bp3m import synthetic_field as _synf_rec      # 12-23 (audit YS-02): 'synthetic': true + the marker, for a synthetic field only
+    config.update(_synf_rec.record_for_output(output_dir))
     from bp3m.command_record import write_command_record
     write_command_record(output_dir, 'bp3m v1 alignment')
     with open(output_dir / 'run_config.json', 'w') as _f:

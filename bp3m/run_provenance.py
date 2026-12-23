@@ -200,6 +200,8 @@ def check_files(cfg, stage: str, upstream: str, roles=None) -> None:
 
 def check_upstream(cfg, stage: str, upstream: str, roles=None) -> None:
     """check_env + check_files (the usual pair for a stage that reuses an alignment)."""
+    from bp3m import synthetic_field as _synf           # 12-23 (audit YS-02): a synthetic alignment needs consent; real ones refuse it
+    _synf.check_record(cfg, stage, upstream)
     check_env(cfg, stage, upstream)
     check_files(cfg, stage, upstream, roles=roles)
 
