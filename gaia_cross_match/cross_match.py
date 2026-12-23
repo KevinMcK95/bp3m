@@ -229,7 +229,7 @@ ORIENTAT_FIT_MAX_DEG = 1.0      # never move the orientation further than this f
 def _orientat_in_gdc_frame(catalog_file, ra_cen, dec_cen, x_cen, y_cen, pixel_scale, orientat):
     """Orientation (deg) of the GDC-corrected frame, fitted from the catalogue's header-WCS RA/Dec and
     x_gdc/y_gdc so that the header-only guess has zero rotation.  None if it cannot be determined."""
-    t = fits.getdata(catalog_file)
+    t = __import__("gaia_cross_match.catcache", fromlist=["table"]).table(catalog_file)   # 12-18 ps3z: Step 4c cache (else getdata)
     ra = np.asarray(t['ra'], float); de = np.asarray(t['dec'], float)
     xg = np.asarray(t['x_gdc'], float); yg = np.asarray(t['y_gdc'], float)
     ok = np.isfinite(ra) & np.isfinite(de) & np.isfinite(xg) & np.isfinite(yg)

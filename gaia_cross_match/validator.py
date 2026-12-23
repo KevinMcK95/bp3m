@@ -153,7 +153,7 @@ def has_valid_stmag(matched_df):
             matched_df['hst_mag_st_gdc'].notna().any())
 
 
-def compute_pairwise_zps(group):
+def _compute_pairwise_zps_slow(group):
     """
     For every pair (a, b) of images in `group` that share ≥ 3 sources, compute:
 
@@ -187,6 +187,66 @@ def compute_pairwise_zps(group):
                     shared['mag_a'].values[ok] - shared['mag_b'].values[ok]))
                 result[(a, b)] = ( zp, n_ok)
                 result[(b, a)] = (-zp, n_ok)
+    return result
+
+
+def compute_pairwise_zps(group):
+    """12-19 ps3v: the same dict as _compute_pairwise_zps_slow (same keys, same insertion order, bit-identical zp floats and n_shared),
+    without its O(N^2) pandas merges over every image pair of a filter (COSMOS F850LP ~1,900 images = 1.8 M merges, hours single-
+    threaded; M31 F814W ~2,800 = 3.9 M).  One long (source id, image, mag) table of the finite rows; within each source every row
+    pair from two different images (image index i < j, so the difference is mag_a - mag_b with a = names[i], as the slow loop) --
+    duplicate ids in one image give the same cartesian product as the inner merge; non-finite rows are dropped first, which is the
+    slow loop's `ok` mask.  np.median of the same multiset is the same float whatever the order.  Pairs >= 3 are inserted in (i, j)
+    order, (a, b) then (b, a), as the slow loop.  Falls back to the slow loop (logged) unless every image's gaia_source_id is int64
+    (no NaN keys, which the merge would pair) and hst_mag_st_gdc float64; BP3M_XMV_FAST_PAIRS=0 forces the slow loop."""
+    names = list(group.keys())
+    mats = [group[a]['matched'] for a in names]
+    if os.environ.get('BP3M_XMV_FAST_PAIRS', '1') == '0':
+        return _compute_pairwise_zps_slow(group)
+    if not all(m['gaia_source_id'].dtype == np.int64 and m['hst_mag_st_gdc'].dtype == np.float64 for m in mats):
+        print('    pairwise ZPs: gaia_source_id not int64 / hst_mag_st_gdc not float64 in some image -> slow pairwise loop', flush=True)
+        return _compute_pairwise_zps_slow(group)
+    sid, img, mag = [], [], []
+    for i, m in enumerate(mats):
+        v = m['hst_mag_st_gdc'].to_numpy(np.float64)
+        f = np.isfinite(v)
+        sid.append(m['gaia_source_id'].to_numpy(np.int64)[f]); mag.append(v[f]); img.append(np.full(int(f.sum()), i, np.int64))
+    result = {}
+    if not names:
+        return result
+    sid = np.concatenate(sid); img = np.concatenate(img); mag = np.concatenate(mag)
+    o = np.lexsort((img, sid))
+    sid, img, mag = sid[o], img[o], mag[o]
+    if not len(sid):
+        return result
+    st = np.flatnonzero(np.r_[True, sid[1:] != sid[:-1]])
+    cnt = np.diff(np.r_[st, len(sid)])
+    N = len(names)
+    keys, diffs = [], []
+    for k in np.unique(cnt[cnt >= 2]):
+        s0 = st[cnt == k]
+        tu, tv = np.triu_indices(int(k), 1)
+        for b in range(0, len(s0), max(1, 2_000_000 // len(tu))):       # bounded temporaries
+            sb = s0[b:b + max(1, 2_000_000 // len(tu))]
+            u = (sb[:, None] + tu[None, :]).ravel(); v = (sb[:, None] + tv[None, :]).ravel()
+            keep = img[u] != img[v]                  # img ascending within a source: img[u] < img[v] here
+            u, v = u[keep], v[keep]
+            keys.append(img[u] * N + img[v]); diffs.append(mag[u] - mag[v])
+    if not keys:
+        return result
+    keys = np.concatenate(keys); diffs = np.concatenate(diffs)
+    o = np.argsort(keys, kind='stable')
+    keys, diffs = keys[o], diffs[o]
+    ks = np.flatnonzero(np.r_[True, keys[1:] != keys[:-1]])
+    ke = np.r_[ks[1:], len(keys)]
+    for s, e in zip(ks, ke):
+        n_ok = int(e - s)
+        if n_ok >= 3:
+            i, j = divmod(int(keys[s]), N)
+            a, b = names[i], names[j]
+            zp = float(np.median(diffs[s:e]))
+            result[(a, b)] = ( zp, n_ok)
+            result[(b, a)] = (-zp, n_ok)
     return result
 
 
