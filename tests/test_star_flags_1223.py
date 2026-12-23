@@ -41,3 +41,16 @@ def test_written_by_every_star_table_writer_and_read_by_the_population_fits():
     for n in ('run_pop_fit.py', 'run_pop_fit_rotation.py'):
         assert '_misfit_ids(Path(bp3m_dir)' in src[n] and '~_misfit_of(src)' in src[n], n
     assert '~_misfit_of(sa)' in src['run_pop_fit_v2.py']
+
+
+def test_member_list_sha256_is_order_free_and_sensitive():
+    """Audit SH-3 item 3: the member-list hash depends on the set only."""
+    import hashlib
+    import numpy as np
+    from bp3m.pipeline.run_pop_fit import member_list_sha256
+    ids = {4611686018427388032: 0, 128: 1, 256: 2, 9223372036854775680: 3}
+    h = member_list_sha256(ids, np.array([3, 0, 1]))
+    assert h == member_list_sha256(ids, [1, 3, 0])
+    assert h != member_list_sha256(ids, [1, 3, 2])
+    want = '\n'.join(str(g) for g in sorted([9223372036854775680, 4611686018427388032, 128]))
+    assert h == hashlib.sha256(want.encode()).hexdigest()

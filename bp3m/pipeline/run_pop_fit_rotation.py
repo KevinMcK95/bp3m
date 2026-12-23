@@ -2146,6 +2146,7 @@ def run_pop_fit_rotation(
         'sigma_mu_gaia_dec':     float(_sig_g[1]),
         'corr_mu_gaia_ra_dec':   _corr_mu_g,
         'n_members':             int(len(member_sidx)),
+        'member_list_sha256':    __import__('bp3m.pipeline.run_pop_fit', fromlist=['member_list_sha256']).member_list_sha256(solver.star_id_to_idx, member_sidx),
         'n_members_gaia_finite': int(_g_ok.sum()),
         'sigma_pm_masyr':        float(sigma_pm),
         'plx_pop_mas':           float(plx_pop),

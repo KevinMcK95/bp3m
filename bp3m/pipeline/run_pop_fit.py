@@ -575,6 +575,20 @@ def _apply_bp3m_flags(
           + ("" if has_ufa else " (no use_for_astrom.npz — used use_for_fit)"))
 
 
+def member_list_sha256(star_id_to_idx, member_sidx):
+    """SHA-256 of the final member list (audit SH-3 item 3, 2026-12-23).
+
+    The text hashed is the members' Gaia ids as decimal integers, sorted
+    ascending, joined by a newline with no trailing newline.  Two fits used
+    the same members if and only if these agree; --freeze_member_seed alone
+    does not guarantee that, because the sigma clip can still remove stars.
+    """
+    import hashlib
+    _idx_to_id = {int(i): int(g) for g, i in star_id_to_idx.items()}
+    _ids = sorted(_idx_to_id[int(i)] for i in np.asarray(member_sidx, int).ravel())
+    return hashlib.sha256('\n'.join(str(g) for g in _ids).encode()).hexdigest()
+
+
 def _restrict_images(names, imgs, restrict_filters, restrict_instdet, restrict_images=None):
     """--restrict_filters / --restrict_instdet (same semantics as bp3m) / --restrict_images
     (a text file of image base names, one per line, '#' comments; chip suffixes _hi/_lo
@@ -4629,6 +4643,7 @@ def run_pop_fit(
         'sigma_mu_gaia_dec':     float(_sig_g[1]),
         'corr_mu_gaia_ra_dec':   _corr_mu_g,
         'n_members':             int(len(member_sidx)),
+        'member_list_sha256':    member_list_sha256(solver.star_id_to_idx, member_sidx),
         'n_members_gaia_finite': int(_g_ok.sum()),
         'sigma_pm_masyr':        float(sigma_pm),
         'plx_pop_mas':           float(plx_pop),
@@ -5184,7 +5199,9 @@ def main(argv=None):
     parser.add_argument('--freeze_member_seed', action='store_true',
                         help='Like --use_member_seed, but membership refinement can only '
                              'REMOVE stars from the seed set — stars outside the seed can '
-                             'never become members.')
+                             'never become members.  NOT a fixed member list: the sigma clip '
+                             'still removes stars, so two runs with the same seed can end with '
+                             'different members; compare member_list_sha256 in mu_pop.json.')
     parser.add_argument('--seed_preclip', type=float, default=None,
                         help='Before the first solve, drop seed stars whose initial PM is more than this many '
                              'sigma (C_pm + sigma_pm^2) from the initial mu_pop (LVD / --mu_pop_init); only stars '
