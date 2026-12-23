@@ -121,9 +121,11 @@ def _load_catalog(field_dir: Path, gaia_source: str = 'v2', v2_name: str = 'BP3M
         sa_path = field_dir / v2_name / 'stellar_astrometry.csv'
         if sa_path.exists():
             sa = pd.read_csv(sa_path, dtype={'Gaia_id': np.int64})
+            from bp3m.star_flags import of_table as _misfit_of      # 12-23 (audit SH-1)
             sa = sa[np.isfinite(sa['pmra_bp3m'])
                     & (sa['sigma_pmra_bp3m'] > 0)
-                    & ~sa.get('prior_fallback', False)]
+                    & ~sa.get('prior_fallback', False)
+                    & ~_misfit_of(sa)]
             sub = sa.set_index('Gaia_id')
             hit = mc['gaia_source_id'].isin(sub.index) & (mc['gaia_source_id'] != 0)
             idx = mc.loc[hit, 'gaia_source_id']

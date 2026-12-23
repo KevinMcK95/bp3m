@@ -1,0 +1,46 @@
+"""12-23 (audit split-half finding SH-1): a star whose HST detections disagree with each other is not trusted.
+
+ok_star tests agreement with the Gaia prior only; for a Gaia two-parameter star that is a position test, so a star matched to the
+wrong HST source in some images, a blend or a galaxy passed with a small stated error (Leo I: 25 of 1,349 stars with reduced chi2 > 3,
+18 of them ok_star).  The rule and its numbers were fixed by the audit session (sixth review, item 2; checked by it on Leo I and
+M71), not chosen here:
+
+    hst_misfit = n_det_chi2 >= 3  and  chi2_hst_red > 3  and  P(chi2 > chi2_hst | dof = max(2 n_det_chi2 - 5, 1)) < 1e-6
+
+It is its own column; ok_star and the star's values are unchanged and no star is removed.  Population fits bar flagged stars from
+membership and from per-star summaries."""
+from __future__ import annotations
+import numpy as np
+
+MIN_DET = 3
+RED_CHI2 = 3.0
+P_VALUE = 1e-6
+N_PAR = 5
+COLUMN = 'hst_misfit'
+
+
+def hst_misfit(chi2_hst, n_det) -> np.ndarray:
+    from scipy.stats import chi2 as _chi2
+    c = np.asarray(chi2_hst, float); n = np.asarray(n_det, float)
+    with np.errstate(invalid='ignore', divide='ignore'):
+        red = np.where(n > 0, c / (2 * n), np.nan)
+        p = _chi2.sf(c, np.maximum(2 * n - N_PAR, 1))
+    return np.asarray((n >= MIN_DET) & (red > RED_CHI2) & (p < P_VALUE), bool)       # NaN chi2 -> not flagged (no test possible)
+
+
+def of_table(t) -> np.ndarray:
+    """The flag of every row of a stellar_astrometry table: its `hst_misfit` column, else the same rule from chi2_hst and n_det_chi2
+    (tables written before 12-23).  A table with neither is an error: the caller must not treat every star as tested."""
+    if COLUMN in t.columns:
+        return t[COLUMN].astype(bool).to_numpy()
+    if {'chi2_hst', 'n_det_chi2'}.issubset(t.columns):
+        return hst_misfit(t['chi2_hst'].to_numpy(float), t['n_det_chi2'].to_numpy(float))
+    raise KeyError("stellar_astrometry table has neither 'hst_misfit' nor chi2_hst/n_det_chi2: the HST misfit flag cannot be formed")
+
+
+def ids_of_file(path) -> np.ndarray:
+    """Gaia ids (> 0) of the flagged stars of a stellar_astrometry.csv."""
+    import pandas as pd
+    t = pd.read_csv(path, usecols=lambda c: c in ('Gaia_id', COLUMN, 'chi2_hst', 'n_det_chi2'), dtype={'Gaia_id': np.int64})
+    g = t['Gaia_id'].to_numpy(np.int64)[of_table(t)]
+    return np.unique(g[g > 0])

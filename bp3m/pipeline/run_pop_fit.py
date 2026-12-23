@@ -2399,7 +2399,8 @@ def _posthoc_sigma_int(bp3m_dir, output_pfr, mu):
     if 'is_member' not in pf.columns:
         return
     ids = set(pf.loc[pf.is_member.astype(bool), 'Gaia_id'].astype(np.int64))
-    u = src[(src.n_hst_used > 0) & ~src.prior_fallback.astype(bool)]
+    from bp3m.star_flags import of_table as _misfit_of
+    u = src[(src.n_hst_used > 0) & ~src.prior_fallback.astype(bool) & ~_misfit_of(src)]      # 12-23 (audit SH-1)
     keep = set(u.Gaia_id.astype(np.int64)) & ids          # usability flags from the source run
     if 'gaia_only' in pf.columns:                         # src_1116_gonly: Gaia-only members (no detection; posterior = Gaia prior)
         keep |= set(pf.loc[pf.gaia_only.astype(bool), 'Gaia_id'].astype(np.int64)) & ids
@@ -3449,6 +3450,13 @@ def run_pop_fit(
         _n_bar = len(np.intersect1d(np.asarray(member_sidx, int), _untrusted_sidx))
         print(f"  member quality mask: {len(_untrusted_sidx)} untrusted stars (solver trust rule: DR3 RUWE/excess-noise, DR4 q0 ref_ok) "
               f"barred from membership ({_n_bar} of the initial members; incl. {int(np.asarray(getattr(solver, 'gaia_domain_dropped', np.zeros(0, bool)), bool).sum())} outside the Gaia calibration domain)")
+    # 12-23 (audit SH-1): stars whose HST detections disagree with each other in the source alignment (bp3m.star_flags) are
+    # barred from membership as well, whatever keep_untrusted_members says (that switch is about the Gaia trust rule).
+    from bp3m.star_flags import ids_of_file as _misfit_ids
+    _mf_sidx = np.where(np.isin(gaia_catalog['Gaia_id'].to_numpy(np.int64), _misfit_ids(Path(bp3m_dir) / 'stellar_astrometry.csv')))[0]
+    print(f"  member quality mask: {len(_mf_sidx)} star(s) with inconsistent HST detections (hst_misfit, source run {Path(bp3m_dir).name}) "
+          f"barred from membership ({len(np.intersect1d(np.asarray(member_sidx, int), _mf_sidx))} of the initial members)")
+    _untrusted_sidx = _mf_sidx if _untrusted_sidx is None else np.union1d(_untrusted_sidx, _mf_sidx)
     # Optional colour window on membership (user 2026-10-23, NGC 300: Gaia analyses of the region suggest fitting the red
     # stars, BP-RP > 1, separately from the full sample).  Stars outside the window, or without a Gaia colour, are barred
     # from membership exactly like untrusted stars (seeded or not); the alignment is unaffected.
@@ -4423,6 +4431,8 @@ def run_pop_fit(
     g['n_det_chi2']   = n_chi2
     with np.errstate(invalid='ignore', divide='ignore'):
         g['chi2_hst_red'] = np.where(n_chi2 > 0, chi2_hst / (2 * n_chi2), np.nan)
+    from bp3m.star_flags import hst_misfit as _hst_misfit, COLUMN as _MISFIT_COL
+    g[_MISFIT_COL] = _hst_misfit(chi2_hst, n_chi2)       # 12-23 (audit SH-1): from THIS solve's residuals
 
     g['delta_racosdec_bp3m'] = v_mean_marg[:, 0]
     g['delta_dec_bp3m']      = v_mean_marg[:, 1]

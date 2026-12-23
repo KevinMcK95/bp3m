@@ -1262,6 +1262,8 @@ def _save_results(output_dir, solver, images, gaia_catalog, image_names,
     # Reduced chi2 (chi2 per 2-dof detection): 0 when no detections
     with np.errstate(invalid='ignore', divide='ignore'):
         g['chi2_hst_red'] = np.where(n_chi2 > 0, chi2_hst / (2 * n_chi2), np.nan)
+    from bp3m.star_flags import hst_misfit as _hst_misfit, COLUMN as _MISFIT_COL
+    g[_MISFIT_COL] = _hst_misfit(chi2_hst, n_chi2)       # 12-23 (audit SH-1): HST detections disagree with each other; ok_star unchanged
 
     # Star-level test diagnostics (parity with ground_to_gaia_xmatch).
     # sigma_from_gaia_prior = sqrt(chi2_gaia) from the FINAL star tests, so it

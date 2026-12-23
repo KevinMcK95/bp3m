@@ -1031,7 +1031,8 @@ def _posthoc_sigma_int_rot(bp3m_dir, output_pfr, mu, member_ids, rot_by_id):
     if not need.issubset(src.columns):
         print(f"  sigma_int: source table is missing {sorted(need - set(src.columns))} — skipped")
         return None
-    u = src[(src.n_hst_used > 0) & ~src.prior_fallback.astype(bool)]
+    from bp3m.star_flags import of_table as _misfit_of
+    u = src[(src.n_hst_used > 0) & ~src.prior_fallback.astype(bool) & ~_misfit_of(src)]      # 12-23 (audit SH-1)
     m = u[u.Gaia_id.isin(member_ids)].copy()
     # Per-star PMs/errors from THIS solve's diffuse-prior posteriors (its alignment and
     # pos_err_floor), not the source run's -- same fix as run_pop_fit (2026-09-25).
@@ -1585,6 +1586,15 @@ def run_pop_fit_rotation(
         print(f"  member quality mask: {len(_untrusted_sidx)} untrusted stars (solver trust rule: DR3 RUWE/excess-noise, DR4 q0 ref_ok) "
               f"barred from membership; {_n_bar} initial member(s) removed, "
               f"{len(member_sidx)} remain")
+    # 12-23 (audit SH-1): stars whose HST detections disagree with each other in the source alignment (bp3m.star_flags) are barred
+    # from membership as well, whatever keep_untrusted_members says.
+    from bp3m.star_flags import ids_of_file as _misfit_ids
+    _mf_sidx = np.where(np.isin(gaia_catalog['Gaia_id'].to_numpy(np.int64), _misfit_ids(Path(bp3m_dir) / 'stellar_astrometry.csv')))[0]
+    _n_bar_mf = len(np.intersect1d(np.asarray(member_sidx, int), _mf_sidx))
+    member_sidx = np.setdiff1d(np.asarray(member_sidx, int), _mf_sidx)
+    print(f"  member quality mask: {len(_mf_sidx)} star(s) with inconsistent HST detections (hst_misfit, source run {Path(bp3m_dir).name}) "
+          f"barred from membership; {_n_bar_mf} initial member(s) removed, {len(member_sidx)} remain")
+    _untrusted_sidx = _mf_sidx if _untrusted_sidx is None else np.union1d(_untrusted_sidx, _mf_sidx)
 
     # ── μ_pop prior ────────────────────────────────────────────────────────────
     _extra = sigma_pm ** 2 + pm_sys_floor ** 2
@@ -1994,6 +2004,8 @@ def run_pop_fit_rotation(
     g['n_det_chi2']   = n_chi2
     with np.errstate(invalid='ignore', divide='ignore'):
         g['chi2_hst_red'] = np.where(n_chi2 > 0, chi2_hst / (2 * n_chi2), np.nan)
+    from bp3m.star_flags import hst_misfit as _hst_misfit, COLUMN as _MISFIT_COL
+    g[_MISFIT_COL] = _hst_misfit(chi2_hst, n_chi2)       # 12-23 (audit SH-1): from THIS solve's residuals
 
     g['delta_racosdec_bp3m'] = v_mean_marg[:, 0]
     g['delta_dec_bp3m']      = v_mean_marg[:, 1]
