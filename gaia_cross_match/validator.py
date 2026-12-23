@@ -136,6 +136,7 @@ def find_processed_images(target, data_dir):
     hst_root = os.path.join(data_dir, target, 'HST')
     images = {}
     for root, dirs, files in os.walk(hst_root):
+        dirs.sort()                      # 12-23: images in name order, not directory-listing order
         name = os.path.basename(root)
         if f'{name}_flc_catalog.fits' in files and os.path.exists(_img_file(root, 'matched')):
             data = load_image_data(root, name)
@@ -280,6 +281,12 @@ def find_overlap_components(names, pairwise_zps):
     return components
 
 
+def pick_reference(component, n_matched):
+    """The image with the most matched stars; ties go to the first name in sorted order (12-23: `max` over the set
+    picked a different image of a tie in different processes)."""
+    return max(sorted(component), key=lambda n: n_matched[n])
+
+
 def propagate_zps_bfs(component, pairwise_zps, ref_name):
     """
     BFS from ref_name through the overlap graph, accumulating ZPs:
@@ -295,7 +302,8 @@ def propagate_zps_bfs(component, pairwise_zps, ref_name):
     queue = [ref_name]
     while queue:
         current = queue.pop(0)
-        for neighbor in component:
+        for neighbor in sorted(component):      # 12-23: name order.  Iterating the set gave a different path, and so
+            # different zero points and trust flags, in every process (string hashing is randomised per process)
             if neighbor not in zps and (current, neighbor) in pairwise_zps:
                 zp_edge, _ = pairwise_zps[(current, neighbor)]
                 zps[neighbor] = zps[current] + zp_edge
@@ -1073,9 +1081,9 @@ def validate_target(target, data_dir, mag_scatter_thr=0.1,
                 print(f'    {name}: solo → {out}')
                 continue
 
-            ref_name = max(comp, key=lambda n: len(images[n]['matched']))
+            ref_name = pick_reference(comp, {n: len(images[n]['matched']) for n in comp})
             zp_dict  = propagate_zps_bfs(comp, pairwise, ref_name)
-            group    = {n: images[n] for n in comp}
+            group    = {n: images[n] for n in comp_names}       # 12-23: name order (was set order)
 
             source_stats, image_stats = validate_filter_group(
                 group, ref_name, zp_dict, mag_scatter_thr, offset_tol_mag, offset_tol_px)
