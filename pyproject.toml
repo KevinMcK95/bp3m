@@ -71,4 +71,4 @@ exclude = ["build*", "tests*", "tests_pypass*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["."]
+pythonpath = [".", "tests/pypass"]   # tests/pypass/*.py do "from helpers import ..." (audit N2: a plain "pytest tests" from a fresh clone must collect)
