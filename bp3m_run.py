@@ -391,8 +391,8 @@ def _parse_args():
     bp.add_argument('--bp3m_pos_err_floor', type=float, default=None,
                     help='Per-detection positional systematics floor in pixels, added '
                          'IN QUADRATURE to the HST uncertainties before BP3M '
-                         '(default 0.05 px = 2.5 mas ACS/WFC, 2.0 mas WFC3/UVIS, '
-                         '6.5 mas WFC3/IR; models residual distortion/CTE/cross-filter '
+                         '(default 0.01 px = 0.5 mas ACS/WFC, 0.4 mas WFC3/UVIS, '
+                         '1.3 mas WFC3/IR; 0 with --hst_noise_model; models residual distortion/CTE/cross-filter '
                          'systematics and prevents numerically unstable residuals for '
                          'very bright stars)')
     bp.add_argument('--no_influence_clip', action='store_true',
@@ -1190,7 +1190,7 @@ def main():
     if args.pos_corr_model is not None and str(args.pos_corr_model).strip().lower() == 'none':
         args.pos_corr_model = None
     # 11-27 HST noise model (bp3m/hst_noise.py): CLI > config.toml hst_noise_model > none.  With a model the scalar
-    # --bp3m_pos_err_floor is an extra floor that defaults to 0; without one it keeps its 0.05 px default.
+    # --bp3m_pos_err_floor is an extra floor that defaults to 0; without one it defaults to hst_noise.DEFAULT_FLOOR_PX (0.01 px).
     if args.hst_noise_model is None:
         args.hst_noise_model = _config_value('hst_noise_model')
         if args.hst_noise_model:
@@ -1216,7 +1216,8 @@ def main():
         raise SystemExit(str(_e_sib))
     _floor_explicit = args.bp3m_pos_err_floor is not None
     if args.bp3m_pos_err_floor is None:
-        args.bp3m_pos_err_floor = 0.0 if args.hst_noise_model else 0.05
+        from bp3m.hst_noise import DEFAULT_FLOOR_PX as _hn_default          # 12-23: 0.01 px (was a literal 0.05)
+        args.bp3m_pos_err_floor = 0.0 if args.hst_noise_model else _hn_default
     from bp3m.hst_noise import set_uncovered_floor as _hn_unc, check_consistent as _hn_check, LEGACY_FLOOR_PX as _hn_legacy
     if args.hst_noise_model:
         print(f'  hst_noise_model: {args.hst_noise_model} (extra scalar floor {args.bp3m_pos_err_floor} px)')

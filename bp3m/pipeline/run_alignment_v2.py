@@ -22,6 +22,7 @@ Results are written to {output_dir}/{field}/BP3M_v2_results/.
 """
 
 from __future__ import annotations
+from bp3m.hst_noise import DEFAULT_FLOOR_PX as _DEFAULT_FLOOR_PX      # 12-23: one default floor (0.01 px)
 
 import sys
 import time
@@ -695,7 +696,7 @@ def run_alignment_v2(
     verbose_tests: bool = False,
     hst_pm_sigma_diffuse: float = 100.0,
     bp3m_dir: Path | None = None,
-    pos_err_floor: float = 0.05,
+    pos_err_floor: float = _DEFAULT_FLOOR_PX,
     pos_corr_table: "str | Path | None" = None,
     pos_corr_model: "str | None" = None,
     det_chi2_threshold: float | None = None,

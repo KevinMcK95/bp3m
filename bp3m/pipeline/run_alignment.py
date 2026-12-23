@@ -14,6 +14,7 @@ of the pipeline.
 """
 
 from __future__ import annotations
+from bp3m.hst_noise import DEFAULT_FLOOR_PX as _DEFAULT_FLOOR_PX      # 12-23: one default floor (0.01 px)
 
 from bp3m.gaia_release import subdir as _gaia_subdir   # 12-02: <field>/Gaia (DR3) or <field>/Gaia_dr4 (DR4)
 import sys
@@ -91,7 +92,7 @@ def run_alignment(  # noqa: C901
     influence_raw_cooks_d: bool = False,
     use_two_tier: bool = False,
     no_align_prior: bool = False,
-    pos_err_floor: float = 0.05,
+    pos_err_floor: float = _DEFAULT_FLOOR_PX,
     plot_residuals: bool = False,
     plot_influence: bool = False,
     use_qso_anchors: bool = True,

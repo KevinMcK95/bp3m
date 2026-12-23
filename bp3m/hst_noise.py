@@ -40,6 +40,10 @@ _UNCOVERED: set = set()
 # ('hst_noise_uncovered'); downstream stages inherit the recorded value.  Unset = the floor passed in (pre-11-28 behaviour).
 UNC_ENV = 'BP3M_HST_NOISE_UNCOVERED_FLOOR'
 LEGACY_FLOOR_PX = 0.05
+# 12-23 (audit section 2, user decision 12-22): THE default scalar HST position-error floor when no noise model is given.
+# One constant for bp3m_run, run_alignment and run_alignment_v2 (it was a literal 0.05 in each).  LEGACY_FLOOR_PX above (keys a
+# noise model does not cover, user decision 4 of 11-28) is a separate setting and is unchanged.
+DEFAULT_FLOOR_PX = 0.01
 
 
 # 11-29 (starHF3): parallel readout distance.  HALF = the y offset the training subtracts from an ext-4 (top chip) row's raw

@@ -102,6 +102,23 @@ def resolve_pos_corr_model(v1_cfg, cli_value):
     return val
 
 
+def inherit_pos_err_floor(v1_cfg: dict, requested):
+    """12-23 (audit section 2 / T9 / ALN-08): the v2 position-error floor IS its v1 alignment's recorded one.
+    Not recorded -> SystemExit (it was guessed as 0.05 px); requested and different -> SystemExit (v2 on other settings than
+    its v1).  An old v1 that recorded 0.05 keeps 0.05: the 0.01 px default applies to NEW v1 alignments only."""
+    rec = v1_cfg.get('pos_err_floor')
+    if rec is None:
+        raise SystemExit("v2: the v1 run_config.json records no pos_err_floor, so the floor of the alignment this run builds "
+                         "on is unknown. Re-run the v1 alignment (it records the floor), do not guess one here.")
+    rec = float(rec)
+    if requested is not None and abs(float(requested) - rec) > 1e-12:
+        raise SystemExit(f"v2: --pos_err_floor {requested} differs from the v1 alignment's recorded {rec} px. v2 must use its "
+                         f"v1's settings; re-run v1 with the floor you want.")
+    if requested is None:
+        print(f"  pos_err_floor not specified — using v1 value: {rec}")
+    return rec
+
+
 def main():
     parser = argparse.ArgumentParser(
         prog='bp3m-v2',
@@ -144,7 +161,7 @@ def main():
     parser.add_argument('--pos_err_floor', type=float, default=None,
                         help='Minimum per-detection positional uncertainty in pixels, '
                              'added in quadrature (bp3m --bp3m_pos_err_floor). Default: '
-                             'the v1 run\'s value from BP3M_results/run_config.json, else 0.05')
+                             'the v1 run\'s value from BP3M_results/run_config.json (required there; a different value is a hard error)')
     parser.add_argument('--hst_noise_model', type=str, default=None,
                         help='HST noise model (bp3m --hst_noise_model, bp3m/hst_noise.py). Default: the v1 run\'s value '
                              'from BP3M_results/run_config.json; a value that differs from the recorded one is a hard '
@@ -321,7 +338,8 @@ def main():
     # off) with a WARNING that they could not be verified.
     args.hst_noise_model = inherit_hst_settings(_v1_cfg, args.hst_noise_model)['hst_noise_model']
     args.pos_corr_model = resolve_pos_corr_model(_v1_cfg, args.pos_corr_model)   # 11-28 (H14): recorded null = none
-    for _key, _default in (('poly_order', 1), ('pos_err_floor', 0.05), ('pos_corr_table', None),
+    args.pos_err_floor = inherit_pos_err_floor(_v1_cfg, args.pos_err_floor)     # 12-23: never guessed, never different
+    for _key, _default in (('poly_order', 1), ('pos_corr_table', None),
                            ('fit_chip_offset', False),
                            ('n_iter', 20), ('clip_sigma', 4.5)):
         if getattr(args, _key) is None:
