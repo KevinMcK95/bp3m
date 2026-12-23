@@ -187,9 +187,9 @@ def load_gaia(paths) -> pd.DataFrame:
     return G
 
 
-def gaia_at_epoch(G: pd.DataFrame, t_jyear: float, tele_xyz):
-    """Full 5D propagation of Gaia sources to an epoch for an observer: positions [deg] and the 2x2 (ra*, dec) covariance [mas^2]
-    from the 5x5 Gaia covariance (correlations included)."""
+def _propagate(G: pd.DataFrame, t_jyear: float, tele_xyz):
+    """Positions [deg] at t_jyear for an observer (proper motion from the table's own epoch, parallax), plus dt and the
+    parallax factors.  The position half of gaia_at_epoch."""
     from bp3m.astro_utils import get_parallax_factors
     ref = G['ref_epoch'].to_numpy(float) if 'ref_epoch' in G else np.full(len(G), __import__('bp3m.gaia_release', fromlist=['current']).current().ref_epoch)
     dt = t_jyear - ref
@@ -197,6 +197,21 @@ def gaia_at_epoch(G: pd.DataFrame, t_jyear: float, tele_xyz):
     cosd = np.cos(np.radians(G.dec.to_numpy(float)))
     ra = G.ra.to_numpy(float) + (G.pmra.to_numpy(float) * dt + G.parallax.to_numpy(float) * p_ra) / MAS_PER_DEG / cosd
     de = G.dec.to_numpy(float) + (G.pmdec.to_numpy(float) * dt + G.parallax.to_numpy(float) * p_de) / MAS_PER_DEG
+    return ra, de, dt, p_ra, p_de
+
+
+def positions_at_epoch(G: pd.DataFrame, t_jyear: float, tele_xyz):
+    """12-23 (audit YE-04): the positions of gaia_at_epoch WITHOUT its covariance, for callers that only place stars (the Euclid
+    saturated-star mask).  Same propagation, same numbers; no error columns and no Gaia error model are needed, so it also
+    runs on a DR4 table read without d4k_status."""
+    ra, de, _, _, _ = _propagate(G, t_jyear, tele_xyz)
+    return ra, de
+
+
+def gaia_at_epoch(G: pd.DataFrame, t_jyear: float, tele_xyz):
+    """Full 5D propagation of Gaia sources to an epoch for an observer: positions [deg] and the 2x2 (ra*, dec) covariance [mas^2]
+    from the 5x5 Gaia covariance (correlations included)."""
+    ra, de, dt, p_ra, p_de = _propagate(G, t_jyear, tele_xyz)
     n = len(G)
     s = np.c_[G.ra_error, G.dec_error, G.pmra_error, G.pmdec_error, G.parallax_error].astype(float)    # order: ra dec pmra pmdec plx
     c = lambda k: G[k].to_numpy(float) if k in G else np.zeros(n)

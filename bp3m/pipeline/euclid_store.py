@@ -817,7 +817,10 @@ class EuclidStore:
         for p in paths:
             if not p.exists():
                 raise FileNotFoundError(f'BP3M_EUCLID_SATFRAG: Gaia table {p} missing (no fallback)')
-            g = pd.read_csv(p, usecols=lambda c: c in cols).rename(columns={'SOURCE_ID': 'source_id', 'phot_g_mean_mag': 'gmag'})
+            # 12-23 (audit YE-04): through the release-aware reader, so a DR4 table brings its 2p_flagged rows (bright stars with no
+            # 5p solution must be masked too); a DR3 table is read exactly as before
+            from bp3m import gaia_quality as _GQ
+            g = _GQ.read_gaia_csv(p, usecols=lambda c: c in cols, what='Euclid saturated-star mask Gaia table').rename(columns={'SOURCE_ID': 'source_id', 'phot_g_mean_mag': 'gmag'})
             G.append(g[g.gmag < gmax])
         G = pd.concat(G, ignore_index=True).drop_duplicates('source_id') if G else pd.DataFrame(columns=['ra', 'dec', 'gmag'])
         self._sf_src = (S, G.reset_index(drop=True))
@@ -843,11 +846,10 @@ class EuclidStore:
                 ra, de = g.ra.to_numpy(float).copy(), g.dec.to_numpy(float).copy()
                 five = np.isfinite(g.pmra.to_numpy(float)) & np.isfinite(g.pmdec.to_numpy(float)) & np.isfinite(g.parallax.to_numpy(float))
                 if five.any():
-                    from bp3m.pipeline.euclid_anchor import gaia_at_epoch
-                    gg = g[five].copy()
-                    for c in ('ra_error', 'dec_error', 'pmra_error', 'pmdec_error', 'parallax_error'):
-                        gg[c] = gg[c].fillna(0.0) if c in gg else 0.0
-                    r5, d5, _ = gaia_at_epoch(gg, Time(float(u.mjd), format='mjd').jyear, self.tele_xyz(unit))
+                    # 12-23 (audit YE-04): positions only.  gaia_at_epoch also built a covariance nobody used here, and its DR4
+                    # error model stopped the run ("not a d4k copy") because this table is read without d4k_status.
+                    from bp3m.pipeline.euclid_anchor import positions_at_epoch
+                    r5, d5 = positions_at_epoch(g[five], Time(float(u.mjd), format='mjd').jyear, self.tele_xyz(unit))
                     ra[five], de[five] = r5, d5
                 parts.append(pd.DataFrame({'ra': ra, 'dec': de, 'mag': g.mag.to_numpy(), 'kind': 'gaia'}))
         B = pd.concat(parts, ignore_index=True)
