@@ -2,7 +2,7 @@
 
 A small synthetic field: the mode file of all sources (full), the mode file without some of them (part), and part extended with the
 missing ones.  The added sources' covariances from the extended file must agree with the exact field covariance of the d4k package and
-with the full build; the original rows must be byte-identical; a source's rows must not depend on what else is added; an existing
+with the full build; the original rows must be byte-identical; a source's rows must not depend on what else is added (to rounding); an existing
 file is never replaced.  Uses the real d4k package (no numerical stub)."""
 import json, os
 import numpy as np, pandas as pd, pytest
@@ -67,7 +67,11 @@ def test_rows_of_a_source_do_not_depend_on_what_else_is_added(built):
     e, h = np.load(built['ext']), np.load(built['half']); pe = {int(s): i for i, s in enumerate(e['source_id'])}
     n = len(np.load(built['part'])['source_id']); hid = h['source_id'][n:]; i = np.array([pe[int(s)] for s in hid])
     assert len(hid) == len(built['out'][::2])
-    assert e['W'][i].tobytes() == h['W'][n:].tobytes() and e['R'][i].tobytes() == h['R'][n:].tobytes()
+    # 12-23: NOT byte-identical in general.  The rows are computed in chunks, and the BLAS result of a row depends in its last bit on
+    # which other rows share its chunk and on the thread count (job 1360: one byte differed with 4 threads; equal with 2).  So a
+    # source added by two different extensions agrees to rounding, and only the ORIGINAL rows are byte-identical.
+    for k in ('W', 'R'):
+        assert np.abs(e[k][i] - h[k][n:]).max() <= 1e-12 * np.abs(e[k]).max(), k
 
 
 def test_existing_file_is_never_replaced_and_sidecar_matches(built):
