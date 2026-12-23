@@ -8,6 +8,7 @@ field_cov (EXTEND_TOL)."""
 from __future__ import annotations
 import datetime
 import json
+import os
 from pathlib import Path
 import numpy as np
 import pandas as pd
@@ -77,7 +78,20 @@ def extend_field_modes(npz, copies, extra_ids, out_npz, chunk=400, check_n=400, 
         raise D.D4KError(f'new sources: covariance error {err:.2e} > {tol} (outside the reach of the file\'s grid)')
     z.update(source_id=np.r_[sid, extra], M=np.r_[z['M'], np.zeros((len(extra), 3))], W=np.r_[Wk, Wx], R=np.r_[z['R'], R],
              created=np.array(datetime.datetime.now().isoformat(timespec='seconds')))
-    out.parent.mkdir(parents=True, exist_ok=True); np.savez(out, **z)
+    # 12-23 (audit, fourth review item 3): two processes may build the same name.  Both files are written under private names and
+    # published with os.link, which fails when the name exists; the sidecar first, so a reader never sees the npz without it.
+    out.parent.mkdir(parents=True, exist_ok=True); t_npz = out.with_name(f'{out.stem}.tmp{os.getpid()}.npz'); t_js = Path(str(t_npz) + '.json')
     rec = dict(extended_from=str(npz), n_added=int(len(extra)), n_requested_without_field_term=int(len(no_term)), row_rel_err=row_err, new_check_rel_err=err, new_check_tol=tol)
-    meta.update(n_sources=int(n + len(extra)), sha256=D._sha(out), created=str(z['created']), extension=rec)
-    Path(str(out) + '.json').write_text(json.dumps(meta, indent=1)); return rec
+    try:
+        np.savez(t_npz, **z)
+        meta.update(n_sources=int(n + len(extra)), sha256=D._sha(t_npz), created=str(z['created']), extension=rec)
+        t_js.write_text(json.dumps(meta, indent=1))
+        try:
+            os.link(t_js, str(out) + '.json'); os.link(t_npz, out)
+        except FileExistsError:
+            raise D.D4KError(f'{out}: exists (never overwritten; written by another process meanwhile)') from None
+    finally:
+        for t in (t_npz, t_js):
+            if t.exists():
+                t.unlink()
+    return rec

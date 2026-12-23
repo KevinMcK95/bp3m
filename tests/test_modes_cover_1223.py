@@ -56,3 +56,30 @@ def test_a_damaged_file_is_refused(fam):
     Path(str(base) + '.json').write_text(json.dumps({'sha256': 'x'}))
     with pytest.raises(D.D4KError):
         D.ensure_modes_cover(base, copies, [30])
+
+
+def test_two_runs_at_once_never_choose_the_same_name(fam, monkeypatch):
+    """12-23 (audit, fourth review item 3): two processes of one field extend at the same time.  The lock makes the second wait and
+    then read the first one's file, so the names differ (or the file is reused) and every needed source is covered."""
+    import threading, time
+    D, base, copies, calls = fam
+    from bp3m import gaia_modes_extend as E
+    inner = E.extend_field_modes
+
+    def slow(npz, copies_, extra, out):
+        time.sleep(0.3); return inner(npz, copies_, extra, out)
+    monkeypatch.setattr(E, 'extend_field_modes', slow)
+    res, err = {}, []
+
+    def run(k, ids):
+        try:
+            res[k] = D.ensure_modes_cover(base, copies, ids, verbose=False)
+        except Exception as e:      # noqa: BLE001
+            err.append(e)
+    ts = [threading.Thread(target=run, args=('a', [30])), threading.Thread(target=run, args=('b', [40])), threading.Thread(target=run, args=('c', [30]))]
+    [t.start() for t in ts]; [t.join() for t in ts]
+    assert not err, err
+    assert len({c[2] for c in calls}) == len(calls) == 2                       # two files written, two different names; the third run reused one
+    for k, ids in (('a', [30]), ('b', [40]), ('c', [30])):
+        assert np.isin(ids, np.load(res[k])['source_id']).all()
+    assert sorted(np.load(D._ext_files(base)[-1][1])['source_id'].tolist()) == [10, 20, 30, 40]

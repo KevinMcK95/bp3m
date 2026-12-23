@@ -876,7 +876,17 @@ def ensure_modes_cover(npz, copies, needed_ids, verbose=True) -> Path:
     bit-identical, same mode basis, covariance error of every added source < 1 % or nothing is written) and returns it.
     Sources of needed_ids that are not d4k rows of the copies (2p, out of domain) carry no field term and are ignored.
     Nothing is ever overwritten.  The caller makes the returned file the process's model."""
-    base = _ext_base(npz); xs = _ext_files(base); cur = xs[-1][1] if xs else base
+    import fcntl
+    base = _ext_base(npz)
+    # 12-23 (audit, fourth review item 3): one process at a time per family, so two runs of a field cannot both choose _ext<N+1>;
+    # the second one reads the first one's file and reuses it or writes the next number.
+    with open(str(base) + '.extlock', 'a') as _lk:
+        fcntl.flock(_lk, fcntl.LOCK_EX)
+        return _ensure_modes_cover_locked(base, copies, needed_ids, verbose)
+
+
+def _ensure_modes_cover_locked(base, copies, needed_ids, verbose) -> Path:
+    xs = _ext_files(base); cur = xs[-1][1] if xs else base
     if json.loads(Path(str(cur) + '.json').read_text()).get('sha256') != _sha(cur):
         raise D4KError(f'{cur.name}: sidecar hash does not match the file')
     with np.load(cur, allow_pickle=False) as z:
