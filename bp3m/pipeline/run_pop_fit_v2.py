@@ -212,6 +212,13 @@ def _fit_population(pm, C, eligible, mu_init, sigma_pm,
     return mu, C_mu, member, chi2
 
 
+def member_rows_sha256(ids) -> str:
+    """SHA-256 of a member list given as integer row ids: decimal, sorted ascending, joined by newlines, no trailing newline
+    (the text rule of run_pop_fit.member_list_sha256, applied to v2's source_index)."""
+    import hashlib
+    return hashlib.sha256('\n'.join(str(int(i)) for i in sorted(int(x) for x in np.asarray(ids).ravel())).encode()).hexdigest()
+
+
 def _shrink_members(pm, C, member, mu, sigma_pm):
     """Population-prior-shrunk PM posterior for members."""
     n = len(pm)
@@ -506,6 +513,10 @@ def _catalog_main(argv=None):
         'n_members': int(member.sum()),
         'n_members_gaia': int((member & (df['gaia_source_id'] != 0)).sum()),
         'n_members_hst_only': int((member & (df['gaia_source_id'] == 0)).sum()),
+        # 12-23 (audit SH-3 item 3): which sources are members.  v2 has HST-only members (gaia_source_id 0), so the rows are
+        # named by source_index (when the catalogue has it; else the hash is absent, not guessed)
+        **({'member_list_sha256': member_rows_sha256(df['source_index'].to_numpy()[np.asarray(member, bool)]), 'member_list_key': 'source_index'}
+           if 'source_index' in df.columns else {}),
         'sigma_pm_masyr': float(sigma_pm),
         'mu_pop_prior_ra': float(mu_prior[0]),
         'mu_pop_prior_dec': float(mu_prior[1]),

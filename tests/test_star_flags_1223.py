@@ -72,3 +72,12 @@ def test_fit_support_is_written_by_every_image_table_writer():
     root = pathlib.Path(__file__).resolve().parents[1]
     for f in ('bp3m/pipeline/run_alignment.py', 'bp3m/pipeline/run_pop_fit.py', 'bp3m/pipeline/run_pop_fit_rotation.py'):
         assert 'fit_support=' in (root / f).read_text(), f
+
+
+def test_v2_member_hash_is_order_free_and_follows_the_text_rule():
+    """Audit SH-3 item 3 (12-23): run_pop_fit_v2 names its members by source_index (it has HST-only members)."""
+    import hashlib
+    from bp3m.pipeline.run_pop_fit_v2 import member_rows_sha256
+    assert member_rows_sha256([5, 1, 30]) == member_rows_sha256(np.array([30, 5, 1])) == hashlib.sha256(b'1\n5\n30').hexdigest()
+    assert member_rows_sha256([5, 1, 30]) != member_rows_sha256([5, 1])
+    assert member_rows_sha256([]) == hashlib.sha256(b'').hexdigest()
