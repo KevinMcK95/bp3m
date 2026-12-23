@@ -56,9 +56,10 @@ SUPPORT_COLUMN = 'fit_support'
 
 
 def fit_support(n_align) -> str:
-    """'prior_dominated' (< 3 alignment stars), 'thin' (< 6) or 'ok'."""
+    """'no_stars' (0 alignment stars: the result IS the prior; audit ninth review), 'prior_dominated' (1-2), 'thin' (3-5)
+    or 'ok'."""
     n = int(n_align)
-    return 'prior_dominated' if n < MIN_ALIGN_6P else ('thin' if n < THIN_ALIGN else 'ok')
+    return 'no_stars' if n <= 0 else 'prior_dominated' if n < MIN_ALIGN_6P else ('thin' if n < THIN_ALIGN else 'ok')
 
 
 def support_of_table(t) -> np.ndarray:

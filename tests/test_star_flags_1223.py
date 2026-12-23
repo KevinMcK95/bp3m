@@ -60,7 +60,7 @@ def test_fit_support_classes():
     """Audit OR-1 / user 12-23: fewer than 3 alignment stars = prior-dominated, fewer than 6 = thin."""
     import pandas as pd
     from bp3m import star_flags as sf
-    assert [sf.fit_support(n) for n in (0, 1, 2, 3, 5, 6, 400)] == ['prior_dominated'] * 3 + ['thin'] * 2 + ['ok'] * 2
+    assert [sf.fit_support(n) for n in (0, 1, 2, 3, 5, 6, 400)] == ['no_stars'] + ['prior_dominated'] * 2 + ['thin'] * 2 + ['ok'] * 2
     old = pd.DataFrame({'n_stars_alignment': [2, 4, 9]})
     assert list(sf.support_of_table(old)) == ['prior_dominated', 'thin', 'ok']
     new = old.assign(fit_support=['ok', 'ok', 'thin'])                      # a stored column wins over a recount

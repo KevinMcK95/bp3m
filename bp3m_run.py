@@ -2760,7 +2760,7 @@ def main():
             try:
                 import csv as _csv_s
                 from bp3m.star_flags import fit_support as _fs_s
-                _sup = {'ok': 0, 'thin': 0, 'prior_dominated': 0}
+                _sup = {'ok': 0, 'thin': 0, 'prior_dominated': 0, 'no_stars': 0}
                 for _img in _indv_names:
                     _f_s = Path(_indv_root) / _img / 'image_transformations.csv'
                     if _f_s.is_file():
@@ -2768,7 +2768,7 @@ def main():
                             for _row_s in _csv_s.DictReader(_h_s):
                                 _sup[_fs_s(float(_row_s['n_stars_alignment']))] += 1
                 print(f"Fit support (alignment stars per fitted image or chip): {_sup['ok']} ok (>= 6), {_sup['thin']} thin (3-5), "
-                      f"{_sup['prior_dominated']} prior-dominated (< 3: effectively not measured)")
+                      f"{_sup['prior_dominated']} prior-dominated (1-2: effectively not measured), {_sup['no_stars']} with NO alignment star (the prior, unchanged)")
             except Exception as _e_s:
                 print(f"  fit-support count not made: {type(_e_s).__name__}: {_e_s}")
             # one file per table per field for the GDC work (refit AND cached images)
