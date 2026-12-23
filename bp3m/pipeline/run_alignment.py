@@ -18,6 +18,7 @@ from bp3m.hst_noise import DEFAULT_FLOOR_PX as _DEFAULT_FLOOR_PX      # 12-23: o
 
 from bp3m.gaia_release import subdir as _gaia_subdir   # 12-02: <field>/Gaia (DR3) or <field>/Gaia_dr4 (DR4)
 import sys
+import os
 from pathlib import Path
 from typing import Optional
 
@@ -1205,6 +1206,22 @@ def _save_results(output_dir, solver, images, gaia_catalog, image_names,
     import pandas as pd
 
     _failed_prior = ~getattr(solver, 'ok_star', np.ones(solver.n_stars, bool))
+    # 12-23 (audit AUD-01 / SX-02, test T3; opt-in BP3M_ASTROM_TEST3=1, default off = unchanged): a star whose HST detections still
+    # disagree after the residual test is not a good star.  ok_star becomes False and its row is the Gaia prior (prior_fallback True).
+    _astrom_t3 = os.environ.get('BP3M_ASTROM_TEST3') == '1'
+    _hst_fail = np.zeros(solver.n_stars, dtype=bool)
+    if _astrom_t3:
+        from bp3m.star_flags import hst_chi2_fail as _hcf
+        _c2f, _n2f = compute_chi2_per_star(solver, r_hat, v_hat, image_names, use_key='use_for_astrom')
+        _hst_fail = _hcf(_c2f, _n2f)
+        _t3c = getattr(solver, '_astrom_test3_counts', {})
+        _t3_elig = int(sum(v[0] for v in _t3c.values())); _t3_rem = int(sum(v[1] for v in _t3c.values()))
+        print(f"  ASTROM-TEST3: {_t3_rem} of {_t3_elig} astrometry-only detections removed by the residual test; "
+              f"{int(_hst_fail.sum())} star(s) still fail the HST chi2 test -> ok_star False, Gaia prior "
+              f"({int((_hst_fail & ~_failed_prior).sum())} of them passed the Gaia test)")
+        run_config = {**(run_config or {}), 'astrom_test3': True, 'astrom_test3_n_det_eligible': _t3_elig,
+                      'astrom_test3_n_det_removed': _t3_rem, 'astrom_test3_n_star_fail': int(_hst_fail.sum())}
+        _failed_prior = _failed_prior | _hst_fail
     v_cov_full, v_mean, _used_prior = _apply_prior_fallback(
         v_cov + C_vT, v_mean, solver.C_prior, solver.v_prior,
         failed_prior_test=_failed_prior)
@@ -1293,6 +1310,11 @@ def _save_results(output_dir, solver, images, gaia_catalog, image_names,
     g['sigma_from_gaia_prior'] = solver.sigma_from_gaia_prior
     g['ok_star']               = getattr(solver, 'ok_star',
                                          np.ones(solver.n_stars, bool))
+    if _astrom_t3:
+        from bp3m.star_flags import FAIL_COLUMN as _FAILC
+        g['ok_star_gaia_test'] = g['ok_star'].to_numpy(bool).copy()      # the Gaia-compatibility verdict alone (SX-02)
+        g[_FAILC] = _hst_fail
+        g['ok_star'] = g['ok_star'].to_numpy(bool) & ~_hst_fail
     g['prior_fallback']        = _used_prior
     g['delta_racosdec_bp3m'] = v_mean[:, 0]
     g['delta_dec_bp3m']      = v_mean[:, 1]

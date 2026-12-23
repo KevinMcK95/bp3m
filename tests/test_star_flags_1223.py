@@ -81,3 +81,20 @@ def test_v2_member_hash_is_order_free_and_follows_the_text_rule():
     assert member_rows_sha256([5, 1, 30]) == member_rows_sha256(np.array([30, 5, 1])) == hashlib.sha256(b'1\n5\n30').hexdigest()
     assert member_rows_sha256([5, 1, 30]) != member_rows_sha256([5, 1])
     assert member_rows_sha256([]) == hashlib.sha256(b'').hexdigest()
+
+
+def test_hst_chi2_fail_is_misfit_or_red_chi2_above_10():
+    """Test T3 (opt-in): the star-level HST failure used for ok_star."""
+    import numpy as np
+    from bp3m import star_flags as sf
+    chi2 = np.array([0.0, 30.0, 41.0, 200.0, 8.0, np.nan]); n = np.array([0, 2, 2, 3, 3, 4])
+    out = sf.hst_chi2_fail(chi2, n)
+    assert out.tolist() == [False, False, True, True, False, False]       # red = -, 7.5, 10.25, 33.3, 1.33, nan
+    assert (sf.hst_chi2_fail(chi2, n) | ~sf.hst_misfit(chi2, n)).all()   # every misfit star fails
+
+
+def test_astrom_test3_is_off_by_default_and_named_in_the_solver():
+    import os, importlib
+    assert os.environ.get('BP3M_ASTROM_TEST3') is None
+    import bp3m.solver as s
+    assert s._ASTROM_TEST3 is False

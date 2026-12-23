@@ -28,6 +28,20 @@ def hst_misfit(chi2_hst, n_det) -> np.ndarray:
     return np.asarray((n >= MIN_DET) & (red > RED_CHI2) & (p < P_VALUE), bool)       # NaN chi2 -> not flagged (no test possible)
 
 
+FAIL_COLUMN = 'hst_chi2_fail'
+FAIL_RED_CHI2 = 10.0      # the audit's T3 mark: no ok_star star with chi2_hst_red above this
+
+
+def hst_chi2_fail(chi2_hst, n_det) -> np.ndarray:
+    """Test T3 (opt-in BP3M_ASTROM_TEST3=1): the star's HST detections are unacceptable AFTER the residual test had its chance to remove
+    single bad ones: hst_misfit, or chi2 per degree of freedom of the detections above FAIL_RED_CHI2.  Such a star gets ok_star False
+    and the Gaia prior as its result."""
+    c = np.asarray(chi2_hst, float); n = np.asarray(n_det, float)
+    with np.errstate(invalid='ignore', divide='ignore'):
+        red = np.where(n > 0, c / (2 * n), np.nan)
+    return hst_misfit(c, n) | np.asarray(red > FAIL_RED_CHI2, bool)
+
+
 def of_table(t) -> np.ndarray:
     """The flag of every row of a stellar_astrometry table: its `hst_misfit` column, else the same rule from chi2_hst and n_det_chi2
     (tables written before 12-23).  A table with neither is an error: the caller must not treat every star as tested."""

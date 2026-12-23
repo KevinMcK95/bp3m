@@ -258,6 +258,11 @@ def _make_pair_coupling_inv(meta_hi, poly_order=1,
 #   CEILING_MULT=6.0 -> 90.5 (df=5); HST max adaptive is 83.6, so 0/418 bind.
 THRESH_GATE_MULT_DEFAULT    = 3.0
 _EUCLID_TEST3 = os.environ.get('BP3M_EUCLID_TEST3') == '1'
+# 12-23 (audit AUD-01 / SX-01, test T3; opt-in, default OFF = unchanged): BP3M_ASTROM_TEST3=1 = the per-detection residual test
+#   (test 3) also governs the detections that are in the astrometry but not in the alignment, on EVERY image.  Without it nothing can
+#   remove such a detection.  Same per-image thresholds and hysteresis as the alignment stars; a detection never (re-)enters beyond its
+#   initial state, the 100 px ceiling or the bad-data mask.  These detections do not enter the image equations.
+_ASTROM_TEST3 = os.environ.get('BP3M_ASTROM_TEST3') == '1'
 # 11-19 ev11 (memprof_1119, opt-in, default OFF = byte-identical to ev10):
 #   BP3M_MEMOPT=1       dense shared solve without the H_rr copy, diagonal scaling / unscaling in place (bit-identical results)
 #   BP3M_MEMOPT_CHOL=1  the need_cov inverse by in-place Cholesky (LAPACK potrf + potri) instead of np.linalg.inv (LU with 2 n^2
@@ -3844,6 +3849,22 @@ class BP3MSolver:
                 n_use_changed += int(np.sum(_prev_a[_ao] != _ok_a[_ao]))
                 new_use_astrom[_ao] = _ok_a[_ao]
                 self.__dict__.setdefault('_euclid_test3_counts', {})[img] = (int(_ao.sum()), int((_ao & ~_ok_a).sum()))
+            elif _ASTROM_TEST3:
+                _d3 = self._img_data[img]
+                if "use_for_astrom_init" not in _d3:
+                    _d3["use_for_astrom_init"] = (np.asarray(_d3["use_for_astrom"], dtype=bool)
+                                                  & np.asarray(_d3["use_for_fit_max"], dtype=bool)
+                                                  & np.asarray(_d3["det_quality_ok"], dtype=bool))
+                _ao = ~align_init
+                _prev_a = np.asarray(_d3["use_for_astrom"], dtype=bool)
+                _ok_a = np.where(_prev_a, sig_sq_eff < thresh_expel, sig_sq_eff < thresh_admit) if adaptive_delta > 0 else (sig_sq_eff < thresh_admit)
+                _ok_a = _ok_a & ok_glob_here & _d3["use_for_astrom_init"]
+                if infl_excl is not None:
+                    _ok_a = _ok_a & ~infl_excl
+                n_use_changed += int(np.sum(_prev_a[_ao] != _ok_a[_ao]))
+                new_use_astrom[_ao] = _ok_a[_ao]
+                self.__dict__.setdefault('_astrom_test3_counts', {})[img] = (int((_ao & _d3["use_for_astrom_init"]).sum()),
+                                                                             int((_ao & _d3["use_for_astrom_init"] & ~_ok_a).sum()))
             # NOTE (2026-09-02): an astrometry-tier-only re-admission of
             # Phase-6 pairs was tried here and REVERTED the same day.  In the
             # joint solve, astrometry detections feed the star's PM, so blend
