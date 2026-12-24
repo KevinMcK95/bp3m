@@ -8,8 +8,9 @@ both: 297 of 67,230 accepted images, all more than 5 mag from their filter's nor
 Value.      median(hst_mag_ab - gaia_gmag) over the matched rows with has_gaia_pms True (rows the match counts).
 Reference.  the normal value per (camera, filter): REF_FILE, frozen; built from accepted images with >= REF_MIN_N such rows.
 Rule (frozen with the audit before use; the numbers were chosen after seeing the data, so a hold-out is required):
-  * |value - reference| > LIMIT_MAG and fewer than LABEL_ONLY_N such rows  -> 'reject'  (the match is not accepted)
-  * |value - reference| > LIMIT_MAG and >= LABEL_ONLY_N such rows          -> 'label'   (kept; strongly reddened true
+  limit = max(LIMIT_MAG, SCATTER_K * the filter's robust scatter in the table)   [7.65 F225W, 6.15 F275W, 5 elsewhere]
+  * |value - reference| > limit and fewer than LABEL_ONLY_N such rows  -> 'reject'  (the match is not accepted)
+  * |value - reference| > limit and >= LABEL_ONLY_N such rows          -> 'label'   (kept; strongly reddened true
                                                                                          matches reach 4.6 mag in blue filters)
   * no row with a Gaia motion, or no reference for the camera / filter      -> 'not_judged' (kept, and SAID so: never a pass)
   * otherwise                                                               -> 'pass'
@@ -23,7 +24,10 @@ from pathlib import Path
 
 import numpy as np
 
-LIMIT_MAG = 5.0        # reject / label beyond this many mag from the filter's reference
+LIMIT_MAG = 5.0        # reject / label beyond this many mag from the filter's reference, or beyond ...
+SCATTER_K = 5.0        # ... this many times the filter's robust scatter in the table (column mad), whichever is LARGER.
+                       # 12-24 audit review 48: with 3-5 stars the median of (ultraviolet - G) lands anywhere in the colour
+                       # range; idxf02lqq (F275W, 5.09 mag off) is a TRUE match.  Limits: F225W 7.65, F275W 6.15, else 5.
 LABEL_ONLY_N = 20      # with at least this many Gaia-motion rows the image is only labelled, never rejected
 REF_MIN_N = 20         # an image contributes to a reference only with at least this many Gaia-motion rows
 REF_MIN_IMAGES = 5     # a (camera, filter) has a reference only with at least this many such images
@@ -56,7 +60,8 @@ def _load(path: str) -> dict:
     with open(path, newline='') as f:
         for r in csv.DictReader(l for l in f if not l.startswith('#')):
             if int(r['n_images']) >= REF_MIN_IMAGES:
-                out[(r['camera'].strip().upper(), r['filter'].strip().upper())] = float(r['reference'])
+                mad = float(r['mad']) if r.get('mad') not in (None, '') else 0.0
+                out[(r['camera'].strip().upper(), r['filter'].strip().upper())] = (float(r['reference']), mad)
     if not out:
         raise ValueError(f'abs_brightness: no reference in {path}')
     return out
@@ -78,7 +83,19 @@ def reference(camera: str, filt: str, path=None):
         raise FileNotFoundError(f'abs_brightness: reference table {p} not found')
     if p == str(REF_FILE):
         _check_frozen(p)
-    return _load(p).get((str(camera).strip().upper(), str(filt).strip().upper()))
+    return _row(camera, filt, p)[0]
+
+
+def _row(camera, filt, p):
+    return _load(p).get((str(camera).strip().upper(), str(filt).strip().upper()), (None, None))
+
+
+def limit(camera: str, filt: str, path=None):
+    """The limit for (camera, filter): max(LIMIT_MAG, SCATTER_K * scatter of the table); None without a reference."""
+    reference(camera, filt, path)                              # existence and hash checks
+    p = str(path or os.environ.get('BP3M_ABS_BRIGHTNESS_REF') or REF_FILE)
+    ref, mad = _row(camera, filt, p)
+    return None if ref is None else max(LIMIT_MAG, SCATTER_K * float(mad))
 
 
 def value(hst_mag_ab, gaia_gmag, has_gaia_pms):
@@ -93,8 +110,9 @@ def judge(hst_mag_ab, gaia_gmag, has_gaia_pms, camera: str, filt: str, path=None
     """The verdict record (written to the match status file as 'abs_brightness')."""
     v, n = value(hst_mag_ab, gaia_gmag, has_gaia_pms)
     ref = reference(camera, filt, path)
+    lim = limit(camera, filt, path)
     rec = {'value': v if n else None, 'n_gaia_pm': n, 'camera': str(camera), 'filter': str(filt), 'reference': ref,
-           'diff': None, 'limit_mag': LIMIT_MAG, 'label_only_n': LABEL_ONLY_N, 'gate': gate_mode(),
+           'diff': None, 'limit_mag': lim, 'label_only_n': LABEL_ONLY_N, 'gate': gate_mode(),
            'table': (TABLE_VERSION if path is None and not os.environ.get('BP3M_ABS_BRIGHTNESS_REF') else str(path or os.environ.get('BP3M_ABS_BRIGHTNESS_REF')))}
     if n == 0:
         return dict(rec, verdict='not_judged', reason='no matched star with a Gaia motion')
@@ -102,10 +120,10 @@ def judge(hst_mag_ab, gaia_gmag, has_gaia_pms, camera: str, filt: str, path=None
         return dict(rec, verdict='not_judged', reason=f'no reference for {camera} {filt}')
     d = v - ref
     rec['diff'] = d
-    if abs(d) <= LIMIT_MAG:
+    if abs(d) <= lim:
         return dict(rec, verdict='pass', reason='')
     why = (f'median (HST AB - Gaia G) of {n} star(s) with Gaia motions is {v:+.2f}, {d:+.2f} mag from the {camera} {filt} '
-           f'reference {ref:+.2f} (limit {LIMIT_MAG:g})')
+           f'reference {ref:+.2f} (limit {lim:.2f})')
     if n >= LABEL_ONLY_N:
         return dict(rec, verdict='label', reason=why + f'; kept: {n} >= {LABEL_ONLY_N} stars (labelled only)')
     return dict(rec, verdict='reject', reason=why + ' -- not a match of these stars (saturation spike / bleed column?)')

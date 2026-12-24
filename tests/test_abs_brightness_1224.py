@@ -210,3 +210,27 @@ def test_main_match_records_or_rejects_a_spike_match(tmp_path, monkeypatch, mode
     if mode == 'on':
         assert 'absolute brightness' in st['reason']
     MF.clear()
+
+
+# ---- the limit follows the scatter in the ultraviolet (audit review 48) ----
+def test_limits_of_the_frozen_table():
+    AB._load.cache_clear()
+    assert abs(AB.limit('WFC3/UVIS', 'F225W') - 7.65) < 0.01 and abs(AB.limit('WFC3/UVIS', 'F275W') - 6.15) < 0.01
+    for cam, f in (('WFC3/UVIS', 'F336W'), ('WFC3/UVIS', 'F390W'), ('ACS/WFC', 'F435W'), ('ACS/WFC', 'F814W'), ('WFC3/UVIS', 'F606W')):
+        assert AB.limit(cam, f) == 5.0, (cam, f)
+    assert AB.limit('WFC3/IR', 'F160W') is None
+
+
+def test_red_star_ultraviolet_match_is_kept(monkeypatch):
+    """idxf02lqq: F275W, 5 Gaia-motion stars, 5.09 mag from the reference, a TRUE match (its visit agrees to 0.3 px)."""
+    AB._load.cache_clear(); monkeypatch.delenv('BP3M_ABS_BRIGHTNESS_REF', raising=False)
+    ref = AB.reference('WFC3/UVIS', 'F275W')
+    r = AB.judge(*_m(5, ref + 5.09), 'WFC3/UVIS', 'F275W')
+    assert r['verdict'] == 'pass' and abs(r['limit_mag'] - 6.15) < 0.01
+    assert AB.judge(*_m(4, ref + 6.3), 'WFC3/UVIS', 'F275W')['verdict'] == 'reject'            # beyond 5 x scatter: still rejected
+    assert AB.judge(*_m(4, AB.reference('WFC3/UVIS', 'F225W') + 4.9), 'WFC3/UVIS', 'F225W')['verdict'] == 'pass'   # ib6o26geq / gvq
+    assert AB.judge(*_m(4, AB.reference('ACS/WFC', 'F814W') + 5.84), 'ACS/WFC', 'F814W')['verdict'] == 'reject'    # red filters: 5 mag
+
+
+def test_table_without_scatter_uses_the_fixed_limit(ref):
+    assert AB.limit('ACS/WFC', 'F814W', ref) == AB.LIMIT_MAG
