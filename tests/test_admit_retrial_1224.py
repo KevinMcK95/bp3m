@@ -157,6 +157,8 @@ def test_trial_image_term(monkeypatch):
     assert cB == c0 and np.array_equal(CB, C0)
     cC, CC, _ = run(np.eye(nr) * 1e-2)
     assert cC < c0 and np.all(np.diag(CC) >= np.diag(C0) - 1e-15) and np.trace(CC) > np.trace(C0)
+    with pytest.raises(ValueError):
+        run(None)                                    # switch on without an image covariance: an error, not silence
     monkeypatch.delenv('BP3M_ADMIT_RETRIAL')
     with pytest.raises(ValueError):
         S.admit_retrial_imgcov_on()

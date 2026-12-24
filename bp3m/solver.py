@@ -3665,7 +3665,9 @@ class BP3MSolver:
         C_prior = getattr(self, 'C_prior', self.C_survey)
         P0 = np.linalg.inv(C_vT[cidx])
         parts = []                                       # per image: (sidx[m], JU, Cs_inv, y) of the candidates' detections
-        _imgcov = C_r is not None and admit_retrial_imgcov_on()
+        _imgcov = admit_retrial_imgcov_on()
+        if _imgcov and C_r is None:
+            raise ValueError("BP3M_ADMIT_RETRIAL_IMGCOV=1 but no image covariance was passed to the trial")
         for j_idx, img in enumerate(self.image_names):
             d = self._img_data.get(img)
             if d is None:
