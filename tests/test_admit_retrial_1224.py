@@ -99,3 +99,43 @@ def test_stars_with_detections_untouched():
         d['use_for_align_init'] = d['use_for_align_init'] & (d['sidx'] != i)
     v2, C2, passed = s._admit_retrial(r, v, s.C_survey.copy(), ok, TH2, TH5, THD)
     assert not passed.any() and ok.all() and s.admit_retrial_state[i] == 0
+
+
+def _shift_det(s, i, k, dx):
+    """Shift the k-th detection of star i by dx px in x; returns (image, row)."""
+    c = 0
+    for n in s.image_names:
+        d = s._img_data[n]; w = np.flatnonzero(d['sidx'] == i)
+        if len(w):
+            if c == k:
+                d['xys'] = d['xys'].copy(); d['xys'][w[0], 0] += dx; return n, int(w[0])
+            c += 1
+    raise AssertionError('star has fewer detections')
+
+
+def test_one_bad_detection_does_not_condemn_the_star():
+    """One detection off by 20 measurement errors: the first trial fails the Gaia test; without its worst detection the
+    trial passes, equals the posterior without that detection, and that detection alone disagrees with it."""
+    s, r = _setup(); i = 3; _empty(s, i)
+    img, row = _shift_det(s, i, 2, 25.0)
+    v = s.v_survey.copy(); ok = np.ones(s.n_stars, bool)
+    v2, C2, passed = s._admit_retrial(r, v, s.C_survey.copy(), ok, TH2, TH5, THD)
+    assert passed[i] and ok[i] and s.admit_retrial_ndrop[i] == 1
+    H = s.C_survey_inv[i].copy(); b = s.C_survey_inv_dot_v[i].copy()
+    for j, n in enumerate(s.image_names):
+        d = s._img_data[n]; m = d['sidx'] == i
+        if m.any() and n != img:
+            JU = d['JU'][m][0]; W = np.linalg.inv(d['Cs'][m][0]); y = d['X_mat'][m][0] @ r[j * s.N_R:(j + 1) * s.N_R] - d['xys'][m][0]
+            H += JU.T @ W @ JU; b += JU.T @ W @ y
+    assert np.allclose(v2[i], np.linalg.solve(H, b), atol=1e-9)
+    c = dict(zip([n for n in s.image_names if (s._img_data[n]['sidx'] == i).any()], _chi2_resid(s, r, v2[i], i)))
+    assert c[img] > 1000 and max(v for k, v in c.items() if k != img) < 9.2, c
+
+
+def test_second_trial_does_not_rescue_a_wrong_gaia_value():
+    """Gaia shifted by 8 sigma: dropping one detection must not make the trial pass."""
+    s, r = _setup(); i = 7; _empty(s, i)
+    s.v_survey[i, 0] += 8 * 0.3; s.C_survey_inv_dot_v[i] = s.C_survey_inv[i] @ s.v_survey[i]
+    ok = np.ones(s.n_stars, bool)
+    v2, C2, passed = s._admit_retrial(r, s.v_survey.copy(), s.C_survey.copy(), ok, TH2, TH5, THD)
+    assert not passed.any() and not ok[i] and s.admit_retrial_state[i] == 2 and s.admit_retrial_ndrop[i] == 0

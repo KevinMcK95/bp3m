@@ -3538,6 +3538,7 @@ class BP3MSolver:
             self.admit_retrial_state = np.zeros(n, np.int8)
             self.admit_retrial_chi2  = np.full(n, np.nan)          # test-1 chi2 of the last trial
             self.admit_retrial_n     = np.zeros(n, np.int64)       # detections in the last trial
+            self.admit_retrial_ndrop = np.zeros(n, np.int64)       # 1 = the trial passed only without its worst detection
             self.admit_retrial_v     = np.full((n, 5), np.nan)     # last trial solution (prior + its initial detections)
             self.admit_retrial_C     = np.full((n, 5, 5), np.nan)
         return self.admit_retrial_state
@@ -3580,8 +3581,10 @@ class BP3MSolver:
         cidx = np.flatnonzero(cand)
         if cidx.size == 0:
             return v_hat, C_vT, passed
-        info = np.zeros((n, 5, 5))
-        rhs = np.zeros((n, 5))
+        v_prior = getattr(self, 'v_prior', self.v_survey)
+        C_prior = getattr(self, 'C_prior', self.C_survey)
+        P0 = np.linalg.inv(C_vT[cidx])
+        parts = []                                       # per image: (sidx[m], JU, Cs_inv, y) of the candidates' detections
         for j_idx, img in enumerate(self.image_names):
             d = self._img_data.get(img)
             if d is None:
@@ -3591,25 +3594,53 @@ class BP3MSolver:
             if not m.any():
                 continue
             r_j = r_hat[j_idx * nr:(j_idx + 1) * nr]
-            Cs_inv = np.linalg.inv(self._compute_Cs(img, r_j)[m])
-            JU = d["JU"][m]
             # model: xys = X r - JU v (+ epoch distortion)  ->  JU v = X r (+ ed) - xys
             y = np.einsum('nij,j->ni', d["X_mat"][m], r_j) - d["xys"][m]
             edd = self._ed_disp(img, r_hat)
             if not np.isscalar(edd):
                 y = y + np.broadcast_to(edd, d["xys"].shape)[m]
-            np.add.at(info, sidx[m], np.einsum('nki,nkl,nlj->nij', JU, Cs_inv, JU))
-            np.add.at(rhs, sidx[m], np.einsum('nki,nkl,nl->ni', JU, Cs_inv, y))
-        P0 = np.linalg.inv(C_vT[cidx])
-        Ct = np.linalg.inv(P0 + info[cidx])
-        vt = np.einsum('nij,nj->ni', Ct, np.einsum('nij,nj->ni', P0, v_hat[cidx]) + rhs[cidx])
-        v_prior = getattr(self, 'v_prior', self.v_survey)
-        C_prior = getattr(self, 'C_prior', self.C_survey)
-        dl = vt - v_prior[cidx]
-        chi2 = np.einsum('ni,nij,nj->n', dl, np.linalg.inv(Ct + C_prior[cidx]), dl)
-        ok1 = np.where(self.gaia_2p[cidx], chi2 < th2, chi2 < th5)
-        ok2 = np.sum((vt / self._sigma_diff_per_star[cidx])**2, axis=1) < th_diff
-        ok = ok1 & ok2
+            parts.append((sidx[m], d["JU"][m], np.linalg.inv(self._compute_Cs(img, r_j)[m]), y))
+
+        def _trial(skip=None):
+            info = np.zeros((n, 5, 5))
+            rhs = np.zeros((n, 5))
+            for k, (si, JU, W, y) in enumerate(parts):
+                w = np.ones(len(si), bool) if skip is None else ~skip[k]
+                np.add.at(info, si[w], np.einsum('nki,nkl,nlj->nij', JU[w], W[w], JU[w]))
+                np.add.at(rhs, si[w], np.einsum('nki,nkl,nl->ni', JU[w], W[w], y[w]))
+            Ct = np.linalg.inv(P0 + info[cidx])
+            vt = np.einsum('nij,nj->ni', Ct, np.einsum('nij,nj->ni', P0, v_hat[cidx]) + rhs[cidx])
+            dl = vt - v_prior[cidx]
+            chi2 = np.einsum('ni,nij,nj->n', dl, np.linalg.inv(Ct + C_prior[cidx]), dl)
+            ok = (np.where(self.gaia_2p[cidx], chi2 < th2, chi2 < th5)
+                  & (np.sum((vt / self._sigma_diff_per_star[cidx])**2, axis=1) < th_diff))
+            return vt, Ct, chi2, ok
+
+        vt, Ct, chi2, ok = _trial()
+        self.admit_retrial_ndrop[cidx] = 0
+        # Second trial (audit, sixteenth review): one bad detection (a blend, a wrong pairing) can push the whole trial
+        # past the Gaia limit.  For a failed trial with at least 3 detections, the ONE detection that disagrees most with
+        # the trial (largest chi2, measurement noise only) is left out and the trial is repeated once.  No threshold.
+        fail = ~ok & (n_tri[cidx] >= 3)
+        if fail.any():
+            pos = np.full(n, -1, np.int64)
+            pos[cidx] = np.arange(cidx.size)
+            worst = np.full(cidx.size, -np.inf)
+            where = np.full((cidx.size, 2), -1, np.int64)
+            for k, (si, JU, W, y) in enumerate(parts):
+                res = np.einsum('nij,nj->ni', JU, vt[pos[si]]) - y
+                c2 = np.einsum('ni,nij,nj->n', res, W, res)
+                for q in np.flatnonzero(fail[pos[si]]):
+                    if c2[q] > worst[pos[si[q]]]:
+                        worst[pos[si[q]]] = c2[q]
+                        where[pos[si[q]]] = (k, q)
+            skip = [np.zeros(len(p[0]), bool) for p in parts]
+            for c in np.flatnonzero(fail):
+                skip[where[c, 0]][where[c, 1]] = True
+            vt2, Ct2, chi2_2, ok2nd = _trial(skip)
+            take = fail & ok2nd
+            vt[take], Ct[take], chi2[take], ok[take] = vt2[take], Ct2[take], chi2_2[take], True
+            self.admit_retrial_ndrop[cidx[take]] = 1
         self.admit_retrial_chi2[cidx] = chi2
         self.admit_retrial_n[cidx] = n_tri[cidx]
         self.admit_retrial_v[cidx] = vt

@@ -1338,6 +1338,7 @@ def _save_results(output_dir, solver, images, gaia_catalog, image_names,
         _keep = np.isin(_st, (2, 3))
         g['admit_retrial_state'] = _st.astype(int)
         g['admit_retrial_n']     = np.where(_keep, solver.admit_retrial_n, 0)
+        g['admit_retrial_ndrop'] = np.asarray(solver.admit_retrial_ndrop).astype(int)   # 1: the trial passed only without its worst detection
         g['admit_retrial_chi2']  = np.where(_keep, solver.admit_retrial_chi2, np.nan)
         g['pmra_trial']          = np.where(_keep, solver.admit_retrial_v[:, 2], np.nan)
         g['pmdec_trial']         = np.where(_keep, solver.admit_retrial_v[:, 3], np.nan)
