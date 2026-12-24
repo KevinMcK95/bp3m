@@ -370,7 +370,7 @@ def test_cte_inherits_alignment_settings(tmp_path):
                'prior_hyperparams_cli': {'sigma_rot_deg': None, 'sigma_scale': 3e-5, 'sigma_skew': None,
                                          'sigma_pointing_mas': None, 'use_pair_prior': False, 'sigma_chip_px': 0.02},
                'hst_noise_model': None, 'hst_prior_model': None, 'hst_sibling_prior': False,
-               'gaia_model': None, 'gaia_reference_domain': None, 'bp3m_env': PV.env_record(dict(PV.SWITCH_LEGACY)), 'model_file_sha256': {}}
+               'gaia_model': None, 'gaia_reference_domain': None, 'bp3m_env': PV.env_record(PV.effective_switches()), 'model_file_sha256': {}}
         json.dump(cfg, open(tmp_path / 'run_config.json', 'w'))
         out, log = _run(lambda: RAC.inherit_alignment_settings(tmp_path, 'bp3m-cte'))
         assert not isinstance(out, SystemExit), out

@@ -72,9 +72,15 @@ def test_downstream_stage_must_match_the_alignment(capsys):
     assert PV.check_env(old1, 'bp3m-v2', 'v1', {'BP3M_ADMIT_RETRIAL': '1', 'BP3M_ADMIT_RETRIAL_IMGCOV': '0', 'BP3M_ASTROM_IMGCOV': 'off'}) == []
     with pytest.raises(SystemExit):
         PV.check_env(old1, 'bp3m-v2', 'v1', legacy)
+    # bp3m-cte calls solver.fit (audit review 38): stopped like v2
+    for cfg in (old, {}):
+        with pytest.raises(SystemExit):
+            PV.check_env(cfg, 'bp3m-cte', 'v1', {})
+        assert PV.check_env(cfg, 'bp3m-cte', 'v1', legacy) == []
+    assert PV.STAGES_RESOLVING_ALIGNMENT == ('bp3m-v2', 'bp3m-cte')
     # stages that never solve the alignment again are not stopped: they say so
     capsys.readouterr()
-    for stage in ('bp3m-pop-fit', 'bp3m-pop-fit-rotation', 'bp3m-cte', 'hst_catalog_crossmatch'):
+    for stage in ('bp3m-pop-fit', 'bp3m-pop-fit-rotation', 'bp3m-joint-cte', 'hst_catalog_crossmatch', 'bp3m-v2x'):   # exact names only
         for cfg in (old, {}):
             assert PV.check_env(cfg, stage, 'v1', {}) == []
         assert 'NOTE' in capsys.readouterr().out

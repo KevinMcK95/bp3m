@@ -8,11 +8,28 @@ from tests import test_sibling_paths as TSP
 TH5, TH2, THD = 15.1, 9.2, 11.1
 
 
-@pytest.fixture(autouse=True)
-def _retrial_alone(monkeypatch):
-    """12-24: these tests call the trial directly, without an image covariance: the retrial ALONE, whatever the defaults are
-    (the image term is tested in test_trial_image_term, which sets it)."""
-    monkeypatch.setenv('BP3M_ADMIT_RETRIAL', '1'); monkeypatch.setenv('BP3M_ADMIT_RETRIAL_IMGCOV', '0')
+_MODE = {'m': 'alone'}
+
+
+@pytest.fixture(autouse=True, params=['alone', 'default_path'])
+def _retrial_mode(request, monkeypatch):
+    """12-24: these tests call the trial directly.  'alone': the retrial without its image term (no image covariance passed).
+    'default_path' (audit review 38): NOTHING set, so the defaults apply (retrial on, image term on), and the trial gets an
+    image covariance of ZERO: the default code path runs (X C_r X^T is formed and added) and the result must equal the
+    retrial alone, which two of these tests check against an independent closed-form solution to 1e-9.  (A covariance of
+    1e-12 already moved that solution by 1e-7, so a non-zero one cannot be used without loosening those tolerances; the
+    effect of a covariance that matters is tested in test_trial_image_term and in the field runs.)"""
+    _MODE['m'] = request.param
+    if request.param == 'alone':
+        monkeypatch.setenv('BP3M_ADMIT_RETRIAL', '1'); monkeypatch.setenv('BP3M_ADMIT_RETRIAL_IMGCOV', '0')
+    else:
+        monkeypatch.delenv('BP3M_ADMIT_RETRIAL', raising=False); monkeypatch.delenv('BP3M_ADMIT_RETRIAL_IMGCOV', raising=False)
+    yield
+    _MODE['m'] = 'alone'
+
+
+def _cr(r):
+    return None if _MODE['m'] == 'alone' else np.zeros((len(r), len(r)))
 
 
 def _setup(seed=5):
@@ -58,7 +75,7 @@ def test_trap_and_trial_pass():
     v = s.v_survey.copy(); Cv = s.C_survey.copy(); ok = np.ones(s.n_stars, bool)
     before = _chi2_resid(s, r, v[i], i)
     assert np.median(before) > 20, before                      # prior 0.3 against a 0.05 measurement: the present logic keeps it out
-    v2, C2, passed = s._admit_retrial(r, v, Cv, ok, TH2, TH5, THD)
+    v2, C2, passed = s._admit_retrial(r, v, Cv, ok, TH2, TH5, THD, C_r=_cr(r))
     assert passed[i] and passed.sum() == 1 and ok[i]
     assert v2 is not v and np.array_equal(v, s.v_survey)       # inputs are not modified
     k = [j for j in range(s.n_stars) if j != i]
@@ -80,7 +97,7 @@ def test_trial_fails_when_gaia_is_wrong():
     s, r = _setup(); i = 7; _empty(s, i)
     s.v_survey[i, 0] += 8 * 0.3; s.C_survey_inv_dot_v[i] = s.C_survey_inv[i] @ s.v_survey[i]
     v = s.v_survey.copy(); ok = np.ones(s.n_stars, bool)
-    v2, C2, passed = s._admit_retrial(r, v, s.C_survey.copy(), ok, TH2, TH5, THD)
+    v2, C2, passed = s._admit_retrial(r, v, s.C_survey.copy(), ok, TH2, TH5, THD, C_r=_cr(r))
     assert not passed.any() and not ok[i] and ok.sum() == s.n_stars - 1
     assert s.admit_retrial_state[i] == 2 and s.admit_retrial_chi2[i] > TH5 and np.isfinite(s.admit_retrial_v[i]).all()
     assert v2 is v                                              # nothing passed: no copy, nothing changed
@@ -91,7 +108,7 @@ def test_one_readmission_only():
     s, r = _setup(); i = 3; _empty(s, i)
     s._admit_retrial_arrays()[i] = 1
     ok = np.ones(s.n_stars, bool)
-    v2, C2, passed = s._admit_retrial(r, s.v_survey.copy(), s.C_survey.copy(), ok, TH2, TH5, THD)
+    v2, C2, passed = s._admit_retrial(r, s.v_survey.copy(), s.C_survey.copy(), ok, TH2, TH5, THD, C_r=_cr(r))
     assert not passed.any() and not ok[i] and s.admit_retrial_state[i] == 4 and np.isnan(s.admit_retrial_chi2[i])
 
 
@@ -99,12 +116,12 @@ def test_stars_with_detections_untouched():
     """No star with a detection in use is a candidate; a star with no initial alignment detection is not either."""
     s, r = _setup(); ok = np.ones(s.n_stars, bool)
     v = s.v_survey.copy()
-    v2, C2, passed = s._admit_retrial(r, v, s.C_survey.copy(), ok, TH2, TH5, THD)
+    v2, C2, passed = s._admit_retrial(r, v, s.C_survey.copy(), ok, TH2, TH5, THD, C_r=_cr(r))
     assert v2 is v and not passed.any() and ok.all() and (s.admit_retrial_state == 0).all()
     i = 3; _empty(s, i)
     for d in s._img_data.values():
         d['use_for_align_init'] = d['use_for_align_init'] & (d['sidx'] != i)
-    v2, C2, passed = s._admit_retrial(r, v, s.C_survey.copy(), ok, TH2, TH5, THD)
+    v2, C2, passed = s._admit_retrial(r, v, s.C_survey.copy(), ok, TH2, TH5, THD, C_r=_cr(r))
     assert not passed.any() and ok.all() and s.admit_retrial_state[i] == 0
 
 
@@ -126,7 +143,7 @@ def test_one_bad_detection_does_not_condemn_the_star():
     s, r = _setup(); i = 3; _empty(s, i)
     img, row = _shift_det(s, i, 2, 25.0)
     v = s.v_survey.copy(); ok = np.ones(s.n_stars, bool)
-    v2, C2, passed = s._admit_retrial(r, v, s.C_survey.copy(), ok, TH2, TH5, THD)
+    v2, C2, passed = s._admit_retrial(r, v, s.C_survey.copy(), ok, TH2, TH5, THD, C_r=_cr(r))
     assert passed[i] and ok[i] and s.admit_retrial_ndrop[i] == 1
     H = s.C_survey_inv[i].copy(); b = s.C_survey_inv_dot_v[i].copy()
     for j, n in enumerate(s.image_names):
@@ -144,7 +161,7 @@ def test_second_trial_does_not_rescue_a_wrong_gaia_value():
     s, r = _setup(); i = 7; _empty(s, i)
     s.v_survey[i, 0] += 8 * 0.3; s.C_survey_inv_dot_v[i] = s.C_survey_inv[i] @ s.v_survey[i]
     ok = np.ones(s.n_stars, bool)
-    v2, C2, passed = s._admit_retrial(r, s.v_survey.copy(), s.C_survey.copy(), ok, TH2, TH5, THD)
+    v2, C2, passed = s._admit_retrial(r, s.v_survey.copy(), s.C_survey.copy(), ok, TH2, TH5, THD, C_r=_cr(r))
     assert not passed.any() and not ok[i] and s.admit_retrial_state[i] == 2 and s.admit_retrial_ndrop[i] == 0
 
 

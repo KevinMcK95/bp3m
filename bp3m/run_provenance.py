@@ -82,9 +82,11 @@ SWITCH_VALUES = {'BP3M_ADMIT_RETRIAL': ('0', '1'), 'BP3M_ADMIT_RETRIAL_IMGCOV': 
 # the switches that change an ALIGNMENT (v1 / v2 star and image solutions); a stage that reuses one must run with the same
 ALIGN_SWITCHES = ('BP3M_ADMIT_RETRIAL', 'BP3M_ADMIT_RETRIAL_IMGCOV', 'BP3M_ASTROM_IMGCOV', 'BP3M_GAIA_TEST_STAT')
 SWITCH_ENV = frozenset(SWITCH_DEFAULTS)
-# stages that SOLVE the alignment again from an upstream alignment: their alignment switches must equal the upstream's.
-# The population / rotation / CTE fits and the catalogue cross-match never use these switches: they only print a difference.
-STAGES_RESOLVING_ALIGNMENT = ('bp3m-v2',)
+# stages that SOLVE the alignment again from an upstream alignment (they call solver.fit): their alignment switches must
+# equal the upstream's.  bp3m-cte: run_alignment_cte calls solver.fit in every CTE iteration and at the end (audit review 38).
+# The population / rotation fits, bp3m-joint-cte and the catalogue cross-match do not: they only print a difference.
+# Matched by the EXACT stage name.
+STAGES_RESOLVING_ALIGNMENT = ('bp3m-v2', 'bp3m-cte')
 # 12-24 (audit review 37, gap 2): single-image fits (--fit_indv_images_only) keep the values from before 12-24 until the new
 # ones are tested on them (they feed the GDC labels and the joint fits' warm starts).  BP3M_INDV_SWITCH_TEST=1 lifts the pin
 # for such a test.
@@ -178,7 +180,7 @@ def check_env(cfg, stage: str, upstream: str, environ=None) -> list:
         msg = (f"{stage}: solver switch(es) differ from the {upstream} alignment's record"
                + (" (no record: made before 12-24, old values)" if (rec is None or rec.get('effective') is None) else "") + ": "
                + '; '.join(f"{k}: alignment {a!r}, now {b!r}" for k, a, b in sdiff))
-        if any(stage.startswith(s_) for s_ in STAGES_RESOLVING_ALIGNMENT):
+        if stage in STAGES_RESOLVING_ALIGNMENT:
             raise SystemExit(msg + ".  This stage solves the alignment again and must run with the alignment's values; set "
                              + ' '.join(f"{k}={a}" for k, a, _ in sdiff)
                              + " for this stage, or make a new alignment with the current defaults.")
