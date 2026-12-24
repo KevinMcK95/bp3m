@@ -400,6 +400,74 @@ def astrom_imgcov_mode():
     return m
 
 
+GAIA_TEST_STATS = ('sum', 'sub')
+
+
+def gaia_test_stat():
+    """BP3M_GAIA_TEST_STAT=sum|sub (12-24, audit eighteenth review; opt-in, default 'sum' = the test as it was).
+    'sub' needs BP3M_ADMIT_RETRIAL=1: it can only fail more stars, and a failed star must not be left as a Gaia copy
+    or readmitted on a Gaia-selected subset."""
+    v = os.environ.get('BP3M_GAIA_TEST_STAT', '').strip() or 'sum'
+    if v not in GAIA_TEST_STATS:
+        raise ValueError(f"BP3M_GAIA_TEST_STAT={v!r}: use one of {GAIA_TEST_STATS}")
+    if v == 'sub' and not admit_retrial_on():
+        raise ValueError("BP3M_GAIA_TEST_STAT=sub needs BP3M_ADMIT_RETRIAL=1")
+    return v
+
+
+GAIA_TEST_SUB_MIN_GAIN = 0.01     # 'sub': a direction is tested only if the fit removed more than 1 % of the prior variance
+
+
+def gaia_test_chi2(delta, C_fit, C_prior, is_2p, stat=None):
+    """
+    Test 1 statistic for (fit - prior), per star.
+
+    'sum' (default, unchanged): delta^T (C_fit + C_prior)^-1 delta.  The fit CONTAINS the prior, so the true covariance
+        of (fit - prior) is C_prior - C_fit; dividing by the sum makes the test weak when HST adds little
+        (a component wrong by 9.5 Gaia errors passes when HST alone is as precise as Gaia).
+    'sub': delta^T (C_prior - C_fit)^+ delta, i.e. exactly the test of the HST-only solution against Gaia.  Computed in
+        the prior-whitened frame; only directions in which the fit removed more than GAIA_TEST_SUB_MIN_GAIN of the prior
+        variance are used (d of them).  Five-parameter stars: all 5 components; two-parameter stars: the position block
+        (their prior has no proper motion or parallax).  Because d varies from star to star and the thresholds are set
+        for 5 (or 2) degrees of freedom, the value returned is the chi2 with the SAME tail probability at 5 (or 2)
+        degrees of freedom.  A star with d = 0 cannot be tested and gets 0.
+    """
+    stat = gaia_test_stat() if stat is None else stat
+    if stat == 'sum':
+        return np.einsum('ni,nij,nj->n', delta, np.linalg.inv(C_fit + C_prior), delta)
+    from scipy.stats import chi2 as _c2
+    is_2p = np.asarray(is_2p, dtype=bool)
+    out = np.zeros(len(delta))
+    for sel, idx, d0 in ((~is_2p, slice(0, 5), 5), (is_2p, slice(0, 2), 2)):
+        if not sel.any():
+            continue
+        Cp = C_prior[sel][:, idx, idx]
+        Cf = C_fit[sel][:, idx, idx]
+        L = np.linalg.cholesky(Cp)
+        Li = np.linalg.inv(L)
+        y = np.einsum('nij,nj->ni', Li, delta[sel][:, idx])
+        M = np.einsum('nij,njk,nlk->nil', Li, Cp - Cf, Li)
+        w, U = np.linalg.eigh(0.5 * (M + np.swapaxes(M, 1, 2)))
+        z = np.einsum('nji,nj->ni', U, y)
+        keep = w > GAIA_TEST_SUB_MIN_GAIN
+        c = np.sum(np.where(keep, z**2 / np.where(keep, w, 1.0), 0.0), axis=1)
+        d = keep.sum(axis=1)
+        eq = np.zeros(len(c))
+        ok = d > 0
+        same = ok & (d == d0)
+        eq[same] = c[same]
+        oth = ok & (d != d0)
+        if oth.any():
+            # same tail probability at d0 degrees of freedom (logsf keeps the far tail finite)
+            ls = _c2.logsf(c[oth], d[oth])
+            v = _c2.isf(np.exp(ls), d0)
+            far = ~np.isfinite(v)                       # tail below double precision: both chi2 are far above any limit
+            v[far] = c[oth][far]
+            eq[oth] = v
+        out[sel] = eq
+    return out
+
+
 def admit_retrial_on():
     """BP3M_ADMIT_RETRIAL=1 (opt-in, 12-24, audit LV-1): trial solution for stars with no admitted detection."""
     v = os.environ.get('BP3M_ADMIT_RETRIAL', '').strip()
@@ -3451,8 +3519,7 @@ class BP3MSolver:
         v_prior    = getattr(self, 'v_prior', self.v_survey)
         C_prior    = getattr(self, 'C_prior', self.C_survey)
         delta_gaia = v_hat - v_prior
-        chi2_gaia  = np.einsum('ni,nij,nj->n', delta_gaia,
-                               np.linalg.inv(C_vT + C_prior), delta_gaia)
+        chi2_gaia  = gaia_test_chi2(delta_gaia, C_vT, C_prior, self.gaia_2p)   # default 'sum': (C_vT + C_prior)^-1
 
         obs_5p = observed & ~self.gaia_2p
         obs_2p = observed & self.gaia_2p
@@ -3611,7 +3678,7 @@ class BP3MSolver:
             Ct = np.linalg.inv(P0 + info[cidx])
             vt = np.einsum('nij,nj->ni', Ct, np.einsum('nij,nj->ni', P0, v_hat[cidx]) + rhs[cidx])
             dl = vt - v_prior[cidx]
-            chi2 = np.einsum('ni,nij,nj->n', dl, np.linalg.inv(Ct + C_prior[cidx]), dl)
+            chi2 = gaia_test_chi2(dl, Ct, C_prior[cidx], self.gaia_2p[cidx])
             ok = (np.where(self.gaia_2p[cidx], chi2 < th2, chi2 < th5)
                   & (np.sum((vt / self._sigma_diff_per_star[cidx])**2, axis=1) < th_diff))
             return vt, Ct, chi2, ok
@@ -3741,9 +3808,7 @@ class BP3MSolver:
         v_prior    = getattr(self, 'v_prior', self.v_survey)
         C_prior    = getattr(self, 'C_prior', self.C_survey)
         delta_gaia = v_hat - v_prior                   # (n_stars, 5)
-        C_comb     = C_vT + C_prior                    # (n_stars, 5, 5)
-        C_comb_inv = np.linalg.inv(C_comb)
-        chi2_gaia  = np.einsum('ni,nij,nj->n', delta_gaia, C_comb_inv, delta_gaia)
+        chi2_gaia  = gaia_test_chi2(delta_gaia, C_vT, C_prior, self.gaia_2p)   # default 'sum': (C_vT + C_prior)^-1
 
         # Adaptive thresholds: separate df=5 (5/6-param) and df=2 (2-param).
         # 2p Gaia solutions have near-infinite C_survey for pm/plx, so chi2_gaia

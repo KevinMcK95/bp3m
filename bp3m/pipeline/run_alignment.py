@@ -1299,6 +1299,17 @@ def _save_results(output_dir, solver, images, gaia_catalog, image_names,
         if d_img is not None:
             np.add.at(n_align, d_img['sidx'][d_img['use_for_fit']], 1)
     g['n_hst_alignment'] = n_align
+    # 12-24 (audit, twentieth review; always written): how many of the star's initial alignment detections are still in
+    # alignment.  After a failed Gaia test the detections are judged against the Gaia position, so a star can come back
+    # with only the subset that agrees with Gaia (a good chi2 and a wrong motion).  A low fraction is a warning, not a cut.
+    n_align_init = np.zeros(solver.n_stars, dtype=int)
+    for img in image_names:
+        d_img = solver._img_data.get(img)
+        if d_img is not None and 'use_for_align_init' in d_img:
+            np.add.at(n_align_init, d_img['sidx'][np.asarray(d_img['use_for_align_init'], dtype=bool)], 1)
+    g['n_hst_alignment_init'] = n_align_init
+    with np.errstate(invalid='ignore', divide='ignore'):
+        g['align_kept_frac'] = np.where(n_align_init > 0, n_align / np.maximum(n_align_init, 1), np.nan)
 
     # Per-star chi2 using best-fit (r_hat, v_hat) for use_for_astrom detections
     chi2_hst, n_chi2 = compute_chi2_per_star(
