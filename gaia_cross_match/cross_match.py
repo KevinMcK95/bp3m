@@ -1016,6 +1016,30 @@ def chance_significance(n_real, counts):
     return lam, float(poisson.sf(n_real - 1, lam))
 
 
+# 12-24 (Kevin's decision 5; audit reviews 33, 36, 40): the test above asks "is THIS solution better than chance?".  A search
+# over +-1000 px tries about a million offsets, and the best of a million chance solutions looks significant: 3 matches at the
+# old floor lam = 0.001 gave P = 1.7e-10.  For searches of at least LOOK_ELSEWHERE_MIN_OFFSET_PX:
+#   lam      = (S + 1) / K     S = sum of the K shifted-copy counts.  With all copies empty the data only say lam < ~1/K,
+#                              so 1/K (0.0625 for K = 16), not the floor 0.001
+#   n_trials = (2 * search_px)^2 / (pi * LOOK_ELSEWHERE_TOL_PX^2)       independent offsets in the searched window
+#   P_global = min(1, n_trials * P(N >= n | lam))
+# Rotation / scale freedom of the search is not counted (it would raise n_trials further).  The narrower searches keep the
+# single-solution test (a trial factor there costs true few-star matches; audit review 36).
+LOOK_ELSEWHERE_MIN_OFFSET_PX = 1000
+LOOK_ELSEWHERE_TOL_PX = 1.0
+
+
+def chance_significance_global(n_real, counts, search_px, tol_px=LOOK_ELSEWHERE_TOL_PX):
+    """(lam, n_trials, P_global) of n_real counted matches found by a search over +-search_px (see above)."""
+    from scipy.stats import poisson
+    counts = np.asarray(counts, float)
+    if counts.size == 0:
+        raise ValueError('chance_significance_global: no shifted-copy counts')
+    lam = (float(counts.sum()) + 1.0) / counts.size
+    n_trials = (2.0 * float(search_px)) ** 2 / (np.pi * float(tol_px) ** 2)
+    return lam, n_trials, float(min(1.0, n_trials * poisson.sf(n_real - 1, lam)))
+
+
 DISCOVERY_AGREE_PX = 3.0    # two tier solutions agree if they map the footprint within this
 MAX_DISCOVERY_CANDIDATES = 4   # distinct discovery clusters evaluated end to end
 
@@ -1240,6 +1264,7 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
     solution or the sibling-transferred header error).  The Gaia guess positions are then taken from
     it and the 4P offset search is narrowed to +-guess_max_offset px; every gate is unchanged."""
     start_time = time.time()
+    _search_px0 = discovery_max_offset   # 12-24: the window this attempt searches (a seeded guess narrows the variable below)
     image_name = os.path.basename(hst['flc']).replace("_flc.fits", "")
     log_file, original_stdout = os.path.join(hst['root'], "processing_log.txt"), sys.stdout
     sys.stdout = FileLogger(log_file, log_mode)
@@ -1681,7 +1706,7 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
             return dict(ok=True, cand=cand, A=A, B=B, C=C, D=D, xs_o=xs_o, ys_o=ys_o, xt_o=xt_o, yt_o=yt_o, M=M,
                         C_params=C_params, resid_cov=resid_cov, zp=zp, xh_in_g=xh_in_g, yh_in_g=yh_in_g,
                         final_mdf=final_mdf, all_mdf=all_mdf, h_final=h_final, g_final=g_final,
-                        _lam=_lam, _fap=_fap, n_win=_n_win)
+                        _lam=_lam, _fap=_fap, n_win=_n_win, counts=list(_counts))
 
 
         _cands = [best] + list(best.get('_alternatives', []))[:MAX_DISCOVERY_CANDIDATES - 1]
@@ -1706,6 +1731,13 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
         final_mdf, all_mdf = _pick['final_mdf'], _pick['all_mdf']
         h_final, g_final = _pick['h_final'], _pick['g_final']
         _lam, _fap = _pick['_lam'], _pick['_fap']
+        _glob = None
+        if guess_affine is None and _search_px0 >= LOOK_ELSEWHERE_MIN_OFFSET_PX:   # 12-24: look-elsewhere form for the widest search
+            _glam, _gtr, _gfap = chance_significance_global(_pick['n_win'], _pick['counts'], _search_px0)
+            _glob = (_search_px0, _pick['n_win'], _glam, _gtr, _gfap)
+            print(f"  Chance test over the +-{_search_px0} px search: {_pick['n_win']} counted matches, lam = {_glam:.4f} "
+                  f"((sum of {len(_pick['counts'])} shifted-copy counts + 1) / {len(_pick['counts'])}), {_gtr:.3g} trial offsets "
+                  f"-> P_global = {_gfap:.2e}")
 
         # --- Save offset histogram plot for the chosen discovery tier ---
         _save_offset_histogram(best, image_name, hst['root'])
@@ -1779,6 +1811,9 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
                                params['x_cen'], params['y_cen'],
                                params['pixel_scale'], params['orientat']]
         trans_out.add_row(['n_chance_expected', _lam]); trans_out.add_row(['chance_fa_prob', _fap])
+        if _glob is not None:   # 12-24: only for a search of >= LOOK_ELSEWHERE_MIN_OFFSET_PX (other attempts: file unchanged)
+            for _gk, _gv in zip(('chance_search_px', 'chance_n_win', 'chance_lam_global', 'chance_trials', 'chance_fa_prob_global'), _glob):
+                trans_out.add_row([_gk, _gv])
         trans_out.write(os.path.join(hst['root'], "transformation.csv"), format='ascii.csv', overwrite=True)
         print(f"Finished {image_name}: Found {len(final_matches)} matches in {time.time()-start_time:.2f}s.", file=original_stdout)
 

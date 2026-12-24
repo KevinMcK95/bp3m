@@ -464,7 +464,12 @@ def _match_one(args):
                                  log_mode='a', **_psi_kw)
             _post3 = out.stat().st_mtime if out.exists() else None
             if _post3 is not None and _post3 != _pre3:
-                _fap3 = _fap_of()
+                # 12-24 (Kevin's decision 5): judged on the look-elsewhere probability of the +-1000 px search
+                # (gaia_cross_match.chance_significance_global); a result of this attempt without it is a code error
+                _t3 = pd.read_csv(root / 'transformation.csv').set_index('parameter')['value']
+                if 'chance_fa_prob_global' not in _t3.index:
+                    raise RuntimeError(f'{name}: very-wide attempt wrote no chance_fa_prob_global')
+                _fap3 = float(_t3['chance_fa_prob_global'])
                 if _fap3 < VERY_WIDE_FA_PROB:
                     file_updated = True
                 else:   # not decisive at this window size: discard
@@ -472,7 +477,7 @@ def _match_one(args):
                         if (root / _f).exists():
                             (root / _f).unlink()
                     with open(root / 'processing_log.txt', 'a') as _lf:
-                        _lf.write(f"  very-wide attempt rejected: chance false-alarm P = {_fap3:.2e} "
+                        _lf.write(f"  very-wide attempt rejected: chance false-alarm P over the whole search = {_fap3:.2e} "
                                   f">= {VERY_WIDE_FA_PROB:g}\n")
         n = len(pd.read_csv(str(out))) if file_updated else 0
         if file_updated and n > 0:
