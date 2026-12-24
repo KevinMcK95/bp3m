@@ -38,7 +38,7 @@ def _run(s, n=6):
 
 def _max_shift(mode, monkeypatch, **kw):
     if mode is None:
-        monkeypatch.delenv('BP3M_POP_ASTROM_IMGCOV', raising=False)
+        monkeypatch.setenv('BP3M_POP_ASTROM_IMGCOV', 'off')
     else:
         monkeypatch.setenv('BP3M_POP_ASTROM_IMGCOV', mode)
     sa, sb = _make(True, **kw), _make(False, **kw)

@@ -35,7 +35,7 @@ def _solve(s):
 
 def _shifts(mode, monkeypatch, **kw):
     if mode is None:
-        monkeypatch.delenv('BP3M_ASTROM_IMGCOV', raising=False)
+        monkeypatch.setenv('BP3M_ASTROM_IMGCOV', 'off')
     else:
         monkeypatch.setenv('BP3M_ASTROM_IMGCOV', mode)
     (sa, img), (sb, _) = _make(True, **kw), _make(False, **kw)
@@ -73,7 +73,7 @@ def test_noalign_keeps_detections_of_a_tight_prior_image(monkeypatch):
 def test_noalign_does_not_touch_images_with_alignment_detections(monkeypatch):
     """Same numbers as off when every image has alignment detections."""
     s1 = TSP._prep_v1(TSP._problem(4)); s2 = TSP._prep_v1(TSP._problem(4)); s1._sib_groups = []; s2._sib_groups = []
-    monkeypatch.delenv('BP3M_ASTROM_IMGCOV', raising=False); o1 = _solve(s1)
+    monkeypatch.setenv('BP3M_ASTROM_IMGCOV', 'off'); o1 = _solve(s1)
     monkeypatch.setenv('BP3M_ASTROM_IMGCOV', 'noalign'); o2 = _solve(s2)
     assert all(np.array_equal(x, y) for x, y in zip(o1, o2)) and s2._astrom_imgcov['images'] == {}
 

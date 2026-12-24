@@ -63,6 +63,51 @@ OTHER_ENV = frozenset((
     'BP3M_GAIAHUB_ROOT', 'BP3M_GAIA_KPOS_NONE_TEST',
     'BP3M_READMIT_DOMAIN',          # 11-28 (E2): the re-admitted-row domain cut is unconditional; the switch is a no-op now
 ))
+# 12-24 (Kevin, items 1 and 2 of the audit list): solver switches with a DEFAULT that matters.  The defaults live here, in
+# one place, and every run_config records the EFFECTIVE value (env_record()['effective']), so a result can always be traced
+# to the rule that made it.  An explicit environment value always wins; SWITCH_LEGACY restores the behaviour before 12-24.
+#   BP3M_ADMIT_RETRIAL          1: a star with no admitted detection is judged on a trial solution (audit LV-1)
+#   BP3M_ADMIT_RETRIAL_IMGCOV   follows BP3M_ADMIT_RETRIAL unless set: image term X C_r X^T in that trial
+#   BP3M_ASTROM_IMGCOV          noalign: astrometry-only detections of an image with no alignment detection carry the
+#                               image's own uncertainty (audit POP-05; v1 / v2)
+#   BP3M_POP_ASTROM_IMGCOV      noalign: the same in the population / rotation / CTE fits
+#   BP3M_GAIA_TEST_STAT         sum ('sub' is NOT a rejection rule: it failed the image-stability mark, audit review 22)
+SWITCH_DEFAULTS = {'BP3M_ADMIT_RETRIAL': '1', 'BP3M_ADMIT_RETRIAL_IMGCOV': None, 'BP3M_ASTROM_IMGCOV': 'noalign',
+                   'BP3M_POP_ASTROM_IMGCOV': 'noalign', 'BP3M_GAIA_TEST_STAT': 'sum'}
+SWITCH_LEGACY = {'BP3M_ADMIT_RETRIAL': '0', 'BP3M_ADMIT_RETRIAL_IMGCOV': '0', 'BP3M_ASTROM_IMGCOV': 'off',
+                 'BP3M_POP_ASTROM_IMGCOV': 'off', 'BP3M_GAIA_TEST_STAT': 'sum'}
+SWITCH_VALUES = {'BP3M_ADMIT_RETRIAL': ('0', '1'), 'BP3M_ADMIT_RETRIAL_IMGCOV': ('0', '1'),
+                 'BP3M_ASTROM_IMGCOV': ('off', 'noalign'), 'BP3M_POP_ASTROM_IMGCOV': ('off', 'noalign', 'all'),
+                 'BP3M_GAIA_TEST_STAT': ('sum', 'sub')}
+# the switches that change an ALIGNMENT (v1 / v2 star and image solutions); a stage that reuses one must run with the same
+ALIGN_SWITCHES = ('BP3M_ADMIT_RETRIAL', 'BP3M_ADMIT_RETRIAL_IMGCOV', 'BP3M_ASTROM_IMGCOV', 'BP3M_GAIA_TEST_STAT')
+SWITCH_ENV = frozenset(SWITCH_DEFAULTS)
+
+
+def switch(name: str, environ=None) -> str:
+    """Effective value of one of the SWITCH_DEFAULTS switches: the environment value if set (validated), else the default.
+    BP3M_ADMIT_RETRIAL_IMGCOV follows BP3M_ADMIT_RETRIAL when unset.  Lower case."""
+    env = os.environ if environ is None else environ
+    v = str(env.get(name, '') or '').strip().lower()
+    if v == '':
+        v = SWITCH_DEFAULTS[name]
+        if v is None:                                  # BP3M_ADMIT_RETRIAL_IMGCOV
+            v = switch('BP3M_ADMIT_RETRIAL', env)
+    if v not in SWITCH_VALUES[name]:
+        raise ValueError(f"{name}={v!r}: use one of {SWITCH_VALUES[name]}")
+    return v
+
+
+def effective_switches(environ=None) -> dict:
+    """{name: effective value} of every SWITCH_DEFAULTS switch; the combinations that make no sense are errors."""
+    out = {k: switch(k, environ) for k in sorted(SWITCH_DEFAULTS)}
+    if out['BP3M_ADMIT_RETRIAL'] == '0' and out['BP3M_ADMIT_RETRIAL_IMGCOV'] == '1':
+        raise ValueError("BP3M_ADMIT_RETRIAL_IMGCOV=1 needs BP3M_ADMIT_RETRIAL=1")
+    if out['BP3M_ADMIT_RETRIAL'] == '0' and out['BP3M_GAIA_TEST_STAT'] == 'sub':
+        raise ValueError("BP3M_GAIA_TEST_STAT=sub needs BP3M_ADMIT_RETRIAL=1")
+    return out
+
+
 _CLASSES = (('result_affecting', ALIGN_ENV), ('managed', MANAGED_ENV), ('stage', STAGE_ENV), ('other', OTHER_ENV))
 
 
@@ -71,7 +116,8 @@ def env_record(environ=None) -> dict:
     env = os.environ if environ is None else environ
     allv = {k: str(v) for k, v in env.items() if k.startswith('BP3M_')}
     out = {name: {k: allv[k] for k in sorted(allv) if k in names} for name, names in _CLASSES}
-    out['unknown'] = {k: allv[k] for k in sorted(allv) if not any(k in names for _, names in _CLASSES)}
+    out['unknown'] = {k: allv[k] for k in sorted(allv) if not any(k in names for _, names in _CLASSES) and k not in SWITCH_ENV}
+    out['effective'] = effective_switches(env)       # 12-24: defaults included, so the record never depends on what was set
     if out['unknown']:
         print(f"  WARNING: BP3M_* environment variable(s) not classified in bp3m.run_provenance (recorded under 'unknown', "
               f"not enforced downstream): {sorted(out['unknown'])}")
@@ -96,8 +142,24 @@ def check_env(cfg, stage: str, upstream: str, environ=None) -> list:
         raise SystemExit(f"{stage}: result-affecting BP3M_* environment differs from the {upstream} alignment's record "
                          + '; '.join(f"{k}: recorded {a!r}, now {b!r}" for k, a, b in diff)
                          + " (unset = None).  Run this stage with exactly the alignment's environment.")
-    ru = {k: str(v) for k, v in (rec.get('unknown') or {}).items()}
-    cu = {k: str(v) for k, v in env.items() if k.startswith('BP3M_') and not any(k in n for _, n in _CLASSES)}
+    # 12-24: the alignment switches, by EFFECTIVE value.  A record without them was made before the defaults changed:
+    # the alignment then ran with SWITCH_LEGACY, unless it set a switch explicitly (then listed under 'unknown').
+    re_ = rec.get('effective')
+    if re_ is None:
+        old = {k: str(v).strip().lower() for k, v in (rec.get('unknown') or {}).items() if k in SWITCH_ENV}
+        re_ = {k: old.get(k, SWITCH_LEGACY[k]) for k in SWITCH_LEGACY}
+        if 'BP3M_ADMIT_RETRIAL_IMGCOV' not in old:
+            re_['BP3M_ADMIT_RETRIAL_IMGCOV'] = '0'
+    ce_ = effective_switches(env)
+    sdiff = [(k, re_.get(k), ce_[k]) for k in ALIGN_SWITCHES if re_.get(k) != ce_[k]]
+    if sdiff:
+        raise SystemExit(f"{stage}: solver switch(es) differ from the {upstream} alignment's record: "
+                         + '; '.join(f"{k}: alignment {a!r}, now {b!r}" for k, a, b in sdiff)
+                         + ".  A stage that reuses an alignment must run with the alignment's values; set "
+                         + ' '.join(f"{k}={a}" for k, a, _ in sdiff)
+                         + " for this stage, or make a new alignment with the current defaults.")
+    ru = {k: str(v) for k, v in (rec.get('unknown') or {}).items() if k not in SWITCH_ENV}
+    cu = {k: str(v) for k, v in env.items() if k.startswith('BP3M_') and not any(k in n for _, n in _CLASSES) and k not in SWITCH_ENV}
     udiff = [k for k in sorted(set(ru) | set(cu)) if ru.get(k) != cu.get(k)]
     if udiff:
         print(f"  WARNING: {stage}: unclassified BP3M_* variable(s) differ from the {upstream} record: {udiff} "

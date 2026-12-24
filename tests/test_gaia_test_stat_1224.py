@@ -12,7 +12,7 @@ def _one(D, h, n=1):
 
 
 def test_switch(monkeypatch):
-    monkeypatch.delenv('BP3M_GAIA_TEST_STAT', raising=False); monkeypatch.delenv('BP3M_ADMIT_RETRIAL', raising=False)
+    monkeypatch.delenv('BP3M_GAIA_TEST_STAT', raising=False); monkeypatch.setenv('BP3M_ADMIT_RETRIAL', '0')
     assert S.gaia_test_stat() == 'sum'
     monkeypatch.setenv('BP3M_GAIA_TEST_STAT', 'sub')
     with pytest.raises(ValueError):

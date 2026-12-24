@@ -44,7 +44,7 @@ def _cte(s):
 
 def _rot_shifts(mode, monkeypatch):
     if mode is None:
-        monkeypatch.delenv('BP3M_POP_ASTROM_IMGCOV', raising=False)
+        monkeypatch.setenv('BP3M_POP_ASTROM_IMGCOV', 'off')
     else:
         monkeypatch.setenv('BP3M_POP_ASTROM_IMGCOV', mode)
     ra, mua, Ca, CvA, aa = _rot(_make(True)); rb, mub, Cb, CvB, ab = _rot(_make(False))
@@ -65,7 +65,7 @@ def test_rotation_noalign_changes_nothing(monkeypatch):
 
 def _cte_maxdiff(mode, monkeypatch):
     if mode is None:
-        monkeypatch.delenv('BP3M_POP_ASTROM_IMGCOV', raising=False)
+        monkeypatch.setenv('BP3M_POP_ASTROM_IMGCOV', 'off')
     else:
         monkeypatch.setenv('BP3M_POP_ASTROM_IMGCOV', mode)
     A = _cte(_make(True, two_tier=True)); B = _cte(_make(False, two_tier=True))

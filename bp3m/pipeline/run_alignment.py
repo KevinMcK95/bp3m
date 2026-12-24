@@ -1341,7 +1341,7 @@ def _save_results(output_dir, solver, images, gaia_catalog, image_names,
     g['ok_star']               = getattr(solver, 'ok_star',
                                          np.ones(solver.n_stars, bool))
     if hasattr(solver, 'admit_retrial_state'):
-        # 12-24 (audit LV-1; only with BP3M_ADMIT_RETRIAL=1): 0 none, 1 readmitted once on a trial solution, 2 trial failed
+        # 12-24 (audit LV-1; with BP3M_ADMIT_RETRIAL=1, the default since 12-24): 0 none, 1 readmitted once on a trial solution, 2 trial failed
         # tests 1-2 (Gaia and HST disagree), 3 trial passed but no detection agrees with it, 4 emptied again after its
         # readmission, 5 emptied at the last test (not retried).  *_trial: the last trial solution (prior + the star's
         # initial alignment detections) of a star in state 2 or 3 -- NOT a result; it is there so that a Gaia error or a

@@ -36,7 +36,7 @@ def _chi2_resid(s, r, v, i):
 
 
 def test_switch_values(monkeypatch):
-    monkeypatch.delenv('BP3M_ADMIT_RETRIAL', raising=False); assert not S.admit_retrial_on()
+    monkeypatch.delenv('BP3M_ADMIT_RETRIAL', raising=False); assert S.admit_retrial_on()          # default ON since 12-24 (Kevin)
     monkeypatch.setenv('BP3M_ADMIT_RETRIAL', '0'); assert not S.admit_retrial_on()
     monkeypatch.setenv('BP3M_ADMIT_RETRIAL', '1'); assert S.admit_retrial_on()
     monkeypatch.setenv('BP3M_ADMIT_RETRIAL', 'yes')
@@ -144,7 +144,7 @@ def test_second_trial_does_not_rescue_a_wrong_gaia_value():
 def test_trial_image_term(monkeypatch):
     """BP3M_ADMIT_RETRIAL_IMGCOV (audit, twenty-fourth review): off, or C_r = 0 -> the trial is unchanged bit for bit;
     a large image covariance lowers the trial chi2 of a star whose Gaia value is wrong and widens the trial covariance."""
-    monkeypatch.setenv('BP3M_ADMIT_RETRIAL', '1'); monkeypatch.delenv('BP3M_ADMIT_RETRIAL_IMGCOV', raising=False)
+    monkeypatch.setenv('BP3M_ADMIT_RETRIAL', '1'); monkeypatch.setenv('BP3M_ADMIT_RETRIAL_IMGCOV', '0')
     def run(C_r):
         s, r = _setup(); i = 3; s.v_survey[i, 2] += 40 * np.sqrt(s.C_survey[i, 2, 2]); s.v_prior = s.v_survey; s.C_prior = s.C_survey; _empty(s, i)
         ok = np.ones(s.n_stars, bool); s._admit_retrial(r, s.v_survey.copy(), s.C_survey.copy(), ok, TH2, TH5, THD, C_r=C_r)
@@ -159,6 +159,6 @@ def test_trial_image_term(monkeypatch):
     assert cC < c0 and np.all(np.diag(CC) >= np.diag(C0) - 1e-15) and np.trace(CC) > np.trace(C0)
     with pytest.raises(ValueError):
         run(None)                                    # switch on without an image covariance: an error, not silence
-    monkeypatch.delenv('BP3M_ADMIT_RETRIAL')
+    monkeypatch.setenv('BP3M_ADMIT_RETRIAL', '0')
     with pytest.raises(ValueError):
         S.admit_retrial_imgcov_on()

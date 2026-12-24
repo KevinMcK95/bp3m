@@ -393,11 +393,10 @@ ASTROM_IMGCOV_MODES = ('off', 'noalign')
 
 
 def astrom_imgcov_mode():
-    """12-24 (audit POP-05, v1/v2): BP3M_ASTROM_IMGCOV = off (default, numbers unchanged) | noalign."""
-    m = (os.environ.get('BP3M_ASTROM_IMGCOV', 'off') or 'off').strip().lower()
-    if m not in ASTROM_IMGCOV_MODES:
-        raise ValueError(f"BP3M_ASTROM_IMGCOV={m!r}: expected one of {ASTROM_IMGCOV_MODES}")
-    return m
+    """12-24 (audit POP-05, v1/v2): BP3M_ASTROM_IMGCOV = noalign (DEFAULT since 12-24, Kevin) | off (the fit as before).
+    Default and validation: bp3m.run_provenance.switch."""
+    from bp3m.run_provenance import switch as _sw
+    return _sw('BP3M_ASTROM_IMGCOV')
 
 
 GAIA_TEST_STATS = ('sum', 'sub')
@@ -407,9 +406,8 @@ def gaia_test_stat():
     """BP3M_GAIA_TEST_STAT=sum|sub (12-24, audit eighteenth review; opt-in, default 'sum' = the test as it was).
     'sub' needs BP3M_ADMIT_RETRIAL=1: it can only fail more stars, and a failed star must not be left as a Gaia copy
     or readmitted on a Gaia-selected subset."""
-    v = os.environ.get('BP3M_GAIA_TEST_STAT', '').strip() or 'sum'
-    if v not in GAIA_TEST_STATS:
-        raise ValueError(f"BP3M_GAIA_TEST_STAT={v!r}: use one of {GAIA_TEST_STATS}")
+    from bp3m.run_provenance import switch as _sw
+    v = _sw('BP3M_GAIA_TEST_STAT')
     if v == 'sub' and not admit_retrial_on():
         raise ValueError("BP3M_GAIA_TEST_STAT=sub needs BP3M_ADMIT_RETRIAL=1")
     return v
@@ -469,24 +467,21 @@ def gaia_test_chi2(delta, C_fit, C_prior, is_2p, stat=None):
 
 
 def admit_retrial_imgcov_on():
-    """BP3M_ADMIT_RETRIAL_IMGCOV=1 (12-24, audit twenty-fourth review; opt-in, needs BP3M_ADMIT_RETRIAL=1): in the trial,
+    """BP3M_ADMIT_RETRIAL_IMGCOV=1 (12-24, audit twenty-fourth review; default = follows BP3M_ADMIT_RETRIAL since 12-24; needs BP3M_ADMIT_RETRIAL=1): in the trial,
     each detection's covariance also gets the image term X C_r X^T.  The trial star is NOT in the alignment, so the image
     uncertainty adds to the expected (trial - Gaia) difference; without it the trial chi2 is too large in images with few
     stars.  Approximate (detections of one image share the term; it is added per detection), on the safe side."""
-    v = os.environ.get('BP3M_ADMIT_RETRIAL_IMGCOV', '').strip() or '0'
-    if v not in ('0', '1'):
-        raise ValueError(f"BP3M_ADMIT_RETRIAL_IMGCOV={v!r}: use 0 or 1")
+    from bp3m.run_provenance import switch as _sw
+    v = _sw('BP3M_ADMIT_RETRIAL_IMGCOV')               # unset: follows BP3M_ADMIT_RETRIAL (default on since 12-24, Kevin)
     if v == '1' and not admit_retrial_on():
         raise ValueError("BP3M_ADMIT_RETRIAL_IMGCOV=1 needs BP3M_ADMIT_RETRIAL=1")
     return v == '1'
 
 
 def admit_retrial_on():
-    """BP3M_ADMIT_RETRIAL=1 (opt-in, 12-24, audit LV-1): trial solution for stars with no admitted detection."""
-    v = os.environ.get('BP3M_ADMIT_RETRIAL', '').strip()
-    if v not in ('', '0', '1'):
-        raise ValueError(f"BP3M_ADMIT_RETRIAL={v!r}: use 0 or 1")
-    return v == '1'
+    """BP3M_ADMIT_RETRIAL (12-24, audit LV-1; DEFAULT ON since 12-24, 0 = the fit as before): trial solution for stars with no admitted detection."""
+    from bp3m.run_provenance import switch as _sw      # DEFAULT ON since 12-24 (Kevin); BP3M_ADMIT_RETRIAL=0 = as before
+    return _sw('BP3M_ADMIT_RETRIAL') == '1'
 
 
 def astrom_image_r_cov(H_j):
@@ -2174,7 +2169,7 @@ class BP3MSolver:
             Cs     = self._compute_Cs(img, r_j)   # (n, 2, 2)
             Cs_inv = np.linalg.inv(Cs)
 
-            # 12-24 (audit POP-05, v1/v2 part; opt-in BP3M_ASTROM_IMGCOV=noalign): an image with NO alignment detection
+            # 12-24 (audit POP-05, v1/v2 part; BP3M_ASTROM_IMGCOV=noalign, the default since 12-24): an image with NO alignment detection
             # (never aligned, or demoted with a frozen r) has its transformation known only to its prior, so each of its
             # astrometry-only detections gains X C_prior X^T: a wide prior gives weight ~ 0, a tight one keeps the detection.
             # Star equations only (a, C_vT, K follow); the residual tests keep the measurement covariance.  off: unchanged.
@@ -3600,7 +3595,7 @@ class BP3MSolver:
                           f"had not been tested (EM did not converge)")
         return ok_star
 
-    # ── 12-24 admission retrial (audit LV-1; BP3M_ADMIT_RETRIAL=1, opt-in) ─────────────────────────────────────────
+    # ── 12-24 admission retrial (audit LV-1; BP3M_ADMIT_RETRIAL, default on since 12-24) ─────────────────────────────────────────
     @staticmethod
     def _admit_retrial_mask(d):
         """Detections a retrial may use: initially in alignment, inside the hard ceilings."""
@@ -3945,7 +3940,7 @@ class BP3MSolver:
                   f"{chg_str}")
 
 
-        # 12-24 (audit LV-1, fourteenth review): BP3M_ADMIT_RETRIAL=1 (opt-in).  A star with no admitted detection is
+        # 12-24 (audit LV-1, fourteenth review): BP3M_ADMIT_RETRIAL (default on since 12-24).  A star with no admitted detection is
         # the Gaia prior, passes tests 1-2 trivially, and its detections are then judged against the prior position: one
         # failed Gaia test is a one-way trap.  With the switch such a star is judged on a TRIAL solution (see _admit_retrial).
         _rt_pass = None

@@ -707,10 +707,8 @@ def _pop_astrom_imgcov_mode():
     C_r = (prior + the image's own alignment detections)^-1 (experimental: detections of one image are treated as
     independent, and the final K-based star covariance counts the image term again).  Sibling couplings are not in C_r
     (C_r is then too wide, never too narrow)."""
-    m = (os.environ.get('BP3M_POP_ASTROM_IMGCOV', 'off') or 'off').strip().lower()
-    if m not in POP_ASTROM_IMGCOV_MODES:
-        raise ValueError(f"BP3M_POP_ASTROM_IMGCOV={m!r}: expected one of {POP_ASTROM_IMGCOV_MODES}")
-    return m
+    from bp3m.run_provenance import switch as _sw      # DEFAULT noalign since 12-24 (Kevin); off = numbers as before
+    return _sw('BP3M_POP_ASTROM_IMGCOV')
 
 
 def _image_r_cov(H_j):

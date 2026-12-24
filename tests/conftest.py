@@ -10,3 +10,17 @@ import pytest
 def _gaia_release_for_legacy_tests(monkeypatch):
     monkeypatch.setenv('BP3M_GAIA_RELEASE', os.environ.get('BP3M_TEST_GAIA_RELEASE', 'dr3'))
     yield
+
+
+@pytest.fixture(autouse=True)
+def _solver_switches_for_legacy_tests(monkeypatch):
+    """12-24 (Kevin): BP3M_ADMIT_RETRIAL, BP3M_ASTROM_IMGCOV and BP3M_POP_ASTROM_IMGCOV became default-on
+    (bp3m.run_provenance.SWITCH_DEFAULTS).  The tests written before encode the fit as it was, so every test starts with the
+    previous values (SWITCH_LEGACY) set explicitly; a test of the new behaviour sets or deletes the variables itself
+    (tests/test_switch_defaults_1224.py tests the defaults).  BP3M_TEST_SWITCH_DEFAULTS=1 runs the whole suite on the new
+    defaults instead."""
+    if os.environ.get('BP3M_TEST_SWITCH_DEFAULTS', '') != '1':
+        from bp3m.run_provenance import SWITCH_LEGACY
+        for k, v in SWITCH_LEGACY.items():
+            monkeypatch.setenv(k, v)
+    yield
