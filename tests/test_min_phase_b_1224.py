@@ -26,7 +26,6 @@ def test_guard_sits_before_every_phase_b_stop():
     assert len(stops) == 3                                         # the three Phase B stops, all after the guard ...
     # ... and each reached only through a condition on _stable_124 (the third is nested in the tolerance counter)
     assert blk.count('if _stable_124 and') == 2 and blk.count('if (_stable_124 and') == 1
-    assert blk.count('if ') == 10       # as counted 12-24: _nb_done inline, min-count guard, three of the alpha-settle guard, three stop conditions, the nested counter test, the RAMFIX line
     assert src.count('_min_phase_b = min_phase_b()') == 1
 
 
@@ -39,27 +38,45 @@ def test_alpha_settle_switch():
 
 
 def _ci(**k):          # clip_info rows: (image, n_use, n_tot, alpha_applied, alpha_raw, n_astrom_only)
-    return [(n, 10, 10, a, r, 0) for n, (a, r) in k.items()]
+    return [(n, 10, 10, a, 1.0, 0) for n, a in k.items()]
 
 
-def test_alpha_unsettled_exemptions_and_order():
+def test_alpha_unsettled_uses_the_applied_ratio():
     tr = {}
-    w, st = S.alpha_unsettled(_ci(one=(1.0, 0.7), cap=(3.0, 1.4), ok=(1.2, 1.01), a=(1.3, 1.10), b=(1.5, 0.80)), 3.0, 0.02, tr)
-    assert [n for n, _ in w] == ['b', 'a'] and st == [] and set(tr) == {'ok', 'a', 'b'}      # alpha = 1 and the cap are exempt
-    assert S.alpha_unsettled(_ci(ok=(1.2, 1.019)), 3.0, 0.02, {})[0] == []
+    w, st = S.alpha_unsettled(_ci(one=1.0, a=1.10, b=1.30, c=1.01), 3.0, 0.02, tr)       # all start from 1 (Phase A)
+    assert [n for n, _ in w] == ['b', 'a'] and st == []
+    w, _ = S.alpha_unsettled(_ci(one=1.0, a=1.10, b=1.31, c=1.01), 3.0, 0.02, tr)         # ratios 1, 1, 1.008, 1
+    assert w == []
 
 
-def test_alpha_unsettled_patience_and_forgetting():
-    tr = {}
-    for k in range(S.ALPHA_SETTLE_PATIENCE):                       # first call sets the best value; then no improvement
-        w, st = S.alpha_unsettled(_ci(a=(1.3, 1.10)), 3.0, 0.02, tr)
-        assert [n for n, _ in w] == ['a'] and st == []
-    w, st = S.alpha_unsettled(_ci(a=(1.3, 1.10)), 3.0, 0.02, tr)
-    assert w == [] and st == ['a']                                 # stalled: named, not waited for
-    w, st = S.alpha_unsettled(_ci(a=(1.3, 1.05)), 3.0, 0.02, tr)
-    assert [n for n, _ in w] == ['a'] and st == []                 # an improvement is waited for again
-    S.alpha_unsettled(_ci(a=(1.0, 0.9)), 3.0, 0.02, tr)
-    assert 'a' not in tr                                           # back at alpha = 1: forgotten
+def test_alpha_unsettled_catches_drop_to_one_and_reaching_the_cap():   # audit review 45: 1.2 -> 1.0 and 2.5 -> 3.0
+    tr = {'d': [1.2, float('inf'), 0], 'u': [2.5, float('inf'), 0], 'stay1': [1.0, float('inf'), 0], 'staycap': [3.0, float('inf'), 0]}
+    w, st = S.alpha_unsettled(_ci(d=1.0, u=3.0, stay1=1.0, staycap=3.0), 3.0, 0.02, tr)
+    assert sorted(n for n, _ in w) == ['d', 'u'] and st == []
+    assert abs(dict(w)['u'] - 0.2) < 1e-12 and abs(dict(w)['d'] - (1 - 1 / 1.2)) < 1e-12
+
+
+def test_alpha_unsettled_patience():
+    tr = {}; a = 1.0
+    for k in range(S.ALPHA_SETTLE_PATIENCE + 1):                    # grows by 10 % every iteration: never improves
+        a *= 1.1; w, st = S.alpha_unsettled(_ci(x=a), 100.0, 0.02, tr)
+    assert w == [] and st == ['x']
+    w, st = S.alpha_unsettled(_ci(x=a * 1.05), 100.0, 0.02, tr)     # a smaller change: an improvement, waited for again
+    assert [n for n, _ in w] == ['x'] and st == []
+
+
+def test_param_move_and_switch():
+    import numpy as np
+    r0 = np.zeros(12); r1 = r0.copy(); r1[7] = 0.3; C = np.diag(np.r_[np.full(12, 4.0), 9.0, 9.0])        # two extra (non-image) rows
+    v, name, k = S.param_move(r0, np.r_[r1, 5.0, 5.0], C, 2, 6, ['im0', 'im1'])
+    assert abs(v - 0.15) < 1e-12 and name == 'im1' and k == 1
+    C[7, 7] = 0.0                                                    # a fixed parameter is left out
+    assert S.param_move(r0, r1, C[:12, :12], 2, 6, ['im0', 'im1'])[0] == 0.0
+    assert np.isnan(S.param_move(None, r1, C, 2, 6, ['a', 'b'])[0])
+    assert S.param_settle_tol({}) is None and S.param_settle_tol({'BP3M_PARAM_SETTLE': '0.05'}) == 0.05
+    for bad in ('0', '-1', 'x', '10'):
+        with pytest.raises(ValueError):
+            S.param_settle_tol({'BP3M_PARAM_SETTLE': bad})
 
 
 def test_alpha_guard_sits_before_the_stops():
@@ -67,3 +84,6 @@ def test_alpha_guard_sits_before_the_stops():
     i = src.index("_uns, _stalled = alpha_unsettled(clip_info, inflate_alpha_max, _alpha_tol, _alpha_track)")
     assert src.index("_nb_done < _min_phase_b") < i < src.index('print(f"  Tests 1-4 stable (5p) — stopping.")')
     assert "if _alpha_tol is not None and _phase_b_start is not None:" in src
+    k = src.index("if _param_tol is not None and _phase_b_start is not None and np.isfinite(_pm_last[0]):")
+    assert src.index("_nb_done < _min_phase_b") < k < i
+    assert src.count('param_move(_r_before, r_hat, C_r, self.n_images, self.N_R, self.image_names)') == 2

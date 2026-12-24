@@ -512,24 +512,57 @@ def alpha_settle_tol(environ=None):
 
 
 def alpha_unsettled(clip_info, alpha_max, tol, track):
-    """Images whose error factor is in use (1 < alpha < alpha_max) and not settled (|alpha_raw - 1| >= tol).
-    track: {image: (best deviation so far, iterations since it improved)}, updated in place; an image that leaves the
-    range is forgotten.  Returns (waited_for, stalled): waited_for = [(image, deviation)] largest first; stalled =
-    names of unsettled images that have not improved for ALPHA_SETTLE_PATIENCE iterations (not waited for)."""
+    """Images whose APPLIED error factor changed by tol or more in this update: |alpha_now / alpha_before - 1| >= tol
+    (audit review 45: no exemption needed; an image that stays at 1 or at the cap has ratio 1, one that has just dropped
+    to 1 or reached the cap is caught).  track: {image: [alpha_before, best deviation, iterations since it improved]},
+    updated in place; an image first seen has alpha_before = 1 (Phase A runs without the factor).  alpha_max is unused
+    and kept for the call.  Returns (waited_for, stalled): waited_for = [(image, deviation)] largest first; stalled =
+    names of images still changing that have not improved for ALPHA_SETTLE_PATIENCE iterations (not waited for)."""
     wait, stalled = [], []
     for rec in clip_info:
-        img, a_app, a_raw = rec[0], float(rec[3]), float(rec[4])
-        if not (1.0 < a_app < alpha_max):
-            track.pop(img, None)
+        img, a_now = rec[0], float(rec[3])
+        last, best, since = track.get(img, [1.0, float('inf'), 0])
+        dev = abs(a_now / last - 1.0) if last > 0 else float('inf')
+        if dev < tol:
+            track[img] = [a_now, float('inf'), 0]          # settled now: a later change starts a new count
             continue
-        dev = abs(a_raw - 1.0)
-        best, since = track.get(img, (float('inf'), 0))
         best, since = (dev, 0) if dev < best - 1e-12 else (best, since + 1)
-        track[img] = (best, since)
-        if dev >= tol:
-            (stalled.append(img) if since >= ALPHA_SETTLE_PATIENCE else wait.append((img, dev)))
+        track[img] = [a_now, best, since]
+        (stalled.append(img) if since >= ALPHA_SETTLE_PATIENCE else wait.append((img, dev)))
     wait.sort(key=lambda t: -t[1])
     return wait, stalled
+
+
+def param_settle_tol(environ=None):
+    """BP3M_PARAM_SETTLE (12-24, audit review 45; opt-in): in Phase B no stop while the largest move of an image
+    parameter between the last two solves, in units of its error, is above this.  Unset = None (off; the number is
+    printed either way).  Must be a number in (0, 10)."""
+    v = (os.environ if environ is None else environ).get('BP3M_PARAM_SETTLE')
+    if v is None or str(v).strip() == '':
+        return None
+    try:
+        t = float(str(v).strip())
+    except ValueError:
+        t = float('nan')
+    if not (0.0 < t < 10.0):
+        raise ValueError(f"BP3M_PARAM_SETTLE={v!r}: a number between 0 and 10 is required")
+    return t
+
+
+def param_move(r_old, r_new, C_r, n_images, n_r, names):
+    """(largest |r_new - r_old| / sigma over the image parameters, image name, parameter index); sigma from the diagonal
+    of C_r of the NEW solve.  Parameters with a zero or non-finite error are left out.  (nan, None, None) if none."""
+    n = int(n_images) * int(n_r)
+    if r_old is None or C_r is None or n == 0:
+        return float('nan'), None, None
+    sig = np.sqrt(np.asarray(C_r.diagonal(), float)[:n])
+    d = np.abs(np.asarray(r_new, float)[:n] - np.asarray(r_old, float)[:n])
+    ok = np.isfinite(sig) & (sig > 0) & np.isfinite(d)
+    if not ok.any():
+        return float('nan'), None, None
+    q = np.where(ok, d / np.where(ok, sig, 1.0), -1.0)
+    k = int(q.argmax())
+    return float(q[k]), names[k // int(n_r)], k % int(n_r)
 
 
 def admit_retrial_on():
@@ -3167,6 +3200,7 @@ class BP3MSolver:
             _phase_b_start = None
             _min_phase_b = min_phase_b()
             _alpha_tol = alpha_settle_tol(); _alpha_track = {}
+            _param_tol = param_settle_tol(); _pm_last = [float('nan'), None]; _pm_best = [float('inf')]; _pm_since = [0]
             # Each phase gets the FULL n_iter budget (per CLI --n_bp3m_iter).
             _n_iter_loop = (2 * n_iter) if not _alpha_phase_active else n_iter
             if not _alpha_phase_active:
@@ -3405,6 +3439,22 @@ class BP3MSolver:
                     # so alpha_raw is the correction still missing when this iteration began; 1 = settled.  No stop while an
                     # image with 1 < alpha < cap has |alpha_raw - 1| >= tol, unless it has gone ALPHA_SETTLE_PATIENCE
                     # iterations without improving (named).  Images at alpha = 1 or at the cap are exempt.
+                    # 12-24 (audit review 45, opt-in): BP3M_PARAM_SETTLE = tol: no stop while the image parameters moved by
+                    # more than tol of their error between the last two solves, unless that number has not improved for
+                    # ALPHA_SETTLE_PATIENCE iterations (large fields with test-3 flicker still end; the budget is unchanged).
+                    if _param_tol is not None and _phase_b_start is not None and np.isfinite(_pm_last[0]):
+                        if _pm_last[0] < _pm_best[0] - 1e-12:
+                            _pm_best[0], _pm_since[0] = _pm_last[0], 0
+                        else:
+                            _pm_since[0] += 1
+                        if _pm_last[0] > _param_tol:
+                            if _pm_since[0] >= ALPHA_SETTLE_PATIENCE:
+                                print(f"  BP3M_PARAM_SETTLE={_param_tol:g}: image move {_pm_last[0]:.3f} sigma ({_pm_last[1]}) not "
+                                      f"improving for {ALPHA_SETTLE_PATIENCE} iterations (best {_pm_best[0]:.3f}) — not waited for.")
+                            else:
+                                print(f"  BP3M_PARAM_SETTLE={_param_tol:g}: image move {_pm_last[0]:.3f} sigma ({_pm_last[1]}) "
+                                      f"— no stop considered.")
+                                _stable_124 = False; _n_tol_stable = 0
                     if _alpha_tol is not None and _phase_b_start is not None:
                         _uns, _stalled = alpha_unsettled(clip_info, inflate_alpha_max, _alpha_tol, _alpha_track)
                         if _stalled:
@@ -3443,8 +3493,13 @@ class BP3MSolver:
 
                 if _os_rf.environ.get('BP3M_RAMFIX') == '1':   # 12-16 ramfix2: drop the previous pass's arrays before the next solve
                     C_r = K_img = C_vT = None
+                _r_before = np.array(r_hat, float, copy=True)
                 r_hat, C_r, a_arr, K_img, C_vT = _inner_converge(
                     r_hat, f'outer {it_outer+1}')
+                _pmv = param_move(_r_before, r_hat, C_r, self.n_images, self.N_R, self.image_names)   # 12-24: printed always
+                _pm_last = [_pmv[0], _pmv[1]]
+                print(f"  Image parameters, outer {it_outer+1}: largest move since the previous solve "
+                      f"{_pmv[0]:.4f} sigma ({_pmv[1]}, parameter {_pmv[2]})")
 
                 if per_iter_callback is not None:
                     per_iter_callback(self, it_outer + 1)
@@ -3462,8 +3517,12 @@ class BP3MSolver:
                 try:
                     if _os_rf.environ.get('BP3M_RAMFIX') == '1':   # 12-16 ramfix2: drop the previous pass's arrays before the next solve
                         C_r = K_img = C_vT = None
+                    _r_before = np.array(r_hat, float, copy=True)
                     r_hat, C_r, a_arr, K_img, C_vT = _inner_converge(
                         r_hat, 'final (mask frozen)')
+                    _pmv = param_move(_r_before, r_hat, C_r, self.n_images, self.N_R, self.image_names)
+                    print(f"  Image parameters, final solve (mask frozen): largest move since the previous solve "
+                          f"{_pmv[0]:.4f} sigma ({_pmv[1]}, parameter {_pmv[2]})")
                 finally:
                     self._chol_final_pass = False
 
