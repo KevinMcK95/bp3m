@@ -493,6 +493,45 @@ def min_phase_b(environ=None) -> int:
     return n
 
 
+ALPHA_SETTLE_PATIENCE = 5
+
+
+def alpha_settle_tol(environ=None):
+    """BP3M_ALPHA_SETTLE (12-24, audit review 44; opt-in): tolerance on |alpha_raw - 1| below which an image's error
+    factor counts as settled.  Unset = None (criterion off).  Must be a number in (0, 1)."""
+    v = (os.environ if environ is None else environ).get('BP3M_ALPHA_SETTLE')
+    if v is None or str(v).strip() == '':
+        return None
+    try:
+        t = float(str(v).strip())
+    except ValueError:
+        t = float('nan')
+    if not (0.0 < t < 1.0):
+        raise ValueError(f"BP3M_ALPHA_SETTLE={v!r}: a number between 0 and 1 is required")
+    return t
+
+
+def alpha_unsettled(clip_info, alpha_max, tol, track):
+    """Images whose error factor is in use (1 < alpha < alpha_max) and not settled (|alpha_raw - 1| >= tol).
+    track: {image: (best deviation so far, iterations since it improved)}, updated in place; an image that leaves the
+    range is forgotten.  Returns (waited_for, stalled): waited_for = [(image, deviation)] largest first; stalled =
+    names of unsettled images that have not improved for ALPHA_SETTLE_PATIENCE iterations (not waited for)."""
+    wait, stalled = [], []
+    for rec in clip_info:
+        img, a_app, a_raw = rec[0], float(rec[3]), float(rec[4])
+        if not (1.0 < a_app < alpha_max):
+            track.pop(img, None)
+            continue
+        dev = abs(a_raw - 1.0)
+        best, since = track.get(img, (float('inf'), 0))
+        best, since = (dev, 0) if dev < best - 1e-12 else (best, since + 1)
+        track[img] = (best, since)
+        if dev >= tol:
+            (stalled.append(img) if since >= ALPHA_SETTLE_PATIENCE else wait.append((img, dev)))
+    wait.sort(key=lambda t: -t[1])
+    return wait, stalled
+
+
 def admit_retrial_on():
     """BP3M_ADMIT_RETRIAL (12-24, audit LV-1; DEFAULT ON since 12-24, 0 = the fit as before): trial solution for stars with no admitted detection."""
     from bp3m.run_provenance import switch as _sw      # DEFAULT ON since 12-24 (Kevin); BP3M_ADMIT_RETRIAL=0 = as before
@@ -3127,6 +3166,7 @@ class BP3MSolver:
             _eff_from_iter = inflate_from_iter
             _phase_b_start = None
             _min_phase_b = min_phase_b()
+            _alpha_tol = alpha_settle_tol(); _alpha_track = {}
             # Each phase gets the FULL n_iter budget (per CLI --n_bp3m_iter).
             _n_iter_loop = (2 * n_iter) if not _alpha_phase_active else n_iter
             if not _alpha_phase_active:
@@ -3361,6 +3401,19 @@ class BP3MSolver:
                     if _nb_done is not None and _nb_done < _min_phase_b:
                         print(f"  BP3M_MIN_PHASE_B={_min_phase_b}: Phase B iteration {_nb_done} — no stop considered.")
                         _stable_124 = False; _n_tol_stable = 0
+                    # 12-24 (audit review 44, opt-in): BP3M_ALPHA_SETTLE = tol.  alpha is cumulative (alpha_prev * alpha_raw),
+                    # so alpha_raw is the correction still missing when this iteration began; 1 = settled.  No stop while an
+                    # image with 1 < alpha < cap has |alpha_raw - 1| >= tol, unless it has gone ALPHA_SETTLE_PATIENCE
+                    # iterations without improving (named).  Images at alpha = 1 or at the cap are exempt.
+                    if _alpha_tol is not None and _phase_b_start is not None:
+                        _uns, _stalled = alpha_unsettled(clip_info, inflate_alpha_max, _alpha_tol, _alpha_track)
+                        if _stalled:
+                            print(f"  BP3M_ALPHA_SETTLE: {len(_stalled)} image(s) not settled and not improving for "
+                                  f"{ALPHA_SETTLE_PATIENCE} iterations (not waited for): {', '.join(_stalled[:20])}")
+                        if _uns:
+                            print(f"  BP3M_ALPHA_SETTLE={_alpha_tol:g}: {len(_uns)} image(s) with |alpha_raw - 1| >= tol "
+                                  f"(largest {_uns[0][1]:.3f}, {_uns[0][0]}) — no stop considered.")
+                            _stable_124 = False; _n_tol_stable = 0
                     if _stable_124 and _n_chg5 == 0 and it_outer >= min_outer:
                         print(f"  Tests 1-4 stable (5p) — stopping.")
                         break
