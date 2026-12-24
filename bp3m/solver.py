@@ -3941,6 +3941,7 @@ class BP3MSolver:
         self.gaia_n_hst_used[:] = 0
         info = []
         n_use_changed = 0
+        _adm_now = np.zeros(self.n_stars, np.int64)      # admitted initial-alignment detections per star in this call
         # 12-24 (audit LV-1, R88): BP3M_ADMIT_TRACE=<csv> appends one row per star per call (log only, no effect on the fit)
         _tr_path = _os_rf.environ.get('BP3M_ADMIT_TRACE', '').strip() or None
         if _tr_path is not None:
@@ -4083,6 +4084,7 @@ class BP3MSolver:
             # (not post-hoc) keeps the churn counters honest: a demoted image
             # contributes 0 test-3 changes instead of admit/zero flapping.
             _admit = new_use
+            np.add.at(_adm_now, sidx[align_init], np.asarray(_admit, bool)[align_init].astype(np.int64))
             if _rt_pass is not None:
                 np.add.at(_rt_adm, sidx[align_init], np.asarray(_admit, bool)[align_init].astype(np.int64))
             if _tr_path is not None:
@@ -4216,6 +4218,14 @@ class BP3MSolver:
             n_astrom_only = int((use_any & ~new_use).sum())
             info.append((img, int(new_use.sum()), len(new_use), alpha_j, alpha_raw, n_astrom_only))
 
+        # 12-24 (audit, twenty-first review; always, record only): how often a star lost ALL its admitted alignment
+        # detections between two consecutive calls.  A star emptied and partly re-admitted has been selected against Gaia.
+        if not hasattr(self, 'n_times_emptied') or len(self.n_times_emptied) != self.n_stars:
+            self.n_times_emptied = np.zeros(self.n_stars, np.int64)
+            self._n_admit_prev = None
+        if self._n_admit_prev is not None:
+            self.n_times_emptied += ((self._n_admit_prev > 0) & (_adm_now == 0)).astype(np.int64)
+        self._n_admit_prev = _adm_now
         if _rt_pass is not None:
             _none = _rt_pass & (_rt_adm == 0)          # trial passed the star tests, but no detection agrees with it
             ok_star[_none] = False

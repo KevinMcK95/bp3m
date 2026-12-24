@@ -1310,6 +1310,7 @@ def _save_results(output_dir, solver, images, gaia_catalog, image_names,
     g['n_hst_alignment_init'] = n_align_init
     with np.errstate(invalid='ignore', divide='ignore'):
         g['align_kept_frac'] = np.where(n_align_init > 0, n_align / np.maximum(n_align_init, 1), np.nan)
+    g['n_times_emptied'] = np.asarray(getattr(solver, 'n_times_emptied', np.zeros(solver.n_stars, dtype=int))).astype(int)   # times ALL admitted alignment detections were removed at once
 
     # Per-star chi2 using best-fit (r_hat, v_hat) for use_for_astrom detections
     chi2_hst, n_chi2 = compute_chi2_per_star(
