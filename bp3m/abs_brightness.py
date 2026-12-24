@@ -29,6 +29,25 @@ REF_MIN_N = 20         # an image contributes to a reference only with at least 
 REF_MIN_IMAGES = 5     # a (camera, filter) has a reference only with at least this many such images
 REF_FILE = Path(__file__).resolve().parent / 'data' / 'abs_brightness_reference.csv'
 VERDICTS = ('pass', 'reject', 'label', 'not_judged')
+# The frozen table (audit review 47: a version and a hash, so the limit does not wander when images are added).
+TABLE_VERSION = '2026-12-24a'
+TABLE_SHA256 = 'd5fa3744fff2ef111ff9b3f73b293817e514c90657069c72c64694618fedf778'
+# BP3M_ABS_BRIGHTNESS_GATE: 'record' (DEFAULT: the verdict is computed and written to the status file, NOTHING is rejected)
+# or 'on' (a 'reject' verdict stops the match from being recorded as a success).  Making 'on' the default is Kevin's decision.
+GATE_ENV = 'BP3M_ABS_BRIGHTNESS_GATE'
+GATE_MODES = ('record', 'on')
+
+
+def gate_mode(environ=None) -> str:
+    v = str((os.environ if environ is None else environ).get(GATE_ENV, '') or '').strip().lower() or 'record'
+    if v not in GATE_MODES:
+        raise ValueError(f"{GATE_ENV}={v!r}: use one of {GATE_MODES}")
+    return v
+
+
+def enforced(rec) -> bool:
+    """True if this verdict record must stop the match from being recorded (verdict 'reject' with the gate 'on')."""
+    return isinstance(rec, dict) and rec.get('verdict') == 'reject' and rec.get('gate') == 'on'
 
 
 @lru_cache(maxsize=4)
@@ -43,11 +62,22 @@ def _load(path: str) -> dict:
     return out
 
 
+@lru_cache(maxsize=1)
+def _check_frozen(p: str) -> None:
+    import hashlib
+    h = hashlib.sha256(open(p, 'rb').read()).hexdigest()
+    if h != TABLE_SHA256:
+        raise RuntimeError(f'abs_brightness: {p} is not the frozen table {TABLE_VERSION} (sha256 {h[:16]}..., expected '
+                           f'{TABLE_SHA256[:16]}...); a new table needs a new TABLE_VERSION and TABLE_SHA256')
+
+
 def reference(camera: str, filt: str, path=None):
     """Reference value for (camera, filter), or None.  A missing table is an error (no silent pass)."""
     p = str(path or os.environ.get('BP3M_ABS_BRIGHTNESS_REF') or REF_FILE)
     if not os.path.isfile(p):
         raise FileNotFoundError(f'abs_brightness: reference table {p} not found')
+    if p == str(REF_FILE):
+        _check_frozen(p)
     return _load(p).get((str(camera).strip().upper(), str(filt).strip().upper()))
 
 
@@ -64,7 +94,8 @@ def judge(hst_mag_ab, gaia_gmag, has_gaia_pms, camera: str, filt: str, path=None
     v, n = value(hst_mag_ab, gaia_gmag, has_gaia_pms)
     ref = reference(camera, filt, path)
     rec = {'value': v if n else None, 'n_gaia_pm': n, 'camera': str(camera), 'filter': str(filt), 'reference': ref,
-           'diff': None, 'limit_mag': LIMIT_MAG, 'label_only_n': LABEL_ONLY_N}
+           'diff': None, 'limit_mag': LIMIT_MAG, 'label_only_n': LABEL_ONLY_N, 'gate': gate_mode(),
+           'table': (TABLE_VERSION if path is None and not os.environ.get('BP3M_ABS_BRIGHTNESS_REF') else str(path or os.environ.get('BP3M_ABS_BRIGHTNESS_REF')))}
     if n == 0:
         return dict(rec, verdict='not_judged', reason='no matched star with a Gaia motion')
     if ref is None:
@@ -95,13 +126,16 @@ def judge_files(matched_csv, flc_path, path=None) -> dict:
     if miss:
         reference(cam, filt, path)                      # the table must exist even when this image cannot be judged
         return {'value': None, 'n_gaia_pm': 0, 'camera': cam, 'filter': filt, 'reference': None, 'diff': None,
-                'limit_mag': LIMIT_MAG, 'label_only_n': LABEL_ONLY_N, 'verdict': 'not_judged',
+                'limit_mag': LIMIT_MAG, 'label_only_n': LABEL_ONLY_N, 'gate': gate_mode(), 'verdict': 'not_judged',
                 'reason': f"matched file has no column(s) {', '.join(miss)}"}
     return judge(t['hst_mag_ab'].to_numpy(), t['gaia_gmag'].to_numpy(), t['has_gaia_pms'].to_numpy(), cam, filt, path)
 
 
 def require_kept(rec, where: str) -> dict:
-    """Raise unless rec is a verdict record that allows a success to be written (the guard inside the status writers)."""
+    """Raise unless rec is a verdict record that allows a success to be written (the guard inside the status writers):
+    a verdict in KEPT, or 'reject' made with the gate in 'record' mode (written, not enforced)."""
+    if isinstance(rec, dict) and rec.get('verdict') == 'reject' and rec.get('gate') == 'record':
+        return rec
     if not isinstance(rec, dict) or rec.get('verdict') not in KEPT:
         raise RuntimeError(f"{where}: a successful match needs an abs_brightness verdict in {KEPT}; got "
                            f"{rec.get('verdict') if isinstance(rec, dict) else rec!r}")

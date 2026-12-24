@@ -106,7 +106,7 @@ def test_judge_files_without_the_columns_is_not_judged(tmp_path, ref):
 def test_status_writer_refuses_a_success_without_a_verdict(tmp_path):
     from bp3m.pipeline import cross_match as CM
     p = {'gdc_id': 'g'}
-    for bad in (None, {}, {'verdict': 'reject'}):
+    for bad in (None, {}, {'verdict': 'reject'}, {'verdict': 'reject', 'gate': 'on'}):
         with pytest.raises(RuntimeError, match='abs_brightness'):
             CM._write_xmatch_status(tmp_path, 'success', p, n_matched=5, abs_brightness=bad)
     assert not list(tmp_path.glob('xmatch_status_*.json'))       # nothing was written
@@ -120,7 +120,7 @@ def test_group_install_refuses_without_a_verdict(tmp_path):
     from types import SimpleNamespace
     from bp3m.pipeline import xmatch_groups as XG
     mem = SimpleNamespace(root=tmp_path, name='img')
-    for bad in (None, {'verdict': 'reject'}):
+    for bad in (None, {'verdict': 'reject'}, {'verdict': 'reject', 'gate': 'on'}):
         with pytest.raises(RuntimeError, match='abs_brightness'):
             XG._accept(mem, tmp_path, 5, {}, {}, True, None, abs_brightness=bad)
 
@@ -147,3 +147,66 @@ def test_every_place_that_records_a_success_passes_the_verdict():
             assert 'abs_brightness=_abr' in mm.group(0), (mod.__name__, mm.group(0))
         assert "['status'] = 'success'" not in src.replace("i['status'], i['n'] = 'success', int(n)", '')
     assert n_sites == 5, n_sites          # 2 in cross_match (main, seeded retry), 1 dict in xmatch_groups, 2 _accept calls
+
+
+# ---- gate mode and the frozen table's hash (audit review 47) ----
+def test_gate_default_is_record_only_and_on_enforces(tmp_path, ref, monkeypatch):
+    m, flc = _files(tmp_path, -0.40 + 8.3)
+    monkeypatch.delenv(AB.GATE_ENV, raising=False)
+    r = AB.judge_files(m, flc, ref)
+    assert AB.gate_mode() == 'record' and r['verdict'] == 'reject' and r['gate'] == 'record' and not AB.enforced(r)
+    assert AB.require_kept(r, 'x') is r                         # written with the status, the match is kept
+    monkeypatch.setenv(AB.GATE_ENV, 'on')
+    r = AB.judge_files(m, flc, ref)
+    assert r['gate'] == 'on' and AB.enforced(r)
+    with pytest.raises(RuntimeError):
+        AB.require_kept(r, 'x')
+    monkeypatch.setenv(AB.GATE_ENV, 'yes')
+    with pytest.raises(ValueError):
+        AB.gate_mode()
+
+
+def test_frozen_table_hash_is_checked(tmp_path, monkeypatch):
+    import hashlib
+    assert hashlib.sha256(AB.REF_FILE.read_bytes()).hexdigest() == AB.TABLE_SHA256
+    bad = tmp_path / 'abs_brightness_reference.csv'; bad.write_text(AB.REF_FILE.read_text().replace('-0.29', '-0.39'))
+    monkeypatch.setattr(AB, 'REF_FILE', bad); AB._check_frozen.cache_clear(); AB._load.cache_clear()
+    with pytest.raises(RuntimeError, match='not the frozen table'):
+        AB.reference('ACS/WFC', 'F814W')
+    AB._check_frozen.cache_clear(); AB._load.cache_clear()
+
+
+# ---- end to end through the main match (stubbed matcher, real writer) ----
+def _spike_psi(hst, gaia_df, **kw):
+    import pandas as pd
+    from pathlib import Path
+    r = Path(hst['root']); g = np.array([9.0, 9.5, 10.0, 10.5])
+    pd.DataFrame({'hst_index': range(4), 'gaia_source_id': [128, 256, 384, 512], 'gaia_gmag': g, 'hst_mag_ab': g + 8.5,
+                  'has_gaia_pms': True}).to_csv(r / 'matched_gaia.csv', index=False)
+    pd.DataFrame({'parameter': ['ra_cen', 'chance_fa_prob'], 'value': [1.0, 0.0]}).to_csv(r / 'transformation.csv', index=False)
+    (r / 'processing_log.txt').write_text('fake spike match\n')
+
+
+@pytest.mark.parametrize('mode,status,n_out', [('record', 'success', 4), ('on', 'failed', 0)])
+def test_main_match_records_or_rejects_a_spike_match(tmp_path, monkeypatch, mode, status, n_out):
+    import json
+    import pandas as pd
+    import importlib.util, pathlib
+    _sp = importlib.util.spec_from_file_location('_t3_helpers', pathlib.Path(__file__).with_name('test_fixes3_1129.py'))
+    T3 = importlib.util.module_from_spec(_sp); _sp.loader.exec_module(T3)          # its _image / _params helpers
+    import gaia_cross_match.cross_match as GCM
+    from bp3m.pipeline import cross_match as CM
+    from bp3m import match_files as MF
+    MF.clear(); AB._load.cache_clear()
+    monkeypatch.setenv(AB.GATE_ENV, mode); monkeypatch.setattr(GCM, 'process_single_image', _spike_psi)
+    d = T3._image(tmp_path, 'jspike'); p = T3._params(T3.V4)
+    hst = {'root': str(d), 'flc': str(d / 'jspike_flc.fits'), 'catalog': str(d / 'jspike_flc_catalog.fits')}
+    pm = dict(p, gdc_id=CM.catalog_gdc_id(hst['catalog']))
+    name, n, err = CM._match_one((hst, pd.DataFrame({'source_id': [1]}), {'params_meta': pm}))
+    k = MF.key_for(pm); st = json.loads((d / f'xmatch_status_{k}.json').read_text())
+    assert err is None and n == n_out and st['status'] == status
+    assert st['abs_brightness']['verdict'] == 'reject' and st['abs_brightness']['gate'] == mode and st['abs_brightness']['table'] == AB.TABLE_VERSION
+    assert (d / f'matched_gaia_{k}.csv').exists() == (mode == 'record')          # 'on': the candidate is not installed
+    if mode == 'on':
+        assert 'absolute brightness' in st['reason']
+    MF.clear()

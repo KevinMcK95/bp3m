@@ -412,7 +412,7 @@ def _match_one(args):
             _ok, _note = _sr.run_seeded(hst_dict, gaia_df, _psi_kw, root, name)
             _note['backups'] = _bk
             _abr = _ab.judge_files(out, hst_dict['flc']) if _ok else None      # 12-24: absolute brightness gate
-            if _ok and _abr['verdict'] == 'reject':
+            if _ok and _ab.enforced(_abr):
                 _ok = False; _note['result'] = f"absolute brightness: {_abr['reason']}"
             if _ok:
                 _install_keyed(work, root_final, _kt)
@@ -489,7 +489,7 @@ def _match_one(args):
                                   f">= {VERY_WIDE_FA_PROB:g}\n")
         n = len(pd.read_csv(str(out))) if file_updated else 0
         _abr = _ab.judge_files(out, hst_dict['flc']) if (file_updated and n > 0) else None   # 12-24: absolute brightness gate
-        if _abr is not None and _abr['verdict'] == 'reject':
+        if _ab.enforced(_abr):
             # the candidate is NOT installed; a stale keyed result of this key is removed as for any failed attempt
             for _w in ('matched', 'transformation'):
                 if _kt[_w].exists():

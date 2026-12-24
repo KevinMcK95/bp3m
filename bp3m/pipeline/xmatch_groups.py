@@ -532,6 +532,11 @@ def brightness_gate(tmp: Path, flc) -> dict:
     return _ab.judge_files(Path(tmp) / 'matched_gaia.csv', flc)
 
 
+def gate_rejects(rec) -> bool:
+    from bp3m import abs_brightness as _ab
+    return _ab.enforced(rec)
+
+
 def _accept(member, tmp: Path, n_new: int, params_meta: dict, note: dict, apply: bool, out_root: Path | None,
             abs_brightness: "dict | None" = None):
     """Install the scratch result (in place, or under out_root/<image>/ for a dry run).  Refuses without a brightness
@@ -706,7 +711,7 @@ def run_group_pass(folders: list, gaia_df: pd.DataFrame, match_kwargs: dict, par
                 else:
                     note['result'] = f'no gain ({n_new} vs {m.n})'
                 _abr = brightness_gate(tmp, m.flc) if res == 'accepted' else None
-                if _abr is not None and _abr['verdict'] == 'reject':
+                if gate_rejects(_abr):
                     res = ''; note['result'] = f"absolute brightness: {_abr['reason']}"; note['abs_brightness'] = _abr
                 if res == 'accepted':
                     note['result'] = 'accepted'; note['n_after'] = int(n_new)

@@ -184,7 +184,7 @@ def run_drift_pass(folders: list, gaia_df, match_kwargs: dict, params_meta_for, 
         nonlocal n_ok
         root, tmp, n, note = out; nm = Path(root).name; i = info[nm]; note.update(n_before=i['n'], n_new=int(n))
         _abr = xg.brightness_gate(tmp, i['f']['flc']) if (n and not note.get('error') and accept(i['n'], n, note.get('resid_px', np.nan))) else None
-        if _abr is not None and _abr['verdict'] == 'reject':      # 12-24: absolute brightness gate; old result kept
+        if xg.gate_rejects(_abr):      # 12-24: absolute brightness gate; old result kept
             note['result'] = f"absolute brightness: {_abr['reason']}"; note['abs_brightness'] = _abr
         elif _abr is not None:
             note['result'] = 'accepted'; n_ok += 1; won.append(nm)
