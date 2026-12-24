@@ -44,7 +44,12 @@ def _load_old(relpath, tag):
         spec = importlib.util.spec_from_file_location(f'bp3m.pipeline._old_{tag}', path)
         m = importlib.util.module_from_spec(spec); m.__package__ = 'bp3m.pipeline'
         sys.modules[spec.name] = m                # dataclasses resolve their module through sys.modules
-        spec.loader.exec_module(m)
+        _dwb = sys.dont_write_bytecode            # 12-24 (audit review 40): no __pycache__ in tmp -- its removal failed at times
+        sys.dont_write_bytecode = True            # ("Directory not empty: '__pycache__'", suites 1379j and 1379l)
+        try:
+            spec.loader.exec_module(m)
+        finally:
+            sys.dont_write_bytecode = _dwb
     return m
 
 
