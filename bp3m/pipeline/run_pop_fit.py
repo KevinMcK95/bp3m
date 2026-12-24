@@ -724,6 +724,22 @@ def _image_r_cov(H_j):
     return (V * var[None, :]) @ V.T * sc[:, None] * sc[None, :]
 
 
+def astrom_imgcov_Cs_inv(mode, d, X, Cs, Cs_inv, use_fit, use_any):
+    """Cs_inv with the image term of _pop_astrom_imgcov_mode applied to the astrometry-only rows (a copy), or Cs_inv itself
+    when nothing applies; second value: (n astrometry-only, n alignment, weight kept) or None.  Shared by the rotation
+    population fit and the CTE alignment (12-24, audit POP-05); _joint_solve_pop carries the same lines inline."""
+    use_fit = np.asarray(use_fit, bool); ast = np.asarray(use_any, bool) & ~use_fit
+    if mode == 'off' or not ast.any() or (mode != 'all' and use_fit.any()):
+        return Cs_inv, None
+    Hj = np.array(d['C_r_prior_inv'], float)
+    if use_fit.any():
+        Hj = Hj + np.einsum('nki,nkl,nlj->ij', X[use_fit], Cs_inv[use_fit], X[use_fit])
+    t0 = float(np.trace(Cs_inv[ast], axis1=1, axis2=2).sum())
+    out = Cs_inv.copy(); out[ast] = np.linalg.inv(Cs[ast] + np.einsum('nki,ij,nlj->nkl', X[ast], _image_r_cov(Hj), X[ast]))
+    t1 = float(np.trace(out[ast], axis1=1, axis2=2).sum())
+    return out, (int(ast.sum()), int(use_fit.sum()), t1 / t0 if t0 > 0 else float('nan'))
+
+
 def no_align_images(solver, image_names):
     """Images with zero alignment detections but astrometry-only detections (audit POP-05): [(image, n_astrom_only,
     prior sigma of the two offsets)].  Reported by every population fit, whatever BP3M_POP_ASTROM_IMGCOV says."""

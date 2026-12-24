@@ -587,6 +587,14 @@ def _joint_solve_pop_rot(
 
         Cs     = solver._compute_Cs(img, r_j)
         Cs_inv = np.linalg.inv(Cs)
+        # 12-24 (audit POP-05): same opt-in image term as run_pop_fit._joint_solve_pop (BP3M_POP_ASTROM_IMGCOV; off = unchanged)
+        from bp3m.pipeline.run_pop_fit import _pop_astrom_imgcov_mode as _icm, astrom_imgcov_Cs_inv as _ici
+        Cs_inv, _ic_rec = _ici(_icm(), d, X, Cs, Cs_inv, use_fit, use_any)
+        if _ic_rec is not None:
+            try:
+                solver._pop_astrom_imgcov_rot = dict(getattr(solver, '_pop_astrom_imgcov_rot', {}), **{img: _ic_rec})
+            except AttributeError:
+                pass
         if z_weights is not None:
             _z = z_weights.get(img)
             if _z is not None:
