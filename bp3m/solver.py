@@ -478,6 +478,21 @@ def admit_retrial_imgcov_on():
     return v == '1'
 
 
+def min_phase_b(environ=None) -> int:
+    """BP3M_MIN_PHASE_B (12-24, audit review 42; opt-in): least number of Phase B iterations of a two-phase alignment
+    before a stop is considered.  Unset = 1 (as before).  Anything but an integer >= 1 is an error."""
+    v = (os.environ if environ is None else environ).get('BP3M_MIN_PHASE_B')
+    if v is None or str(v).strip() == '':
+        return 1
+    try:
+        n = int(str(v).strip())
+    except ValueError:
+        n = 0
+    if n < 1 or str(n) != str(v).strip():
+        raise ValueError(f"BP3M_MIN_PHASE_B={v!r}: an integer >= 1 is required")
+    return n
+
+
 def admit_retrial_on():
     """BP3M_ADMIT_RETRIAL (12-24, audit LV-1; DEFAULT ON since 12-24, 0 = the fit as before): trial solution for stars with no admitted detection."""
     from bp3m.run_provenance import switch as _sw      # DEFAULT ON since 12-24 (Kevin); BP3M_ADMIT_RETRIAL=0 = as before
@@ -3111,6 +3126,7 @@ class BP3MSolver:
             _alpha_phase_active = not (two_phase_align and inflate_hst_errors)
             _eff_from_iter = inflate_from_iter
             _phase_b_start = None
+            _min_phase_b = min_phase_b()
             # Each phase gets the FULL n_iter budget (per CLI --n_bp3m_iter).
             _n_iter_loop = (2 * n_iter) if not _alpha_phase_active else n_iter
             if not _alpha_phase_active:
@@ -3337,6 +3353,14 @@ class BP3MSolver:
                                 _d["influence_excl"][:] = False
                 else:
                     _stable_124 = (_n_glob5 == 0 and n_inf_new == 0)
+                    # 12-24 (audit review 42, opt-in): BP3M_MIN_PHASE_B = least number of Phase B iterations before ANY
+                    # stop below.  The re-admissions rule could fire in the very first Phase B iteration, i.e. before any
+                    # detection was judged with a solution made under the per-image error scaling (NGC 6544: 82 detections
+                    # and up to 0.48 sigma in the image pointings hung on that).  Default 1 = as before.
+                    _nb_done = (it_outer - _phase_b_start + 1) if _phase_b_start is not None else None
+                    if _nb_done is not None and _nb_done < _min_phase_b:
+                        print(f"  BP3M_MIN_PHASE_B={_min_phase_b}: Phase B iteration {_nb_done} — no stop considered.")
+                        _stable_124 = False; _n_tol_stable = 0
                     if _stable_124 and _n_chg5 == 0 and it_outer >= min_outer:
                         print(f"  Tests 1-4 stable (5p) — stopping.")
                         break
