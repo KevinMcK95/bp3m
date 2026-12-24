@@ -1328,6 +1328,22 @@ def _save_results(output_dir, solver, images, gaia_catalog, image_names,
     g['sigma_from_gaia_prior'] = solver.sigma_from_gaia_prior
     g['ok_star']               = getattr(solver, 'ok_star',
                                          np.ones(solver.n_stars, bool))
+    if hasattr(solver, 'admit_retrial_state'):
+        # 12-24 (audit LV-1; only with BP3M_ADMIT_RETRIAL=1): 0 none, 1 readmitted once on a trial solution, 2 trial failed
+        # tests 1-2 (Gaia and HST disagree), 3 trial passed but no detection agrees with it, 4 emptied again after its
+        # readmission, 5 emptied at the last test (not retried).  *_trial: the last trial solution (prior + the star's
+        # initial alignment detections) of a star in state 2 or 3 -- NOT a result; it is there so that a Gaia error or a
+        # binary can be looked for.
+        _st = np.asarray(solver.admit_retrial_state)
+        _keep = np.isin(_st, (2, 3))
+        g['admit_retrial_state'] = _st.astype(int)
+        g['admit_retrial_n']     = np.where(_keep, solver.admit_retrial_n, 0)
+        g['admit_retrial_chi2']  = np.where(_keep, solver.admit_retrial_chi2, np.nan)
+        g['pmra_trial']          = np.where(_keep, solver.admit_retrial_v[:, 2], np.nan)
+        g['pmdec_trial']         = np.where(_keep, solver.admit_retrial_v[:, 3], np.nan)
+        with np.errstate(invalid='ignore'):
+            g['sigma_pmra_trial']  = np.where(_keep, np.sqrt(solver.admit_retrial_C[:, 2, 2]), np.nan)
+            g['sigma_pmdec_trial'] = np.where(_keep, np.sqrt(solver.admit_retrial_C[:, 3, 3]), np.nan)
     if _astrom_t3:
         from bp3m.star_flags import FAIL_COLUMN as _FAILC
         g['ok_star_gaia_test'] = g['ok_star'].to_numpy(bool).copy()      # the Gaia-compatibility verdict alone (SX-02)

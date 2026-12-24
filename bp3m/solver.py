@@ -400,6 +400,14 @@ def astrom_imgcov_mode():
     return m
 
 
+def admit_retrial_on():
+    """BP3M_ADMIT_RETRIAL=1 (opt-in, 12-24, audit LV-1): trial solution for stars with no admitted detection."""
+    v = os.environ.get('BP3M_ADMIT_RETRIAL', '').strip()
+    if v not in ('', '0', '1'):
+        raise ValueError(f"BP3M_ADMIT_RETRIAL={v!r}: use 0 or 1")
+    return v == '1'
+
+
 def astrom_image_r_cov(H_j):
     """Covariance of one image's parameters from its information matrix; a direction with no information gets a huge
     variance (never zero).  Jacobi-scaled first: offsets (mas) and linear terms differ by ~16 decades."""
@@ -3480,6 +3488,22 @@ class BP3MSolver:
 
         ok_star = ok_gaia & ok_diffuse
         self.sigma_from_gaia_prior[:] = np.sqrt(np.maximum(chi2_gaia, 0.))
+        if admit_retrial_on():
+            # A star that had alignment detections and ends with none is not "consistent with Gaia": it is a Gaia copy.
+            _n_now, _n_tri = self._admit_retrial_counts()
+            _e = (_n_now == 0) & (_n_tri > 0)
+            _st = self._admit_retrial_arrays()
+            _st[_e & (_st == 1)] = 4
+            _st[_e & (_st == 0)] = 5                    # emptied at the last test; not retried
+            _st[~_e & np.isin(_st, (2, 3, 5))] = 0
+            ok_star = ok_star & ~_e
+            _t2 = _e & (_st == 2) & np.isfinite(self.admit_retrial_chi2)
+            self.sigma_from_gaia_prior[_t2] = np.sqrt(self.admit_retrial_chi2[_t2])
+            if verbose:
+                print(f"  Admission retrial, final: {int(_e.sum())} star(s) with initial alignment detections end with none "
+                      f"(ok_star False): Gaia and HST disagree {int((_e & (_st == 2)).sum())}, no consistent detection "
+                      f"{int((_e & (_st == 3)).sum())}, emptied again {int((_e & (_st == 4)).sum())}, not retried {int((_e & (_st == 5)).sum())}; "
+                      f"readmitted and kept {int((_st == 1).sum())}")
 
         if verbose:
             n_obs = int(observed.sum())
@@ -3495,6 +3519,110 @@ class BP3MSolver:
                     print(f"    {n_new} star(s) newly rejected — the returned a_arr "
                           f"had not been tested (EM did not converge)")
         return ok_star
+
+    # ── 12-24 admission retrial (audit LV-1; BP3M_ADMIT_RETRIAL=1, opt-in) ─────────────────────────────────────────
+    @staticmethod
+    def _admit_retrial_mask(d):
+        """Detections a retrial may use: initially in alignment, inside the hard ceilings."""
+        m = np.asarray(d["use_for_align_init"], dtype=bool) & np.asarray(d["use_for_fit_max"], dtype=bool)
+        ie = d.get("influence_excl")
+        if ie is not None:
+            m = m & ~np.asarray(ie, dtype=bool)
+        return m
+
+    def _admit_retrial_arrays(self):
+        if not hasattr(self, 'admit_retrial_state'):
+            n = self.n_stars
+            # 0 none, 1 readmitted once, 2 trial failed tests 1-2 (Gaia and HST disagree), 3 trial passed but no
+            # detection agrees with it, 4 emptied again after its one readmission, 5 emptied at the last test
+            self.admit_retrial_state = np.zeros(n, np.int8)
+            self.admit_retrial_chi2  = np.full(n, np.nan)          # test-1 chi2 of the last trial
+            self.admit_retrial_n     = np.zeros(n, np.int64)       # detections in the last trial
+            self.admit_retrial_v     = np.full((n, 5), np.nan)     # last trial solution (prior + its initial detections)
+            self.admit_retrial_C     = np.full((n, 5, 5), np.nan)
+        return self.admit_retrial_state
+
+    def _admit_retrial_counts(self):
+        """(detections in use now, alignment or astrometry; detections a retrial may use), per star."""
+        n_now = np.zeros(self.n_stars, np.int64)
+        n_tri = np.zeros(self.n_stars, np.int64)
+        for img in self.image_names:
+            d = self._img_data.get(img)
+            if d is None:
+                continue
+            u = np.asarray(d["use_for_fit"], dtype=bool) | np.asarray(d["use_for_astrom"], dtype=bool)
+            np.add.at(n_now, d["sidx"], u.astype(np.int64))
+            np.add.at(n_tri, d["sidx"], self._admit_retrial_mask(d).astype(np.int64))
+        return n_now, n_tri
+
+    def _admit_retrial(self, r_hat, v_hat, C_vT, ok_star, th2, th5, th_diff):
+        """
+        Trial solutions for stars that have no detection in use (their v_hat is the prior, conditional on the current
+        Gaia modes): prior + all their initial alignment detections at the current r_hat.  Tests 1-2 are applied to the
+        trial with the ADMISSION thresholds of this call (no threshold is changed).
+
+          pass -> v_hat / C_vT (copies) carry the trial, so test 3 judges the detections against it; ok_star stays True.
+          fail -> ok_star False, state 2; the trial is kept in admit_retrial_v / _C / _chi2.
+        At most one readmission per star: a star emptied again after it gets state 4 and ok_star False, without a trial.
+        ok_star is modified in place.  Returns (v_hat, C_vT, passed mask).
+        """
+        st = self._admit_retrial_arrays()
+        n = self.n_stars
+        nr = self.N_R
+        n_now, n_tri = self._admit_retrial_counts()
+        empty = (n_now == 0) & (n_tri > 0)
+        st[~empty & np.isin(st, (2, 3, 5))] = 0        # has detections again by another route
+        again = empty & np.isin(st, (1, 4))
+        st[again] = 4
+        ok_star[again] = False
+        cand = empty & ~again
+        passed = np.zeros(n, dtype=bool)
+        cidx = np.flatnonzero(cand)
+        if cidx.size == 0:
+            return v_hat, C_vT, passed
+        info = np.zeros((n, 5, 5))
+        rhs = np.zeros((n, 5))
+        for j_idx, img in enumerate(self.image_names):
+            d = self._img_data.get(img)
+            if d is None:
+                continue
+            sidx = d["sidx"]
+            m = self._admit_retrial_mask(d) & cand[sidx]
+            if not m.any():
+                continue
+            r_j = r_hat[j_idx * nr:(j_idx + 1) * nr]
+            Cs_inv = np.linalg.inv(self._compute_Cs(img, r_j)[m])
+            JU = d["JU"][m]
+            # model: xys = X r - JU v (+ epoch distortion)  ->  JU v = X r (+ ed) - xys
+            y = np.einsum('nij,j->ni', d["X_mat"][m], r_j) - d["xys"][m]
+            edd = self._ed_disp(img, r_hat)
+            if not np.isscalar(edd):
+                y = y + np.broadcast_to(edd, d["xys"].shape)[m]
+            np.add.at(info, sidx[m], np.einsum('nki,nkl,nlj->nij', JU, Cs_inv, JU))
+            np.add.at(rhs, sidx[m], np.einsum('nki,nkl,nl->ni', JU, Cs_inv, y))
+        P0 = np.linalg.inv(C_vT[cidx])
+        Ct = np.linalg.inv(P0 + info[cidx])
+        vt = np.einsum('nij,nj->ni', Ct, np.einsum('nij,nj->ni', P0, v_hat[cidx]) + rhs[cidx])
+        v_prior = getattr(self, 'v_prior', self.v_survey)
+        C_prior = getattr(self, 'C_prior', self.C_survey)
+        dl = vt - v_prior[cidx]
+        chi2 = np.einsum('ni,nij,nj->n', dl, np.linalg.inv(Ct + C_prior[cidx]), dl)
+        ok1 = np.where(self.gaia_2p[cidx], chi2 < th2, chi2 < th5)
+        ok2 = np.sum((vt / self._sigma_diff_per_star[cidx])**2, axis=1) < th_diff
+        ok = ok1 & ok2
+        self.admit_retrial_chi2[cidx] = chi2
+        self.admit_retrial_n[cidx] = n_tri[cidx]
+        self.admit_retrial_v[cidx] = vt
+        self.admit_retrial_C[cidx] = Ct
+        st[cidx[~ok]] = 2
+        ok_star[cidx[~ok]] = False
+        if ok.any():
+            v_hat = v_hat.copy()
+            C_vT = C_vT.copy()
+            v_hat[cidx[ok]] = vt[ok]
+            C_vT[cidx[ok]] = Ct[ok]
+            passed[cidx[ok]] = True
+        return v_hat, C_vT, passed
 
     def _update_use_for_fit(self, r_hat, v_hat, C_r, C_vT, clip_sigma,
                             chi2_pval=0.95, iteration=0,
@@ -3701,6 +3829,14 @@ class BP3MSolver:
                   f"{chg_str}")
 
 
+        # 12-24 (audit LV-1, fourteenth review): BP3M_ADMIT_RETRIAL=1 (opt-in).  A star with no admitted detection is
+        # the Gaia prior, passes tests 1-2 trivially, and its detections are then judged against the prior position: one
+        # failed Gaia test is a one-way trap.  With the switch such a star is judged on a TRIAL solution (see _admit_retrial).
+        _rt_pass = None
+        if admit_retrial_on() and not skip_star_tests:
+            v_hat, C_vT, _rt_pass = self._admit_retrial(r_hat, v_hat, C_vT, ok_star, thresh_gaia_2, thresh_gaia_5, thresh_diff)
+            _rt_adm = np.zeros(self.n_stars, np.int64)
+
         # ── 3. Per-image position chi2 test + alpha estimation + flag update ───
         resid_full     = self.compute_residuals(r_hat, v_hat, C_r, C_vT)
         resid_hst      = self.compute_residuals(r_hat, v_hat)
@@ -3851,6 +3987,8 @@ class BP3MSolver:
             # (not post-hoc) keeps the churn counters honest: a demoted image
             # contributes 0 test-3 changes instead of admit/zero flapping.
             _admit = new_use
+            if _rt_pass is not None:
+                np.add.at(_rt_adm, sidx[align_init], np.asarray(_admit, bool)[align_init].astype(np.int64))
             if _tr_path is not None:
                 _ai = align_init
                 np.add.at(_tr['n_init'], sidx[_ai], 1)
@@ -3982,6 +4120,15 @@ class BP3MSolver:
             n_astrom_only = int((use_any & ~new_use).sum())
             info.append((img, int(new_use.sum()), len(new_use), alpha_j, alpha_raw, n_astrom_only))
 
+        if _rt_pass is not None:
+            _none = _rt_pass & (_rt_adm == 0)          # trial passed the star tests, but no detection agrees with it
+            ok_star[_none] = False
+            self.admit_retrial_state[_none] = 3
+            self.admit_retrial_state[_rt_pass & (_rt_adm > 0)] = 1
+            _st = self.admit_retrial_state
+            print(f"    admission retrial: {int(_rt_pass.sum())} trial(s) passed tests 1-2, {int((_rt_pass & (_rt_adm > 0)).sum())} readmitted; "
+                  f"states now: readmitted {int((_st == 1).sum())}, Gaia and HST disagree {int((_st == 2).sum())}, "
+                  f"no consistent detection {int((_st == 3).sum())}, emptied again {int((_st == 4).sum())}")
         if _tr_path is not None:
             self._admit_trace_call = getattr(self, '_admit_trace_call', 0) + 1
             _ids = getattr(self, '_admit_trace_ids', None)
