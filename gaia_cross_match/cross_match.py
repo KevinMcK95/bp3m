@@ -1019,14 +1019,36 @@ def chance_significance(n_real, counts):
 # 12-24 (Kevin's decision 5; audit reviews 33, 36, 40): the test above asks "is THIS solution better than chance?".  A search
 # over +-1000 px tries about a million offsets, and the best of a million chance solutions looks significant: 3 matches at the
 # old floor lam = 0.001 gave P = 1.7e-10.  For searches of at least LOOK_ELSEWHERE_MIN_OFFSET_PX:
-#   lam      = (S + 1) / K     S = sum of the K shifted-copy counts.  With all copies empty the data only say lam < ~1/K,
-#                              so 1/K (0.0625 for K = 16), not the floor 0.001
+#   lam      = (S + 1) / K     S = sum of the K shifted-copy counts.  With all copies empty the data only say lam < ~1/K
+#                              (K = 16 until the evening of 12-24: 0.0625; now K >= 1000, see below)
 #   n_trials = (2 * search_px)^2 / (pi * LOOK_ELSEWHERE_TOL_PX^2)       independent offsets in the searched window
 #   P_global = min(1, n_trials * P(N >= n | lam))
 # Rotation / scale freedom of the search is not counted (it would raise n_trials further).  The narrower searches keep the
 # single-solution test (a trial factor there costs true few-star matches; audit review 36).
 LOOK_ELSEWHERE_MIN_OFFSET_PX = 1000
 LOOK_ELSEWHERE_TOL_PX = 1.0
+# 12-24 evening (audit review 53): lam = (S + 1) / K with K = 16 says 0.0625 when every copy is empty, where the density of the
+# two lists says ~0.002: the true GD-1 visit je2r07 (5 counted matches, confirmed star by star against an overlapping visit)
+# was rejected.  For the +-1000 px search lam now comes from LOOK_ELSEWHERE_N_COPIES shifted copies of the final solution, spread
+# uniformly in AREA over the ring 25..1000 px (the offsets the search itself tries), in a fixed (not random) pattern.  Two rules
+# go with it (the chance test guards against chance only, not against structure such as diffraction spikes):
+#   at least LOOK_ELSEWHERE_MIN_COUNTED counted matches;
+#   below LOOK_ELSEWHERE_BRIGHT_BELOW counted matches the absolute brightness verdict must be 'pass' AND within
+#   LOOK_ELSEWHERE_BRIGHT_MAG of the filter reference, whatever the gate switch says (applied in bp3m.pipeline.cross_match).
+# Limit: a copy shifted by up to 1000 px overlaps the HST list less than the true solution does, so lam is somewhat low.
+LOOK_ELSEWHERE_N_COPIES = 1000
+LOOK_ELSEWHERE_SHIFT_RANGE_PX = (25.0, 1000.0)
+LOOK_ELSEWHERE_MIN_COUNTED = 5
+LOOK_ELSEWHERE_BRIGHT_BELOW = 10
+LOOK_ELSEWHERE_BRIGHT_MAG = 1.0
+
+
+def look_elsewhere_shifts(n=LOOK_ELSEWHERE_N_COPIES, r_range=LOOK_ELSEWHERE_SHIFT_RANGE_PX):
+    """(n, 2) shifts in px: a golden-angle spiral, uniform in area over r_range.  Deterministic."""
+    i = np.arange(int(n)) + 0.5
+    r = np.sqrt(r_range[0] ** 2 + (r_range[1] ** 2 - r_range[0] ** 2) * i / int(n))
+    t = i * np.pi * (3.0 - np.sqrt(5.0))
+    return np.column_stack([r * np.cos(t), r * np.sin(t)])
 
 
 def chance_significance_global(n_real, counts, search_px, tol_px=LOOK_ELSEWHERE_TOL_PX):
@@ -1035,6 +1057,9 @@ def chance_significance_global(n_real, counts, search_px, tol_px=LOOK_ELSEWHERE_
     counts = np.asarray(counts, float)
     if counts.size == 0:
         raise ValueError('chance_significance_global: no shifted-copy counts')
+    if float(search_px) >= LOOK_ELSEWHERE_MIN_OFFSET_PX and counts.size < LOOK_ELSEWHERE_N_COPIES:
+        raise ValueError(f'chance_significance_global: {counts.size} shifted copies for a +-{search_px} px search; '
+                         f'at least {LOOK_ELSEWHERE_N_COPIES} are required (audit review 53)')
     lam = (float(counts.sum()) + 1.0) / counts.size
     n_trials = (2.0 * float(search_px)) ** 2 / (np.pi * float(tol_px) ** 2)
     return lam, n_trials, float(min(1.0, n_trials * poisson.sf(n_real - 1, lam)))
@@ -1703,10 +1728,16 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
             if _fap >= CHANCE_FA_PROB:
                 return dict(ok=False, n_win=_n_win, lam=_lam, fap=_fap,
                             reason=f'match set not significant against chance ({_n_win} vs {_lam:.1f} expected, P={_fap:.2e}) — spurious solution rejected.')
+            _counts_le = None
+            if guess_affine is None and _search_px0 >= LOOK_ELSEWHERE_MIN_OFFSET_PX:   # 12-24 evening: lam of the widest search
+                _counts_le = [_final_pass_count(
+                    xh_in_g, yh_in_g, x_g_in + _sx, y_g_in + _sy, M, C_pix_hst, C_g_in,
+                    C_params, xs_o, ys_o, x_hst, y_hst, resid_cov, g_mag_in, mag_hst, zp, max_mag_diff, zp_win=_zc,
+                    mag_win=_mwin, g_count=_g_count_in) for _sx, _sy in look_elsewhere_shifts()]
             return dict(ok=True, cand=cand, A=A, B=B, C=C, D=D, xs_o=xs_o, ys_o=ys_o, xt_o=xt_o, yt_o=yt_o, M=M,
                         C_params=C_params, resid_cov=resid_cov, zp=zp, xh_in_g=xh_in_g, yh_in_g=yh_in_g,
                         final_mdf=final_mdf, all_mdf=all_mdf, h_final=h_final, g_final=g_final,
-                        _lam=_lam, _fap=_fap, n_win=_n_win, counts=list(_counts))
+                        _lam=_lam, _fap=_fap, n_win=_n_win, counts=list(_counts), counts_le=_counts_le)
 
 
         _cands = [best] + list(best.get('_alternatives', []))[:MAX_DISCOVERY_CANDIDATES - 1]
@@ -1733,11 +1764,12 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
         _lam, _fap = _pick['_lam'], _pick['_fap']
         _glob = None
         if guess_affine is None and _search_px0 >= LOOK_ELSEWHERE_MIN_OFFSET_PX:   # 12-24: look-elsewhere form for the widest search
-            _glam, _gtr, _gfap = chance_significance_global(_pick['n_win'], _pick['counts'], _search_px0)
-            _glob = (_search_px0, _pick['n_win'], _glam, _gtr, _gfap)
+            _cle = _pick['counts_le']
+            _glam, _gtr, _gfap = chance_significance_global(_pick['n_win'], _cle, _search_px0)
+            _glob = (_search_px0, _pick['n_win'], _glam, _gtr, _gfap, len(_cle), int(np.sum(_cle)), int(np.max(_cle)))
             print(f"  Chance test over the +-{_search_px0} px search: {_pick['n_win']} counted matches, lam = {_glam:.4f} "
-                  f"((sum of {len(_pick['counts'])} shifted-copy counts + 1) / {len(_pick['counts'])}), {_gtr:.3g} trial offsets "
-                  f"-> P_global = {_gfap:.2e}")
+                  f"((sum {int(np.sum(_cle))} of {len(_cle)} shifted-copy counts + 1) / {len(_cle)}; largest {int(np.max(_cle))}), "
+                  f"{_gtr:.3g} trial offsets -> P_global = {_gfap:.2e}")
 
         # --- Save offset histogram plot for the chosen discovery tier ---
         _save_offset_histogram(best, image_name, hst['root'])
@@ -1812,7 +1844,8 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
                                params['pixel_scale'], params['orientat']]
         trans_out.add_row(['n_chance_expected', _lam]); trans_out.add_row(['chance_fa_prob', _fap])
         if _glob is not None:   # 12-24: only for a search of >= LOOK_ELSEWHERE_MIN_OFFSET_PX (other attempts: file unchanged)
-            for _gk, _gv in zip(('chance_search_px', 'chance_n_win', 'chance_lam_global', 'chance_trials', 'chance_fa_prob_global'), _glob):
+            for _gk, _gv in zip(('chance_search_px', 'chance_n_win', 'chance_lam_global', 'chance_trials', 'chance_fa_prob_global',
+                                    'chance_le_copies', 'chance_le_sum', 'chance_le_max'), _glob):
                 trans_out.add_row([_gk, _gv])
         trans_out.write(os.path.join(hst['root'], "transformation.csv"), format='ascii.csv', overwrite=True)
         print(f"Finished {image_name}: Found {len(final_matches)} matches in {time.time()-start_time:.2f}s.", file=original_stdout)

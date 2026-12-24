@@ -66,7 +66,8 @@ def _code_and_env() -> dict:
 
 
 def _write_xmatch_status(root: Path, status: str, params_meta: dict,
-                          reason: str = '', n_matched: int = 0, abs_brightness: "dict | None" = None) -> None:
+                          reason: str = '', n_matched: int = 0, abs_brightness: "dict | None" = None,
+                          rejected_candidate: "dict | None" = None) -> None:
     """Write xmatch_status_<key>.json recording the outcome of a cross-match attempt (11-29, decision 9: keyed by the full
     params incl. gdc_id; the legacy xmatch_status.json is never written)."""
     import datetime
@@ -82,6 +83,7 @@ def _write_xmatch_status(root: Path, status: str, params_meta: dict,
         'reason':    reason,
         'n_matched': n_matched,
         **({'abs_brightness': abs_brightness} if abs_brightness is not None else {}),
+        **({'rejected_candidate': rejected_candidate} if rejected_candidate is not None else {}),
         'params':    params_meta,
         'timestamp': datetime.datetime.now().isoformat(timespec='seconds'),
         **_code_and_env(),                                 # 12-23 (audit T1): code + every BP3M_* switch in effect
@@ -131,6 +133,33 @@ MARGINAL_FA_PROB = 1e-6       # a first success less significant than this also 
 # chance-coincidence test is decisive (false-alarm P < VERY_WIDE_FA_PROB).
 VERY_WIDE_DISCOVERY_OFFSET = 1000   # px (40" UVIS, 50" WFC)
 VERY_WIDE_FA_PROB = 1e-6
+
+
+def very_wide_accept(fap_global, n_counted, brightness):
+    """(accepted, reason, rejected_by) for a result of the +-1000 px search (audit review 53, rules 1-3).  Pure.
+    rejected_by: 'chance' for rules 1 and 2 (the only rejections bp3m.sibling_way_back admits), 'brightness' for rule 3.
+    1. look-elsewhere probability (lam from >= 1000 shifted copies) < VERY_WIDE_FA_PROB;
+    2. at least LOOK_ELSEWHERE_MIN_COUNTED counted matches;
+    3. with fewer than LOOK_ELSEWHERE_BRIGHT_BELOW counted matches: absolute brightness verdict 'pass' and within
+       LOOK_ELSEWHERE_BRIGHT_MAG of the filter reference, whatever BP3M_ABS_BRIGHTNESS_GATE says; not judged = not accepted.
+    The chance test guards against chance, the brightness against structure (spikes): 103 of the 296 false matches have 5 or
+    more matches."""
+    from gaia_cross_match import cross_match as _cm
+    if not (float(fap_global) < VERY_WIDE_FA_PROB):
+        return False, f"chance false-alarm P over the whole search = {float(fap_global):.2e} >= {VERY_WIDE_FA_PROB:g}", 'chance'
+    if n_counted is None or not np.isfinite(float(n_counted)):
+        raise RuntimeError('very_wide_accept: no counted-match number (chance_n_win)')
+    n = int(float(n_counted))
+    if n < _cm.LOOK_ELSEWHERE_MIN_COUNTED:
+        return False, f"{n} counted matches < {_cm.LOOK_ELSEWHERE_MIN_COUNTED} (P = {float(fap_global):.2e})", 'chance'
+    if n < _cm.LOOK_ELSEWHERE_BRIGHT_BELOW:
+        v = brightness.get('verdict') if isinstance(brightness, dict) else None
+        d = brightness.get('diff') if isinstance(brightness, dict) else None
+        if v != 'pass' or d is None or not (abs(float(d)) <= _cm.LOOK_ELSEWHERE_BRIGHT_MAG):
+            return False, (f"{n} counted matches (< {_cm.LOOK_ELSEWHERE_BRIGHT_BELOW}) need normal brightness: verdict {v!r}, "
+                           f"{'no difference' if d is None else format(float(d), '+.2f') + ' mag'} from the filter reference "
+                           f"(limit {_cm.LOOK_ELSEWHERE_BRIGHT_MAG} mag)"), 'brightness'
+    return True, 'accepted', None
 
 
 def _header_wcs_gaia_aligned(flc_path) -> bool:
@@ -400,7 +429,11 @@ def _match_one(args):
             pos_corr_model=kwargs.get('pos_corr_model', None),
             field_fill=kwargs.get('field_fill', None),
         )
-        _off = kwargs.get('discovery_max_offset', 50)
+        _off = kwargs.get('discovery_max_offset', 50); _rejcand = None
+        for _w in ('matched', 'transformation'):      # a kept candidate of an EARLIER attempt with this key is not this attempt's
+            _old = root_final / f"rejected_candidate_{_kt['key']}_{_w}.csv"
+            if _old.exists():
+                _old.unlink()
         from bp3m.pipeline import xmatch_seed_retry as _sr
         from bp3m import abs_brightness as _ab
         if _sr.is_seeded(name) and _kt['status'].exists() and json.loads(_kt['status'].read_text()).get('status') == 'failed':
@@ -478,15 +511,24 @@ def _match_one(args):
                 if 'chance_fa_prob_global' not in _t3.index:
                     raise RuntimeError(f'{name}: very-wide attempt wrote no chance_fa_prob_global')
                 _fap3 = float(_t3['chance_fa_prob_global'])
-                if _fap3 < VERY_WIDE_FA_PROB:
+                _abr3 = _ab.judge_files(out, hst_dict['flc'])
+                _ok3, _why3, _by3 = very_wide_accept(_fap3, _t3.get('chance_n_win'), _abr3)
+                if _ok3:
                     file_updated = True
-                else:   # not decisive at this window size: discard
-                    for _f in ('matched_gaia.csv', 'transformation.csv'):
+                else:   # not decisive at this window size: discard.  12-24 evening: the candidate is KEPT beside the status
+                    # (rejected_candidate_<key>_*.csv; names no matched_gaia_* reader picks up) for bp3m.sibling_way_back
+                    import shutil as _sh3
+                    _rejcand = {'rejected_by': _by3, 'reason': _why3, 'n_counted': int(float(_t3['chance_n_win'])),
+                                'chance_fa_prob_global': _fap3, 'n_rows': int(len(pd.read_csv(str(out)))),
+                                'abs_brightness': _abr3, 'files': {}}
+                    for _f, _w in (('matched_gaia.csv', 'matched'), ('transformation.csv', 'transformation')):
                         if (root / _f).exists():
+                            _dst = root_final / f"rejected_candidate_{_kt['key']}_{_w}.csv"
+                            _sh3.copy2(root / _f, str(_dst) + '.tmp'); os.replace(str(_dst) + '.tmp', _dst)
+                            _rejcand['files'][_w] = _dst.name
                             (root / _f).unlink()
                     with open(root / 'processing_log.txt', 'a') as _lf:
-                        _lf.write(f"  very-wide attempt rejected: chance false-alarm P over the whole search = {_fap3:.2e} "
-                                  f">= {VERY_WIDE_FA_PROB:g}\n")
+                        _lf.write(f"  very-wide attempt rejected: {_why3}\n")
         n = len(pd.read_csv(str(out))) if file_updated else 0
         _abr = _ab.judge_files(out, hst_dict['flc']) if (file_updated and n > 0) else None   # 12-24: absolute brightness gate
         if _ab.enforced(_abr):
@@ -509,8 +551,9 @@ def _match_one(args):
             for _w in ('matched', 'transformation'):
                 if _kt[_w].exists():
                     _mf.guard_write(_kt[_w]); _kt[_w].unlink()
-            _write_xmatch_status(root_final, 'failed', params_meta,
-                                  reason='no matches found (gaia_cross_match produced no output)')
+            _write_xmatch_status(root_final, 'failed', params_meta, rejected_candidate=_rejcand,
+                                  reason=('no matches found (gaia_cross_match produced no output)' if _rejcand is None else
+                                          f"very-wide candidate rejected ({_rejcand['rejected_by']}): {_rejcand['reason']}"))
             _keep_log(work, root_final, _kt)
         return name, n, None
     except Exception as exc:
