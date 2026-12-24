@@ -1,0 +1,124 @@
+"""Trust of an accepted HST-Gaia match: three vetoes in order (12-24; Kevin's decision 7 of 12-24; audit reviews 39 and 43).
+
+A match is judged from quantities of the image and of its visit-mates only, never from the order in which images are
+processed (mark D-4).  Nothing here changes a match: the result is a label.
+
+  1. BRIGHTNESS.  The absolute-brightness verdict (bp3m.abs_brightness) 'reject'           -> 'not_trusted'
+  2. POSITION.
+     a. Header aligned to Gaia (WCSNAME contains 'GAIA'): the match's shift from the header WCS
+          <= GAIA_HEADER_PX                                                                -> 'trusted'  (basis 'header')
+          beyond, fewer than MANY_STARS stars with Gaia motions                            -> 'not_trusted'
+          beyond, MANY_STARS or more                                                       -> 'trusted', label 'position differs'
+     b. Older header: REFERENCES = images of the same visit, camera and WCSNAME that pass brightness with at least
+        REF_MIN_PM stars with Gaia motions (a property of each image alone; the image itself excluded).
+          no reference                                                                     -> 'unchecked'
+          nearest reference within SIBLING_PX                                              -> 'trusted'  (basis 'siblings')
+          MANY_MATCHES or more matches                                                     -> 'trusted', label 'differs from siblings'
+          the visit's pointing moves along one line and the image lies on it (line_test)   -> 'trusted', label 'moving pointing'
+          otherwise                                                                        -> 'check'    (never a veto)
+  3. 'unchecked' and 'check' are LABELS: allowed in a joint fit with the label; not used for GDC labels, not a reference
+     for other images, not a position guess for other images.  'not_trusted' is used for nothing.
+
+line_test (audit review 43: the shifts of a moving visit lie on one line and move in STEPS, so a fit against time is the
+wrong test).  With at least LINE_MIN_REF references whose shifts span at least LINE_MIN_SPAN px: principal axis through the
+references' shifts; their rms distance from it must be <= LINE_PERP_PX; the image passes if it lies within LINE_PERP_PX of
+the line and, along it, inside the references' range extended by LINE_STEP_FACTOR times the largest step between
+time-adjacent references.  The references are put in a fixed order first, so the result is the same bit for bit
+whatever order the caller used (the first form failed its own order test at the end of a visit's range)."""
+from __future__ import annotations
+
+import numpy as np
+
+GAIA_HEADER_PX = 3.0      # D1
+MANY_STARS = 20           # D1: stars with Gaia motions
+SIBLING_PX = 1.5          # D2
+REF_MIN_PM = 5            # D2: a reference needs this many stars with Gaia motions (and a brightness 'pass')
+MANY_MATCHES = 20         # D2 (review 43): images with this many matches do not need the line test
+LINE_MIN_REF = 3
+LINE_MIN_SPAN = 3.0       # px: below this the visit is not moving and SIBLING_PX has already decided
+LINE_PERP_PX = 1.5
+LINE_STEP_FACTOR = 1.5    # along the line: inside the references' range extended by this many times their largest step
+STATES = ('trusted', 'not_trusted', 'check', 'unchecked')
+USABLE_AS_REFERENCE = ('trusted',)      # and only without the labels below
+WEAK_LABELS = ('position differs', 'differs from siblings', 'moving pointing')
+
+
+def gaia_header(wcsname) -> bool:
+    return 'GAIA' in str(wcsname or '').upper()
+
+
+def _is_reference(r) -> bool:
+    return (r.get('brightness') == 'pass' and int(r.get('n_gaia_pm') or 0) >= REF_MIN_PM
+            and np.isfinite(r.get('sx', np.nan)) and np.isfinite(r.get('sy', np.nan)))
+
+
+def line_test(sx, sy, refs) -> dict:
+    """refs: [(sx, sy, t)] of the references (t = exposure start, any unit; NaN allowed).  See the module text."""
+    out = {'applies': False, 'on_line': False}
+    if len(refs) < LINE_MIN_REF:
+        return dict(out, why=f'{len(refs)} reference(s), {LINE_MIN_REF} needed')
+    refs = sorted(refs, key=lambda q: (q[0], q[1], q[2] if np.isfinite(q[2]) else 0.0))   # fixed order: the same floating-point
+    p = np.array([(a, b) for a, b, _ in refs], float); c = p.mean(axis=0)                 # result whatever order the caller used
+    w, v = np.linalg.eigh(np.cov((p - c).T))
+    ax = v[:, 1]; along = (p - c) @ ax; perp = (p - c) @ v[:, 0]
+    span = float(along.max() - along.min()); rms = float(np.sqrt(np.mean(perp ** 2)))
+    out.update(span=span, ref_perp_rms=rms, angle_deg=float(np.degrees(np.arctan2(ax[1], ax[0])) % 180.0))
+    if span < LINE_MIN_SPAN:
+        return dict(out, why=f'references span {span:.1f} px: the pointing does not move')
+    if rms > LINE_PERP_PX:
+        return dict(out, why=f'references are not on one line (rms {rms:.1f} px)')
+    t = np.array([q for _, _, q in refs], float)
+    o = np.argsort(t) if np.isfinite(t).all() else np.argsort(along)
+    step = float(np.abs(np.diff(along[o])).max()) if len(o) > 1 else 0.0
+    d = np.array([sx, sy], float) - c; a0 = float(d @ ax); p0 = float(abs(d @ v[:, 0]))
+    inside = (along.min() - LINE_STEP_FACTOR * step) <= a0 <= (along.max() + LINE_STEP_FACTOR * step)
+    return dict(out, applies=True, perp=p0, along=a0, step=step, on_line=bool(p0 <= LINE_PERP_PX and inside),
+                why='' if (p0 <= LINE_PERP_PX and inside) else (f'{p0:.1f} px from the line' if p0 > LINE_PERP_PX
+                                                              else 'beyond the range the pointing covers'))
+
+
+def judge_image(r: dict, mates: list) -> dict:
+    """r and each mate: dict(image, visit, camera, wcs, sx, sy, n, n_gaia_pm, brightness, t).  mates = the other accepted
+    images of the visit (any order; only those that qualify as references are used)."""
+    res = {'image': r.get('image'), 'state': None, 'basis': '', 'label': '', 'why': '', 'n_ref': 0, 'd_ref': None, 'shift': None}
+    if r.get('brightness') == 'reject':
+        return dict(res, state='not_trusted', basis='brightness', why='absolute brightness')
+    sx, sy = float(r.get('sx', np.nan)), float(r.get('sy', np.nan))
+    if not (np.isfinite(sx) and np.isfinite(sy)):
+        return dict(res, state='unchecked', why='no shift recorded')
+    if gaia_header(r.get('wcs')):
+        sh = float(np.hypot(sx, sy)); res['shift'] = sh
+        if sh <= GAIA_HEADER_PX:
+            return dict(res, state='trusted', basis='header')
+        if int(r.get('n_gaia_pm') or 0) >= MANY_STARS:
+            return dict(res, state='trusted', basis='header', label='position differs', why=f'{sh:.1f} px from a Gaia-aligned header')
+        return dict(res, state='not_trusted', basis='header', why=f'{sh:.1f} px from a Gaia-aligned header with {int(r.get("n_gaia_pm") or 0)} star(s)')
+    refs = [m for m in mates if m.get('image') != r.get('image') and m.get('visit') == r.get('visit')
+            and m.get('camera') == r.get('camera') and str(m.get('wcs')) == str(r.get('wcs')) and _is_reference(m)]
+    res['n_ref'] = len(refs)
+    if not refs:
+        return dict(res, state='unchecked', why='no reference image in the visit')
+    d = min(float(np.hypot(m['sx'] - sx, m['sy'] - sy)) for m in refs); res['d_ref'] = d
+    if d <= SIBLING_PX:
+        return dict(res, state='trusted', basis='siblings')
+    if int(r.get('n') or 0) >= MANY_MATCHES:
+        return dict(res, state='trusted', basis='matches', label='differs from siblings', why=f'{d:.1f} px from the nearest reference')
+    lt = line_test(sx, sy, [(m['sx'], m['sy'], m.get('t', np.nan)) for m in refs])
+    if lt['on_line']:
+        return dict(res, state='trusted', basis='line', label='moving pointing', why=f"{lt['perp']:.1f} px from the visit's line")
+    return dict(res, state='check', why=f"{d:.1f} px from the nearest reference; line test: {lt.get('why')}")
+
+
+def judge_field(rows: list) -> dict:
+    """{image: result} for the accepted images of one field.  Order independent by construction (D-4)."""
+    by = {}
+    for r in rows:
+        by.setdefault((r.get('visit'), r.get('camera')), []).append(r)
+    return {r['image']: judge_image(r, by[(r.get('visit'), r.get('camera'))]) for r in rows}
+
+
+def usable(res: dict) -> dict:
+    """What a result may be used for."""
+    s, weak = res['state'], bool(res.get('label'))
+    return {'joint_fit': s in ('trusted', 'check', 'unchecked'), 'gdc_labels': s == 'trusted' and not weak,
+            'reference_or_guess': s == 'trusted' and not weak}
