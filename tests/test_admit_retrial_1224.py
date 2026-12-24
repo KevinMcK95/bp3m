@@ -139,3 +139,24 @@ def test_second_trial_does_not_rescue_a_wrong_gaia_value():
     ok = np.ones(s.n_stars, bool)
     v2, C2, passed = s._admit_retrial(r, s.v_survey.copy(), s.C_survey.copy(), ok, TH2, TH5, THD)
     assert not passed.any() and not ok[i] and s.admit_retrial_state[i] == 2 and s.admit_retrial_ndrop[i] == 0
+
+
+def test_trial_image_term(monkeypatch):
+    """BP3M_ADMIT_RETRIAL_IMGCOV (audit, twenty-fourth review): off, or C_r = 0 -> the trial is unchanged bit for bit;
+    a large image covariance lowers the trial chi2 of a star whose Gaia value is wrong and widens the trial covariance."""
+    monkeypatch.setenv('BP3M_ADMIT_RETRIAL', '1'); monkeypatch.delenv('BP3M_ADMIT_RETRIAL_IMGCOV', raising=False)
+    def run(C_r):
+        s, r = _setup(); i = 3; s.v_survey[i, 2] += 40 * np.sqrt(s.C_survey[i, 2, 2]); s.v_prior = s.v_survey; s.C_prior = s.C_survey; _empty(s, i)
+        ok = np.ones(s.n_stars, bool); s._admit_retrial(r, s.v_survey.copy(), s.C_survey.copy(), ok, TH2, TH5, THD, C_r=C_r)
+        return float(s.admit_retrial_chi2[i]), s.admit_retrial_C[i].copy(), len(r)
+    c0, C0, nr = run(None)
+    cA, CA, _ = run(np.eye(nr))                      # switch off: C_r ignored
+    assert cA == c0 and np.array_equal(CA, C0)
+    monkeypatch.setenv('BP3M_ADMIT_RETRIAL_IMGCOV', '1')
+    cB, CB, _ = run(np.zeros((nr, nr)))
+    assert cB == c0 and np.array_equal(CB, C0)
+    cC, CC, _ = run(np.eye(nr) * 1e-2)
+    assert cC < c0 and np.all(np.diag(CC) >= np.diag(C0) - 1e-15) and np.trace(CC) > np.trace(C0)
+    monkeypatch.delenv('BP3M_ADMIT_RETRIAL')
+    with pytest.raises(ValueError):
+        S.admit_retrial_imgcov_on()

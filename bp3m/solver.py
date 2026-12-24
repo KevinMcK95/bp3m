@@ -468,6 +468,19 @@ def gaia_test_chi2(delta, C_fit, C_prior, is_2p, stat=None):
     return out
 
 
+def admit_retrial_imgcov_on():
+    """BP3M_ADMIT_RETRIAL_IMGCOV=1 (12-24, audit twenty-fourth review; opt-in, needs BP3M_ADMIT_RETRIAL=1): in the trial,
+    each detection's covariance also gets the image term X C_r X^T.  The trial star is NOT in the alignment, so the image
+    uncertainty adds to the expected (trial - Gaia) difference; without it the trial chi2 is too large in images with few
+    stars.  Approximate (detections of one image share the term; it is added per detection), on the safe side."""
+    v = os.environ.get('BP3M_ADMIT_RETRIAL_IMGCOV', '').strip() or '0'
+    if v not in ('0', '1'):
+        raise ValueError(f"BP3M_ADMIT_RETRIAL_IMGCOV={v!r}: use 0 or 1")
+    if v == '1' and not admit_retrial_on():
+        raise ValueError("BP3M_ADMIT_RETRIAL_IMGCOV=1 needs BP3M_ADMIT_RETRIAL=1")
+    return v == '1'
+
+
 def admit_retrial_on():
     """BP3M_ADMIT_RETRIAL=1 (opt-in, 12-24, audit LV-1): trial solution for stars with no admitted detection."""
     v = os.environ.get('BP3M_ADMIT_RETRIAL', '').strip()
@@ -3623,7 +3636,7 @@ class BP3MSolver:
             np.add.at(n_tri, d["sidx"], self._admit_retrial_mask(d).astype(np.int64))
         return n_now, n_tri
 
-    def _admit_retrial(self, r_hat, v_hat, C_vT, ok_star, th2, th5, th_diff):
+    def _admit_retrial(self, r_hat, v_hat, C_vT, ok_star, th2, th5, th_diff, C_r=None):
         """
         Trial solutions for stars that have no detection in use (their v_hat is the prior, conditional on the current
         Gaia modes): prior + all their initial alignment detections at the current r_hat.  Tests 1-2 are applied to the
@@ -3652,6 +3665,7 @@ class BP3MSolver:
         C_prior = getattr(self, 'C_prior', self.C_survey)
         P0 = np.linalg.inv(C_vT[cidx])
         parts = []                                       # per image: (sidx[m], JU, Cs_inv, y) of the candidates' detections
+        _imgcov = C_r is not None and admit_retrial_imgcov_on()
         for j_idx, img in enumerate(self.image_names):
             d = self._img_data.get(img)
             if d is None:
@@ -3666,7 +3680,11 @@ class BP3MSolver:
             edd = self._ed_disp(img, r_hat)
             if not np.isscalar(edd):
                 y = y + np.broadcast_to(edd, d["xys"].shape)[m]
-            parts.append((sidx[m], d["JU"][m], np.linalg.inv(self._compute_Cs(img, r_j)[m]), y))
+            Cs_t = self._compute_Cs(img, r_j)[m]
+            if _imgcov:                                  # image term of the trial (BP3M_ADMIT_RETRIAL_IMGCOV=1)
+                cs = j_idx * nr
+                Cs_t = Cs_t + np.einsum('nik,kl,njl->nij', d["X_mat"][m], C_r[cs:cs + nr, cs:cs + nr], d["X_mat"][m])
+            parts.append((sidx[m], d["JU"][m], np.linalg.inv(Cs_t), y))
 
         def _trial(skip=None):
             info = np.zeros((n, 5, 5))
@@ -3930,7 +3948,7 @@ class BP3MSolver:
         # failed Gaia test is a one-way trap.  With the switch such a star is judged on a TRIAL solution (see _admit_retrial).
         _rt_pass = None
         if admit_retrial_on() and not skip_star_tests:
-            v_hat, C_vT, _rt_pass = self._admit_retrial(r_hat, v_hat, C_vT, ok_star, thresh_gaia_2, thresh_gaia_5, thresh_diff)
+            v_hat, C_vT, _rt_pass = self._admit_retrial(r_hat, v_hat, C_vT, ok_star, thresh_gaia_2, thresh_gaia_5, thresh_diff, C_r=C_r)
             _rt_adm = np.zeros(self.n_stars, np.int64)
 
         # ── 3. Per-image position chi2 test + alpha estimation + flag update ───
