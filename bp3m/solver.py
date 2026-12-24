@@ -3672,6 +3672,11 @@ class BP3MSolver:
         self.gaia_n_hst_used[:] = 0
         info = []
         n_use_changed = 0
+        # 12-24 (audit LV-1, R88): BP3M_ADMIT_TRACE=<csv> appends one row per star per call (log only, no effect on the fit)
+        _tr_path = _os_rf.environ.get('BP3M_ADMIT_TRACE', '').strip() or None
+        if _tr_path is not None:
+            _tr = {k: np.zeros(self.n_stars, np.int64) for k in ('n_init', 'n_prev', 'n_resid_ok', 'n_admit')}
+            _tr_min = np.full(self.n_stars, np.inf)
 
         for img, rd in resid_full.items():
             sidx    = rd["sidx"]
@@ -3809,6 +3814,13 @@ class BP3MSolver:
             # (not post-hoc) keeps the churn counters honest: a demoted image
             # contributes 0 test-3 changes instead of admit/zero flapping.
             _admit = new_use
+            if _tr_path is not None:
+                _ai = align_init
+                np.add.at(_tr['n_init'], sidx[_ai], 1)
+                np.add.at(_tr['n_prev'], sidx[_ai], current_fit[_ai].astype(np.int64))
+                np.add.at(_tr['n_resid_ok'], sidx[_ai], np.asarray(ok_resid, bool)[_ai].astype(np.int64))
+                np.add.at(_tr['n_admit'], sidx[_ai], np.asarray(_admit, bool)[_ai].astype(np.int64))
+                np.minimum.at(_tr_min, sidx[_ai], np.asarray(sig_sq_eff, float)[_ai])
             self._img_data[img]["n_fit_wouldbe"] = int(np.sum(_admit))
             if img in getattr(self, "_align_demoted", set()):
                 new_use = np.zeros_like(new_use)
@@ -3933,6 +3945,25 @@ class BP3MSolver:
             n_astrom_only = int((use_any & ~new_use).sum())
             info.append((img, int(new_use.sum()), len(new_use), alpha_j, alpha_raw, n_astrom_only))
 
+        if _tr_path is not None:
+            self._admit_trace_call = getattr(self, '_admit_trace_call', 0) + 1
+            _ids = getattr(self, '_admit_trace_ids', None)
+            if _ids is None:
+                _ids = np.zeros(self.n_stars, np.int64)
+                for _g, _i in self.star_id_to_idx.items():
+                    _ids[int(_i)] = int(_g)
+                self._admit_trace_ids = _ids
+            _w = np.flatnonzero(_tr['n_init'] > 0)
+            _new = not _os_rf.path.exists(_tr_path)
+            with open(_tr_path, 'a') as _f:
+                if _new:
+                    _f.write('pid,n_images,call,iteration,skip_star_tests,Gaia_id,is_2p,ok_star_prev,ok_gaia,ok_diffuse,ok_star,chi2_gaia,'
+                             'n_init,n_prev,n_resid_ok,n_admit,min_chi2_resid\n')
+                _osp = ok_star_prev if ok_star_prev is not None else np.full(self.n_stars, -1)
+                for _i in _w:
+                    _f.write(f"{_os_rf.getpid()},{len(resid_full)},{self._admit_trace_call},{int(iteration)},{int(bool(skip_star_tests))},{_ids[_i]},{int(self.gaia_2p[_i])},"
+                             f"{int(_osp[_i])},{int(ok_gaia[_i])},{int(ok_diffuse[_i])},{int(ok_star[_i])},{chi2_gaia[_i]:.4g},"
+                             f"{_tr['n_init'][_i]},{_tr['n_prev'][_i]},{_tr['n_resid_ok'][_i]},{_tr['n_admit'][_i]},{_tr_min[_i]:.4g}\n")
         return info, ok_star, n_use_changed
 
     def _print_test_type_breakdown(self, ok_star_prev, ok_star_new,
