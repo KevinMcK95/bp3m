@@ -934,7 +934,15 @@ def _indv_run_settings(gaia_csv, pos_corr_model, pos_err_floor, poly_order, fit_
             'split_ccd': bool(split_ccd),
             'exclude_2p_from_alignment': bool(exclude_2p_from_alignment),
             'prior_hyperparams_cli': dict(prior_hyperparams_cli),
+            # 12-24 (audit review 37): the alignment switches every single-image fit must have been made with (the pinned
+            # values, NOT the joint fit's own): a field must not hold single-image fits of both kinds unnoticed
+            'align_switches': dict(_prov_indv_switches()),
             'indv_fit_version': INDV_FIT_VERSION}
+
+
+def _prov_indv_switches():
+    from bp3m.run_provenance import INDV_SWITCHES
+    return INDV_SWITCHES
 
 
 # legacy value of a setting an older indv run_config does not record (the indv fits of that time never set it)
@@ -945,6 +953,13 @@ def _indv_settings_mismatch(cfg, want):
     """(list of 'key: indv X != joint Y', list of keys the indv run_config cannot verify) for one indv fit."""
     bad, unver = [], []
     for k, v in want.items():
+        if k == 'align_switches':               # recorded effective values; no record = the values before 12-24
+            from bp3m.run_provenance import recorded_align_switches
+            rec = recorded_align_switches(cfg)
+            d = {kk: (rec.get(kk), vv) for kk, vv in v.items() if rec.get(kk) != vv}
+            if d:
+                bad.append(f'{k}: ' + ', '.join(f'{kk} indv {a} != required {b}' for kk, (a, b) in d.items()))
+            continue
         if k == 'prior_hyperparams_cli':
             rec = cfg.get('prior_hyperparams_cli')
             if rec is None:                     # pre-11-27 indv fit: CLI-level widths not recorded

@@ -82,6 +82,13 @@ SWITCH_VALUES = {'BP3M_ADMIT_RETRIAL': ('0', '1'), 'BP3M_ADMIT_RETRIAL_IMGCOV': 
 # the switches that change an ALIGNMENT (v1 / v2 star and image solutions); a stage that reuses one must run with the same
 ALIGN_SWITCHES = ('BP3M_ADMIT_RETRIAL', 'BP3M_ADMIT_RETRIAL_IMGCOV', 'BP3M_ASTROM_IMGCOV', 'BP3M_GAIA_TEST_STAT')
 SWITCH_ENV = frozenset(SWITCH_DEFAULTS)
+# stages that SOLVE the alignment again from an upstream alignment: their alignment switches must equal the upstream's.
+# The population / rotation / CTE fits and the catalogue cross-match never use these switches: they only print a difference.
+STAGES_RESOLVING_ALIGNMENT = ('bp3m-v2',)
+# 12-24 (audit review 37, gap 2): single-image fits (--fit_indv_images_only) keep the values from before 12-24 until the new
+# ones are tested on them (they feed the GDC labels and the joint fits' warm starts).  BP3M_INDV_SWITCH_TEST=1 lifts the pin
+# for such a test.
+INDV_SWITCHES = {k: SWITCH_LEGACY[k] for k in ALIGN_SWITCHES}
 
 
 def switch(name: str, environ=None) -> str:
@@ -96,6 +103,36 @@ def switch(name: str, environ=None) -> str:
     if v not in SWITCH_VALUES[name]:
         raise ValueError(f"{name}={v!r}: use one of {SWITCH_VALUES[name]}")
     return v
+
+
+def recorded_align_switches(cfg) -> dict:
+    """The alignment switches a run_config was made with.  No 'bp3m_env' (before 11-28), or no 'effective' in it (before
+    12-24): the old values, unless the run had set a switch itself (then listed under 'unknown')."""
+    rec = (cfg or {}).get('bp3m_env') or {}
+    eff = rec.get('effective')
+    if eff is not None:
+        return {k: str(eff.get(k, SWITCH_LEGACY[k])) for k in ALIGN_SWITCHES}
+    old = {k: str(v).strip().lower() for k, v in (rec.get('unknown') or {}).items() if k in SWITCH_ENV}
+    return {k: old.get(k, SWITCH_LEGACY[k]) for k in ALIGN_SWITCHES}
+
+
+def pin_indv_switches(environ=None) -> dict:
+    """Single-image fits: set every alignment switch that is not set to INDV_SWITCHES (in the environment, so the worker
+    processes and the run_config record see it); an explicit other value is an error unless BP3M_INDV_SWITCH_TEST=1."""
+    env = os.environ if environ is None else environ
+    test = str(env.get('BP3M_INDV_SWITCH_TEST', '')).strip() == '1'
+    if not test:
+        for k, v in INDV_SWITCHES.items():
+            cur = str(env.get(k, '') or '').strip().lower()
+            if cur not in ('', v):
+                raise SystemExit(f"single-image fits run with {k}={v} (the value before 12-24) until the new default is tested "
+                                 f"on them; {k}={cur} is set.  Unset it, or set BP3M_INDV_SWITCH_TEST=1 for a test run "
+                                 f"under a new --indv_results_name.")
+            env[k] = v
+    eff = {k: effective_switches(env)[k] for k in ALIGN_SWITCHES}
+    print("  single-image fits: alignment switches " + ' '.join(f"{k}={v}" for k, v in eff.items())
+          + (" (BP3M_INDV_SWITCH_TEST=1: NOT the pinned values)" if test and eff != INDV_SWITCHES else " (pinned, audit 12-24)"))
+    return eff
 
 
 def effective_switches(environ=None) -> dict:
@@ -131,6 +168,22 @@ def check_env(cfg, stage: str, upstream: str, environ=None) -> list:
     env = os.environ if environ is None else environ
     rec = (cfg or {}).get('bp3m_env')
     cur = {k: str(env[k]) for k in ALIGN_ENV if k in env}
+    # 12-24: the alignment switches, by EFFECTIVE value, checked FIRST and also when the record is missing (every v1 result
+    # made before 11-28 has none: it ran with the old values).  Hard error for a stage that solves the alignment again
+    # (v2); the other stages never use these switches and only say so.
+    re_ = recorded_align_switches(cfg)
+    ce_ = effective_switches(env)
+    sdiff = [(k, re_.get(k), ce_[k]) for k in ALIGN_SWITCHES if re_.get(k) != ce_[k]]
+    if sdiff:
+        msg = (f"{stage}: solver switch(es) differ from the {upstream} alignment's record"
+               + (" (no record: made before 12-24, old values)" if (rec is None or rec.get('effective') is None) else "") + ": "
+               + '; '.join(f"{k}: alignment {a!r}, now {b!r}" for k, a, b in sdiff))
+        if any(stage.startswith(s_) for s_ in STAGES_RESOLVING_ALIGNMENT):
+            raise SystemExit(msg + ".  This stage solves the alignment again and must run with the alignment's values; set "
+                             + ' '.join(f"{k}={a}" for k, a, _ in sdiff)
+                             + " for this stage, or make a new alignment with the current defaults.")
+        print("  NOTE: " + msg + " -- not used by this stage (it does not solve the alignment again); the alignment it "
+              "reuses was made with the recorded values.")
     if rec is None:
         print(f"  WARNING: {stage}: the {upstream} run_config.json records no bp3m_env (run before 11-28): the result-affecting "
               f"BP3M_* environment could NOT be verified against it (in effect now: "
@@ -142,22 +195,6 @@ def check_env(cfg, stage: str, upstream: str, environ=None) -> list:
         raise SystemExit(f"{stage}: result-affecting BP3M_* environment differs from the {upstream} alignment's record "
                          + '; '.join(f"{k}: recorded {a!r}, now {b!r}" for k, a, b in diff)
                          + " (unset = None).  Run this stage with exactly the alignment's environment.")
-    # 12-24: the alignment switches, by EFFECTIVE value.  A record without them was made before the defaults changed:
-    # the alignment then ran with SWITCH_LEGACY, unless it set a switch explicitly (then listed under 'unknown').
-    re_ = rec.get('effective')
-    if re_ is None:
-        old = {k: str(v).strip().lower() for k, v in (rec.get('unknown') or {}).items() if k in SWITCH_ENV}
-        re_ = {k: old.get(k, SWITCH_LEGACY[k]) for k in SWITCH_LEGACY}
-        if 'BP3M_ADMIT_RETRIAL_IMGCOV' not in old:
-            re_['BP3M_ADMIT_RETRIAL_IMGCOV'] = '0'
-    ce_ = effective_switches(env)
-    sdiff = [(k, re_.get(k), ce_[k]) for k in ALIGN_SWITCHES if re_.get(k) != ce_[k]]
-    if sdiff:
-        raise SystemExit(f"{stage}: solver switch(es) differ from the {upstream} alignment's record: "
-                         + '; '.join(f"{k}: alignment {a!r}, now {b!r}" for k, a, b in sdiff)
-                         + ".  A stage that reuses an alignment must run with the alignment's values; set "
-                         + ' '.join(f"{k}={a}" for k, a, _ in sdiff)
-                         + " for this stage, or make a new alignment with the current defaults.")
     ru = {k: str(v) for k, v in (rec.get('unknown') or {}).items() if k not in SWITCH_ENV}
     cu = {k: str(v) for k, v in env.items() if k.startswith('BP3M_') and not any(k in n for _, n in _CLASSES) and k not in SWITCH_ENV}
     udiff = [k for k in sorted(set(ru) | set(cu)) if ru.get(k) != cu.get(k)]

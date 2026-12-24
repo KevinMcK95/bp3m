@@ -49,24 +49,55 @@ def test_record_holds_effective_values_and_switches_are_not_unknown(capsys):
     assert PV.env_record({})['effective'] == PV.effective_switches({})
 
 
-def test_downstream_stage_must_match_the_alignment():
+def test_downstream_stage_must_match_the_alignment(capsys):
     new = {'bp3m_env': PV.env_record({})}                                   # alignment made with the new defaults
-    assert PV.check_env(new, 'v2', 'v1', {}) == []
-    assert PV.check_env(new, 'pop', 'v1', {'BP3M_POP_ASTROM_IMGCOV': 'off'}) == []     # the pop-fit switch is the stage's own
+    assert PV.check_env(new, 'bp3m-v2', 'v1', {}) == []
+    assert PV.check_env(new, 'bp3m-pop-fit', 'v1', {'BP3M_POP_ASTROM_IMGCOV': 'off'}) == []   # the pop-fit switch is the stage's own
     for env in ({'BP3M_ADMIT_RETRIAL': '0'}, {'BP3M_ASTROM_IMGCOV': 'off'}, {'BP3M_ADMIT_RETRIAL_IMGCOV': '0'}):
         with pytest.raises(SystemExit) as e:
-            PV.check_env(new, 'v2', 'v1', env)
+            PV.check_env(new, 'bp3m-v2', 'v1', env)
         assert 'solver switch' in str(e.value)
-    # an alignment recorded before 12-24 (no 'effective'): it ran with everything off
-    old = {'bp3m_env': {'result_affecting': {}, 'managed': {}, 'stage': {}, 'other': {}, 'unknown': {}}}
-    with pytest.raises(SystemExit) as e:
-        PV.check_env(old, 'v2', 'v1', {})
-    msg = str(e.value)
-    assert 'BP3M_ADMIT_RETRIAL=0' in msg and 'BP3M_ASTROM_IMGCOV=off' in msg and 'BP3M_ADMIT_RETRIAL_IMGCOV=0' in msg
     legacy = {k: PV.SWITCH_LEGACY[k] for k in PV.ALIGN_SWITCHES}
-    assert PV.check_env(old, 'v2', 'v1', legacy) == []
+    # an alignment recorded 11-28 .. 12-24 (no 'effective'), and one from before 11-28 (no 'bp3m_env' at all; audit review 37,
+    # gap 1: every production v1 result): both ran with everything off -> v2 on the new defaults must stop
+    old = {'bp3m_env': {'result_affecting': {}, 'managed': {}, 'stage': {}, 'other': {}, 'unknown': {}}}
+    for cfg in (old, {}, {'pos_err_floor': 0.01}):
+        with pytest.raises(SystemExit) as e:
+            PV.check_env(cfg, 'bp3m-v2', 'v1', {})
+        msg = str(e.value)
+        assert 'BP3M_ADMIT_RETRIAL=0' in msg and 'BP3M_ASTROM_IMGCOV=off' in msg and 'BP3M_ADMIT_RETRIAL_IMGCOV=0' in msg
+        assert PV.check_env(cfg, 'bp3m-v2', 'v1', legacy) == []
     # ... unless that old alignment had set a switch itself (then recorded under 'unknown')
     old1 = {'bp3m_env': {'result_affecting': {}, 'managed': {}, 'stage': {}, 'other': {}, 'unknown': {'BP3M_ADMIT_RETRIAL': '1'}}}
-    assert PV.check_env(old1, 'v2', 'v1', {'BP3M_ADMIT_RETRIAL': '1', 'BP3M_ADMIT_RETRIAL_IMGCOV': '0', 'BP3M_ASTROM_IMGCOV': 'off'}) == []
+    assert PV.check_env(old1, 'bp3m-v2', 'v1', {'BP3M_ADMIT_RETRIAL': '1', 'BP3M_ADMIT_RETRIAL_IMGCOV': '0', 'BP3M_ASTROM_IMGCOV': 'off'}) == []
     with pytest.raises(SystemExit):
-        PV.check_env(old1, 'v2', 'v1', legacy)
+        PV.check_env(old1, 'bp3m-v2', 'v1', legacy)
+    # stages that never solve the alignment again are not stopped: they say so
+    capsys.readouterr()
+    for stage in ('bp3m-pop-fit', 'bp3m-pop-fit-rotation', 'bp3m-cte', 'hst_catalog_crossmatch'):
+        for cfg in (old, {}):
+            assert PV.check_env(cfg, stage, 'v1', {}) == []
+        assert 'NOTE' in capsys.readouterr().out
+
+
+def test_single_image_fits_are_pinned_to_the_old_values():
+    env = {}
+    assert PV.pin_indv_switches(env) == PV.INDV_SWITCHES == {k: PV.SWITCH_LEGACY[k] for k in PV.ALIGN_SWITCHES}
+    assert all(env[k] == v for k, v in PV.INDV_SWITCHES.items())             # set in the environment: workers and record see it
+    assert PV.env_record(env)['effective']['BP3M_ADMIT_RETRIAL'] == '0'
+    with pytest.raises(SystemExit):
+        PV.pin_indv_switches({'BP3M_ADMIT_RETRIAL': '1'})
+    with pytest.raises(SystemExit):
+        PV.pin_indv_switches({'BP3M_ASTROM_IMGCOV': 'noalign'})
+    t = {'BP3M_INDV_SWITCH_TEST': '1'}
+    assert PV.pin_indv_switches(t)['BP3M_ADMIT_RETRIAL'] == '1' and 'BP3M_ADMIT_RETRIAL' not in t
+
+
+def test_recorded_switches_and_indv_mismatch():
+    from bp3m.pipeline.run_alignment import _indv_settings_mismatch
+    want = {'align_switches': dict(PV.INDV_SWITCHES)}
+    assert PV.recorded_align_switches({}) == PV.INDV_SWITCHES and PV.recorded_align_switches(None) == PV.INDV_SWITCHES
+    assert _indv_settings_mismatch({}, want) == ([], [])                                      # no record = old values
+    assert _indv_settings_mismatch({'bp3m_env': PV.env_record(dict(PV.SWITCH_LEGACY))}, want) == ([], [])
+    bad, unv = _indv_settings_mismatch({'bp3m_env': PV.env_record({})}, want)                 # a fit made on the new defaults
+    assert len(bad) == 1 and 'BP3M_ADMIT_RETRIAL' in bad[0] and 'BP3M_ASTROM_IMGCOV' in bad[0] and unv == []

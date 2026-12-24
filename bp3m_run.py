@@ -2335,6 +2335,9 @@ def main():
         from bp3m.pipeline.run_alignment import run_alignment
 
         if args.fit_indv_images_only:
+            # 12-24 (audit review 37): single-image fits keep the alignment switches from before 12-24 (set in the environment
+            # here, before any worker starts) until the new defaults are tested on them
+            _indv_switches = __import__('bp3m.run_provenance', fromlist=['pin_indv_switches']).pin_indv_switches()
             # Discover the filtered image list (mirrors run_alignment's filtering).
             from bp3m.data_loader_flc import load_image_data_flc
             from bp3m.data_loader import build_index_maps
@@ -2544,6 +2547,9 @@ def main():
                 if _cfg.get('gaia_csv_md5') is not None and _cfg['gaia_csv_md5'] != _gaia_md5:
                     return False
                 if _cfg.get('gaia_package_key') != _gaia_pkey:     # 11-20: another model package / none (C4)
+                    return False
+                # 12-24 (audit review 37): a cached fit made with other alignment switches is never reused (no record = old values)
+                if __import__('bp3m.run_provenance', fromlist=['recorded_align_switches']).recorded_align_switches(_cfg) != _indv_switches:
                     return False
                 # 11-28 (A2): the sha256 over every result-affecting _run_kw entry; caches written before it existed keep
                 # the per-key check below, plus the settings those fits could not have had (pos_corr_table / 2p exclusion:
