@@ -133,3 +133,25 @@ def test_unknown_origin_counts_as_placed():
         assert MT.judge_image(a, [m])['state'] == 'unchecked', unknown          # an unknown mate is no reference
         own = _r('jeee02acq', 5.1, 5.0); u = _r('jeee02adq', 5.0, 5.0, placed=unknown)
         r = MT.judge_image(u, [own]); assert r['label'] == 'placed from sibling', unknown
+
+
+# ---- visit-relative brightness in the 'check' branch (audit review 52, mark D-8) ----
+def _rb(image, sx, sy, off, **k):
+    r = _r(image, sx, sy, **k); r['br_offset'] = off; return r
+
+
+def test_check_image_far_from_its_visits_brightness_is_not_trusted():
+    refs = [_rb(f'jfff01a{c}q', 1.4, 11.0, o, n=15, npm=8) for c, o in zip('abcd', (-1.0, -1.5, -1.5, -1.0))]
+    r = MT.judge_image(_rb('jfff01ayq', -236.8, 242.2, 3.8, n=4, npm=3), refs)             # the ddo_190 case: +5 mag relative
+    assert r['state'] == 'not_trusted' and r['basis'] == 'relative brightness'
+    assert MT.judge_image(_rb('jfff01ayq', -236.8, 242.2, 2.5, n=4, npm=3), refs)['state'] == 'check'      # +3.75: inside 4 mag
+    assert MT.judge_image(_rb('jfff01ayq', -236.8, 242.2, 3.8, n=4, npm=3), refs[:1])['state'] == 'check'  # one reference: not judged
+    assert MT.judge_image(_r('jfff01ayq', -236.8, 242.2, n=4, npm=3), refs)['state'] == 'check'            # no offset: not judged
+    assert MT.judge_image(_rb('jfff01ayq', -236.8, 242.2, 3.8, n=4, npm=3), [_r(m['image'], m['sx'], m['sy'], n=15, npm=8) for m in refs])['state'] == 'check'
+
+
+def test_relative_brightness_never_touches_other_branches():
+    refs = [_rb(f'jfff02a{c}q', 5.0, 5.0, 0.0, n=15, npm=8) for c in 'abc']
+    assert MT.judge_image(_rb('jfff02ayq', 5.3, 5.1, 6.0), refs)['state'] == 'trusted'                     # agrees with siblings
+    assert MT.judge_image(_rb('jfff02ayq', 300.0, 5.0, 6.0, n=30, npm=25), refs)['state'] == 'trusted'     # many matches
+    assert MT.judge_image(_rb('jfff02ayq', 300.0, 5.0, 6.0, n=4, npm=3, wcs=G), refs)['basis'] == 'header' # Gaia header: by the header

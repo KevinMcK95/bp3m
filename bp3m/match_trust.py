@@ -42,6 +42,8 @@ LINE_MIN_REF = 3
 LINE_MIN_SPAN = 3.0       # px: below this the visit is not moving and SIBLING_PX has already decided
 LINE_PERP_PX = 1.5
 LINE_STEP_FACTOR = 1.5    # along the line: inside the references' range extended by this many times their largest step
+REL_BRIGHT_MAG = 4.0      # 'check' branch: more than this from the visit's references' median brightness offset -> not_trusted
+REL_BRIGHT_MIN_REF = 2    # ... with at least this many references that have an offset
 STATES = ('trusted', 'not_trusted', 'check', 'unchecked')
 USABLE_AS_REFERENCE = ('trusted',)      # and only without the labels below
 WEAK_LABELS = ('position differs', 'differs from siblings', 'moving pointing', 'placed from sibling')
@@ -95,7 +97,8 @@ def line_test(sx, sy, refs) -> dict:
 
 
 def judge_image(r: dict, mates: list) -> dict:
-    """r and each mate: dict(image, visit, camera, wcs, sx, sy, n, n_gaia_pm, brightness, t, placed).  mates = the other accepted
+    """r and each mate: dict(image, visit, camera, wcs, sx, sy, n, n_gaia_pm, brightness, t, placed, br_offset).
+    br_offset (optional) = the image's brightness value minus its camera+filter reference, mag.  mates = the other accepted
     images of the visit (any order; only those that qualify as references are used)."""
     res = {'image': r.get('image'), 'state': None, 'basis': '', 'label': '', 'why': '', 'n_ref': 0, 'd_ref': None, 'shift': None}
     if r.get('brightness') == 'reject':
@@ -126,6 +129,16 @@ def judge_image(r: dict, mates: list) -> dict:
     lt = line_test(sx, sy, [(m['sx'], m['sy'], m.get('t', np.nan)) for m in refs])
     if lt['on_line']:
         return dict(res, state='trusted', basis='line', label='moving pointing', why=f"{lt['perp']:.1f} px from the visit's line")
+    # Visit-relative brightness (audit review 52, marks D-8 / D-9), ONLY here in the 'check' branch: the image's offset from
+    # its filter's reference against the median offset of the visit's references.  The limit REL_BRIGHT_MAG was chosen by
+    # the audit AFTER seeing the data (9,872 position-confirmed images with fewer than 20 Gaia-motion stars: largest 3.6).
+    off = r.get('br_offset', np.nan); off = float(off) if off is not None else np.nan
+    ro = [float(m['br_offset']) for m in refs if m.get('br_offset') is not None and np.isfinite(float(m['br_offset']))]
+    if int(r.get('n_gaia_pm') or 0) < MANY_STARS and np.isfinite(off) and len(ro) >= REL_BRIGHT_MIN_REF:
+        rel = off - float(np.median(ro))
+        if abs(rel) > REL_BRIGHT_MAG:
+            return dict(res, state='not_trusted', basis='relative brightness',
+                        why=f"{d:.1f} px from the nearest reference and {rel:+.1f} mag from the visit's {len(ro)} reference(s)")
     return dict(res, state='check', why=f"{d:.1f} px from the nearest reference; line test: {lt.get('why')}")
 
 
