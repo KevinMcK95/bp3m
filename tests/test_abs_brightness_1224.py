@@ -234,3 +234,22 @@ def test_red_star_ultraviolet_match_is_kept(monkeypatch):
 
 def test_table_without_scatter_uses_the_fixed_limit(ref):
     assert AB.limit('ACS/WFC', 'F814W', ref) == AB.LIMIT_MAG
+
+
+# ---- mark D-5 (audit review 49): a rejected match is never trusted and never seeds a sibling, in 'record' mode too ----
+def test_rejected_match_is_never_trusted_in_the_group_pass(monkeypatch):
+    from types import SimpleNamespace
+    from bp3m.pipeline import xmatch_groups as XG
+    monkeypatch.delenv(AB.GATE_ENV, raising=False)                  # 'record'
+    F = ('ACS', 'WFC', 'F814W')
+    def mem(name, verdict, n=6):
+        return SimpleNamespace(name=name, ok=True, zp=25.0, n=n, E=None, affine=None, filt=F, rms=0.1,
+                               ids={{'good1': 1, 'good2': 2, 'spike': 999, 'nj': 4}[name], 7}, abs={'verdict': verdict, 'gate': 'record'})
+    g = [mem('good1', 'pass'), mem('good2', 'pass'), mem('spike', 'reject'), mem('nj', 'not_judged')]
+    info = XG.classify(g, {F: 25.0})
+    assert info['spike']['cls'] == 'suspect' and info['spike']['abs_bad'] and not info['spike']['zp_bad'] and not info['spike']['rms_bad']
+    assert info['good1']['cls'] in ('trusted', 'weak') and not info['good1']['abs_bad'] and info['nj']['cls'] in ('trusted', 'weak')
+    ids = XG.master_ids(g, info)
+    assert 999 not in ids and {1, 2, 4, 7} <= ids                   # its own star is out; the others' stars are in
+    old = SimpleNamespace(name='old', ok=True, zp=25.0, n=6, E=None, affine=None, filt=F, rms=0.1, ids=set())       # a member built before 12-24
+    assert XG.classify([old, mem('good1', 'pass')], {F: 25.0})['old']['cls'] in ('trusted', 'weak')

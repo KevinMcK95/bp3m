@@ -183,8 +183,9 @@ class Member:
             self.yr = (float(np.percentile(y[okp], 1)), float(np.percentile(y[okp], 99)))
         self.wcsname = str(fits.getheader(self.flc, 1).get('WCSNAME', ''))
         self.ids, self.trans, self.affine, self.E = set(), None, None, None
-        self.filt = filter_key(self.flc); self.zp = float('nan'); self.rms = float('nan')
+        self.filt = filter_key(self.flc); self.zp = float('nan'); self.rms = float('nan'); self.abs = None
         if self.ok:
+            self.abs = brightness_gate_file(_mf().path(self.root, 'matched'), self.flc)     # 12-24: verdict of the accepted match
             self.zp = matched_zp(_mf().path(self.root, 'matched'))
             m = pd.read_csv(_mf().path(self.root, 'matched'), dtype={'gaia_source_id': np.int64})
             if {'residual_x', 'residual_y'} <= set(m.columns):   # 12-05 fix 6: counted-residual sigma (2p_flagged rows excluded)
@@ -288,7 +289,12 @@ def classify(group: list, zp_ref: dict | None = None) -> dict:
     A success whose zero point (Gaia G - STMAG) is inconsistent with its filter is a suspect
     whatever its siblings say: spurious solutions match faint junk and sit ~10 mag off."""
     zp_ref = zp_ref or {}
-    sane = {m.name: (m.ok and zp_sane(m.zp, zp_ref.get(m.filt), m.n)) for m in group}
+    # 12-24 (audit review 49, mark D-5): a match the absolute-brightness gate rejects is never 'trusted' or 'weak', so it is
+    # never part of a consensus, never a position guess for a visit-mate and never adds to the group's master list -- in
+    # 'record' mode too (the gate's mode only decides whether such a match may be INSTALLED; 100 of the 296 spike matches of
+    # the archive carried the class 'trusted').  Nothing is demoted here: the image keeps its status.
+    abs_bad = {m.name: bool(m.ok and isinstance(getattr(m, 'abs', None), dict) and m.abs.get('verdict') == 'reject') for m in group}
+    sane = {m.name: (m.ok and zp_sane(m.zp, zp_ref.get(m.filt), m.n) and not abs_bad[m.name]) for m in group}
     # 12-05 fix 6 (DR4): a solution whose counted-residual sigma is > GROUP_RMS_FACTOR x the median of its successful siblings
     rms_bad = {}
     from gaia_cross_match.cross_match import audit_fixes_on
@@ -319,7 +325,8 @@ def classify(group: list, zp_ref: dict | None = None) -> dict:
                     cls = 'suspect'
         _rb = rms_bad.get(m.name, False)
         info[m.name] = dict(cls=cls, cons=cons, disagree_px=d, zp=m.zp, zp_ref=zp_ref.get(m.filt),
-                            zp_bad=bool(m.ok and not sane[m.name] and not _rb), rms_bad=_rb,
+                            zp_bad=bool(m.ok and not sane[m.name] and not _rb and not abs_bad[m.name]), rms_bad=_rb,
+                            abs_bad=abs_bad[m.name],
                             rms=(None if not np.isfinite(getattr(m, 'rms', np.nan)) else round(float(m.rms), 4)))
     # a 'weak' member is also suspect when it disagrees with a consistent consensus
     for m in group:
@@ -526,6 +533,12 @@ def _write_status(root: Path, base: dict, path: "Path | None" = None) -> None:
     p.write_text(json.dumps(_clean(base), indent=2, default=str)); _mf().invalidate()
 
 
+def brightness_gate_file(matched_csv, flc) -> dict:
+    """The absolute-brightness verdict of an installed match (used by Member; classify() reads it)."""
+    from bp3m import abs_brightness as _ab
+    return _ab.judge_files(matched_csv, flc)
+
+
 def brightness_gate(tmp: Path, flc) -> dict:
     """12-24 (Kevin's decision 3): the absolute-brightness verdict of a scratch result, asked BEFORE _accept."""
     from bp3m import abs_brightness as _ab
@@ -629,7 +642,7 @@ def run_group_pass(folders: list, gaia_df: pd.DataFrame, match_kwargs: dict, par
                 if i['cls'] in ('failed', 'suspect'):
                     if cons is None:
                         results.setdefault(m.name, dict(cls=i['cls'], result='no trusted sibling', n_before=m.n, n_after=m.n,
-                                                        zp_bad=i.get('zp_bad', False), zp=i.get('zp'), zp_ref=i.get('zp_ref'),
+                                                        zp_bad=i.get('zp_bad', False), abs_bad=i.get('abs_bad', False), zp=i.get('zp'), zp_ref=i.get('zp_ref'),
                                                         rms_bad=i.get('rms_bad', False), rms=i.get('rms')))
                         continue
                     guess, reason = cons[0], f"{i['cls']}: seeded from {cons[2]} sibling(s)"
@@ -685,7 +698,7 @@ def run_group_pass(folders: list, gaia_df: pd.DataFrame, match_kwargs: dict, par
         for k, (root, tmp, n_new, err) in enumerate(sorted(outs), 1):
             m, i, guess, reason, gi, master = ctx[root]; tmp = Path(tmp)
             note = dict(version=GROUP_PASS_VERSION, round=rnd, cls=i['cls'], reason=reason, n_before=m.n, n_after=m.n,
-                        zp_bad=i.get('zp_bad', False), zp=i.get('zp'), zp_ref=i.get('zp_ref'),
+                        zp_bad=i.get('zp_bad', False), abs_bad=i.get('abs_bad', False), zp=i.get('zp'), zp_ref=i.get('zp_ref'),
                         rms_bad=i.get('rms_bad', False), rms=i.get('rms'))
             res = 'rejected'
             if err:
