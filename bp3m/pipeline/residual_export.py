@@ -375,7 +375,7 @@ def _read_part(root, i, key):
     if key == 'images':
         return pd.DataFrame([flatten_record(json.loads((d / IMAGE_FILE).read_text()))])
     f = d / (LABEL_FILE if key == 'stage1' else HDR_FILE)
-    return pd.read_csv(f, dtype={'gaia_id': np.int64}, low_memory=False) if f.exists() else None
+    return pd.read_csv(f, dtype={'gaia_id': np.int64}, low_memory=False, float_precision='round_trip') if f.exists() else None    # 12-24: exact values (see consolidate_field)
 
 
 def _stream_table(root, redo, key, sel, tmp):
@@ -462,7 +462,10 @@ def consolidate_field(field_name: str, data_root, indv_root=None, log=print, out
         parts = []
         if keep:
             try:
-                old = pd.read_csv(out / fname, dtype={'gaia_id': np.int64} if key != 'images' else None, low_memory=False)
+                # 12-24 (audit mark M2, trial 1381w): float_precision='round_trip'.  The default (fast) parser moved some
+                # carried-over values by one unit in the last place on EVERY incremental consolidation.
+                old = pd.read_csv(out / fname, dtype={'gaia_id': np.int64} if key != 'images' else None, low_memory=False,
+                                  float_precision='round_trip')
             except pd.errors.EmptyDataError:
                 # a previous consolidation with zero rows (e.g. no header-frame rows in a 3-star field) leaves an
                 # empty gzip; nothing to carry over (2026-10-06: 12 fields failed here on every backlog pass)
@@ -476,7 +479,7 @@ def consolidate_field(field_name: str, data_root, indv_root=None, log=print, out
             else:
                 f = d / (LABEL_FILE if key == 'stage1' else HDR_FILE)
                 if f.exists():
-                    parts.append(pd.read_csv(f, dtype={'gaia_id': np.int64}, low_memory=False))
+                    parts.append(pd.read_csv(f, dtype={'gaia_id': np.int64}, low_memory=False, float_precision='round_trip'))
         df = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
         if len(df) and sel is not None:
             df['in_selection'] = df['image'].astype(str).isin(sel)
