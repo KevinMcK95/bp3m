@@ -694,6 +694,54 @@ def resolve_pos_corr_model_popfit(v1_cfg, cli_value, upstream):
     return cli
 
 
+POP_ASTROM_IMGCOV_MODES = ('off', 'noalign', 'all')
+
+
+def _pop_astrom_imgcov_mode():
+    """12-24 (audit POP-05): BP3M_POP_ASTROM_IMGCOV = off (default, unchanged numbers) | noalign | all.
+
+    Astrometry-only detections (use_for_astrom and not use_for_fit) enter the star equations with the image transformation
+    taken as known.  'noalign': for an image with NO alignment detection the covariance of each such detection gains
+    X C_r X^T, C_r = (image prior + nothing)^-1, so an image held only by a wide prior stops informing its stars (weight
+    ~ 0) while an image held by a tight prior (Euclid) keeps them.  'all': the same term for every image, with
+    C_r = (prior + the image's own alignment detections)^-1 (experimental: detections of one image are treated as
+    independent, and the final K-based star covariance counts the image term again).  Sibling couplings are not in C_r
+    (C_r is then too wide, never too narrow)."""
+    m = (os.environ.get('BP3M_POP_ASTROM_IMGCOV', 'off') or 'off').strip().lower()
+    if m not in POP_ASTROM_IMGCOV_MODES:
+        raise ValueError(f"BP3M_POP_ASTROM_IMGCOV={m!r}: expected one of {POP_ASTROM_IMGCOV_MODES}")
+    return m
+
+
+def _image_r_cov(H_j):
+    """Covariance of one image's parameters from its information matrix; a direction with no information gets a huge
+    variance (never zero).  Jacobi-scaled first: offsets (mas) and linear terms differ by ~16 decades."""
+    H_j = np.asarray(H_j, float)
+    dg = np.diag(H_j).copy()
+    sc = np.where(dg > 0, 1.0 / np.sqrt(np.where(dg > 0, dg, 1.0)), 1.0)
+    w, V = np.linalg.eigh(H_j * sc[:, None] * sc[None, :])
+    var = np.where(w > 1e-10, 1.0 / np.where(w > 1e-10, w, 1.0), 1e30)
+    return (V * var[None, :]) @ V.T * sc[:, None] * sc[None, :]
+
+
+def no_align_images(solver, image_names):
+    """Images with zero alignment detections but astrometry-only detections (audit POP-05): [(image, n_astrom_only,
+    prior sigma of the two offsets)].  Reported by every population fit, whatever BP3M_POP_ASTROM_IMGCOV says."""
+    out = []
+    for img in image_names:
+        d = solver._img_data.get(img)
+        if d is None:
+            continue
+        uf = np.asarray(d['use_for_fit'], bool)
+        ua = np.asarray(d.get('use_for_astrom', uf), bool)
+        n_ast = int((ua & ~uf).sum())
+        if uf.any() or n_ast == 0:
+            continue
+        C = _image_r_cov(d['C_r_prior_inv'])
+        out.append((img, n_ast, float(np.sqrt(C[4, 4])), float(np.sqrt(C[5, 5]))))
+    return out
+
+
 def _joint_solve_pop(
     solver,
     image_names: list[str],
@@ -825,6 +873,8 @@ def _joint_solve_pop(
     # ── Per-image accumulation ─────────────────────────────────────────────────
     K_img       = {}
     XCs_xresid  = {}
+    _imgcov     = _pop_astrom_imgcov_mode()
+    _imgcov_rec = {}      # image -> (n astrometry-only, n alignment, weight kept); left on the solver for the writer
     H_rr_block  = np.zeros((n_r, n_r))
     active_glob = np.zeros(n_stars, dtype=bool)
 
@@ -852,6 +902,18 @@ def _joint_solve_pop(
 
         Cs     = solver._compute_Cs(img, r_j)
         Cs_inv = np.linalg.inv(Cs)
+        _ast_only = use_any & ~use_fit
+        if _imgcov != 'off' and _ast_only.any() and (_imgcov == 'all' or not use_fit.any()):
+            # audit POP-05: the image's own uncertainty enters its astrometry-only detections (see _pop_astrom_imgcov_mode)
+            _Hj = np.array(d['C_r_prior_inv'], float)
+            if use_fit.any():
+                _Hj = _Hj + np.einsum('nki,nkl,nlj->ij', X[use_fit], Cs_inv[use_fit], X[use_fit])
+            _Crj = _image_r_cov(_Hj)
+            _t0 = float(np.trace(Cs_inv[_ast_only], axis1=1, axis2=2).sum())
+            _Cs_a = Cs[_ast_only] + np.einsum('nki,ij,nlj->nkl', X[_ast_only], _Crj, X[_ast_only])
+            Cs_inv = Cs_inv.copy(); Cs_inv[_ast_only] = np.linalg.inv(_Cs_a)
+            _t1 = float(np.trace(Cs_inv[_ast_only], axis1=1, axis2=2).sum())
+            _imgcov_rec[img] = (int(_ast_only.sum()), int(use_fit.sum()), _t1 / _t0 if _t0 > 0 else float('nan'))
         if z_weights is not None:
             _z = z_weights.get(img)
             if _z is not None:
@@ -886,6 +948,10 @@ def _joint_solve_pop(
             XCs_xresid[img] = np.einsum('nki,nkl,nl->ni',
                                          X[use_fit], Cs_inv[use_fit], x_resid[use_fit])
 
+    try:
+        solver._pop_astrom_imgcov = {'mode': _imgcov, 'images': _imgcov_rec}
+    except AttributeError:
+        pass
     # ── Stellar posteriors ────────────────────────────────────────────────────
     C_vT = np.zeros_like(H_vv)
     # Compute C_vT for every star whose H_vv is non-degenerate.
@@ -3751,6 +3817,15 @@ def run_pop_fit(
         _use_any = _d['use_for_fit'] | _d.get('use_for_astrom', _d['use_for_fit'])
         np.add.at(solver.gaia_n_hst_used, _d['sidx'][_use_any], 1)
 
+    # 12-24 (audit POP-05): images with no alignment detection whose astrometry-only detections still inform stars
+    _na0 = no_align_images(solver, image_names)
+    if _na0:
+        print(f"  WARNING (POP-05): {len(_na0)} image(s) have NO alignment detection but "
+              f"{sum(t[1] for t in _na0)} astrometry-only detection(s); BP3M_POP_ASTROM_IMGCOV={_pop_astrom_imgcov_mode()}"
+              + (" -> they enter the star equations as if the image offset were known" if _pop_astrom_imgcov_mode() == 'off' else ""))
+        for _t in _na0[:20]:
+            print(f"    {_t[0]}: {_t[1]} detection(s), offset prior sigma {_t[2]:.3g} / {_t[3]:.3g} mas")
+
     # ── Shared parallax zero-point offset (user 2026-10-20) ─────────────────────
     # Pinning every member's parallax to the literature value ignores a local Gaia parallax zero-point; through each
     # star's PM-parallax covariance the pull toward plx_pop can drag mu_pop along.  With --fit_plx_offset the member
@@ -4775,6 +4850,19 @@ def run_pop_fit(
             _cons['note'] = f'consistency check failed: {_e}'
         mu_result['mu_pop_prior_joint'] = {'m_mu': [float(v) for v in _JPRIOR['m_mu']], 'modes_file': solver.gaia_modes.path, 'consistency': _cons,
                                            'note': 'joint (mu, z) prior from the masked Gaia-only export (handoff M4.3); P_mm replaced the LVD prior'}
+    # 12-24 (audit POP-05): always written
+    _na1 = no_align_images(solver, image_names)
+    _ic = getattr(solver, '_pop_astrom_imgcov', None) or {'mode': _pop_astrom_imgcov_mode(), 'images': {}}
+    mu_result['astrom_only_image_cov'] = {
+        'mode': _ic['mode'], 'n_images_no_align': len(_na1), 'n_astrom_only_det_in_no_align_images': int(sum(t[1] for t in _na1)),
+        'images_no_align': [{'image': t[0], 'n_astrom_only': t[1], 'prior_sigma_offset_mas': [t[2], t[3]]} for t in _na1],
+        'n_images_reweighted': len(_ic['images']),
+        'n_det_weight_below_half': int(sum(v[0] for v in _ic['images'].values() if not v[2] > 0.5)),
+        'reweighted': {k: {'n_astrom_only': v[0], 'n_align': v[1], 'weight_kept': v[2]} for k, v in _ic['images'].items()},
+        'note': 'audit POP-05; mode off = astrometry-only detections enter the star equations with the image taken as known; '
+                'the last solve of the run is recorded'}
+    if _na1:
+        print(f"  POP-05: {len(_na1)} image(s) without alignment detections at the end of the fit (mode {_ic['mode']})")
     with open(output_pfr / 'mu_pop.json', 'w') as _f:
         json.dump(mu_result, _f, indent=2)
 
