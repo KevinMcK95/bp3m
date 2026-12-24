@@ -754,7 +754,7 @@ def inject_qso_anchors(solver, star_id_to_idx, anchor_paths, out_dir, stage='ali
 # ── Prior fallback ───────────────────────────────────────────────────────────
 
 def _apply_prior_fallback(v_cov_full, v_mean, C_prior_arr, v_prior_arr,
-                          failed_prior_test=None):
+                          failed_prior_test=None, reason_out=None):
     """Return (v_cov_full, v_mean) with prior fallback applied in-place on copies.
 
     Stars get their posterior replaced with the prior when any of:
@@ -783,6 +783,14 @@ def _apply_prior_fallback(v_cov_full, v_mean, C_prior_arr, v_prior_arr,
     # Stars that failed the Gaia-prior chi2 test — posterior inconsistent with prior
     if failed_prior_test is not None:
         use_prior |= failed_prior_test
+
+    if reason_out is not None:
+        # 12-24 (audit POP-05 / LV-1): why a row is the prior.  Bits: 1 = 5D determinant (posterior not tighter than the
+        # prior), 2 = PM-block determinant, 4 = failed the Gaia-prior chi2 test.  Output only.
+        _r = ((sign_post > 0) & (sign_prior > 0) & (logdet_post > logdet_prior)).astype(np.int64) + 2 * use_prior_pm.astype(np.int64)
+        if failed_prior_test is not None:
+            _r = _r + 4 * np.asarray(failed_prior_test, bool).astype(np.int64)
+        reason_out['reason'] = _r
 
     if use_prior.any():
         v_cov_full[use_prior] = C_prior_arr[use_prior]
@@ -1222,9 +1230,10 @@ def _save_results(output_dir, solver, images, gaia_catalog, image_names,
         run_config = {**(run_config or {}), 'astrom_test3': True, 'astrom_test3_n_det_eligible': _t3_elig,
                       'astrom_test3_n_det_removed': _t3_rem, 'astrom_test3_n_star_fail': int(_hst_fail.sum())}
         _failed_prior = _failed_prior | _hst_fail
+    _fb_reason = {}
     v_cov_full, v_mean, _used_prior = _apply_prior_fallback(
         v_cov + C_vT, v_mean, solver.C_prior, solver.v_prior,
-        failed_prior_test=_failed_prior)
+        failed_prior_test=_failed_prior, reason_out=_fb_reason)
 
     # 1. Image transformation parameters
     rows = []
@@ -1325,6 +1334,7 @@ def _save_results(output_dir, solver, images, gaia_catalog, image_names,
         g[_FAILC] = _hst_fail
         g['ok_star'] = g['ok_star'].to_numpy(bool) & ~_hst_fail & ~g['hst_all_rejected'].to_numpy(bool)
     g['prior_fallback']        = _used_prior
+    g['prior_fallback_reason'] = _fb_reason['reason']   # 12-24: bits 1 = 5D determinant, 2 = PM determinant, 4 = failed prior / HST test; 0 = fitted
     g['delta_racosdec_bp3m'] = v_mean[:, 0]
     g['delta_dec_bp3m']      = v_mean[:, 1]
     g['pmra_bp3m']           = v_mean[:, 2]
