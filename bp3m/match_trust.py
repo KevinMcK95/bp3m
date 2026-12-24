@@ -10,9 +10,13 @@ processed (mark D-4).  Nothing here changes a match: the result is a label.
           beyond, fewer than MANY_STARS stars with Gaia motions                            -> 'not_trusted'
           beyond, MANY_STARS or more                                                       -> 'trusted', label 'position differs'
      b. Older header: REFERENCES = images of the same visit, camera and WCSNAME that pass brightness with at least
-        REF_MIN_PM stars with Gaia motions (a property of each image alone; the image itself excluded).
+        REF_MIN_PM stars with Gaia motions AND were found by their OWN search (a property of each image alone; the image
+        itself excluded).  An image that was PLACED from a guess (installed by the visit-group pass, the seeded retry, the
+        drift search or the sibling way back: input 'placed') was searched for at a sibling's position and must agree with
+        it by construction, so it is never a reference (audit review 50, marks D-6 / D-7).
           no reference                                                                     -> 'unchecked'
-          nearest reference within SIBLING_PX                                              -> 'trusted'  (basis 'siblings')
+          nearest reference within SIBLING_PX, image found by its own search               -> 'trusted'  (basis 'siblings')
+          nearest reference within SIBLING_PX, image itself placed                         -> 'trusted', label 'placed from sibling'
           MANY_MATCHES or more matches                                                     -> 'trusted', label 'differs from siblings'
           the visit's pointing moves along one line and the image lies on it (line_test)   -> 'trusted', label 'moving pointing'
           otherwise                                                                        -> 'check'    (never a veto)
@@ -40,7 +44,7 @@ LINE_PERP_PX = 1.5
 LINE_STEP_FACTOR = 1.5    # along the line: inside the references' range extended by this many times their largest step
 STATES = ('trusted', 'not_trusted', 'check', 'unchecked')
 USABLE_AS_REFERENCE = ('trusted',)      # and only without the labels below
-WEAK_LABELS = ('position differs', 'differs from siblings', 'moving pointing')
+WEAK_LABELS = ('position differs', 'differs from siblings', 'moving pointing', 'placed from sibling')
 
 
 def gaia_header(wcsname) -> bool:
@@ -48,7 +52,7 @@ def gaia_header(wcsname) -> bool:
 
 
 def _is_reference(r) -> bool:
-    return (r.get('brightness') == 'pass' and int(r.get('n_gaia_pm') or 0) >= REF_MIN_PM
+    return (r.get('brightness') == 'pass' and int(r.get('n_gaia_pm') or 0) >= REF_MIN_PM and not bool(r.get('placed'))
             and np.isfinite(r.get('sx', np.nan)) and np.isfinite(r.get('sy', np.nan)))
 
 
@@ -78,7 +82,7 @@ def line_test(sx, sy, refs) -> dict:
 
 
 def judge_image(r: dict, mates: list) -> dict:
-    """r and each mate: dict(image, visit, camera, wcs, sx, sy, n, n_gaia_pm, brightness, t).  mates = the other accepted
+    """r and each mate: dict(image, visit, camera, wcs, sx, sy, n, n_gaia_pm, brightness, t, placed).  mates = the other accepted
     images of the visit (any order; only those that qualify as references are used)."""
     res = {'image': r.get('image'), 'state': None, 'basis': '', 'label': '', 'why': '', 'n_ref': 0, 'd_ref': None, 'shift': None}
     if r.get('brightness') == 'reject':
@@ -100,6 +104,9 @@ def judge_image(r: dict, mates: list) -> dict:
         return dict(res, state='unchecked', why='no reference image in the visit')
     d = min(float(np.hypot(m['sx'] - sx, m['sy'] - sy)) for m in refs); res['d_ref'] = d
     if d <= SIBLING_PX:
+        if bool(r.get('placed')):
+            return dict(res, state='trusted', basis='siblings', label='placed from sibling',
+                        why='found at a position guessed from a visit-mate; agrees with an image found by its own search')
         return dict(res, state='trusted', basis='siblings')
     if int(r.get('n') or 0) >= MANY_MATCHES:
         return dict(res, state='trusted', basis='matches', label='differs from siblings', why=f'{d:.1f} px from the nearest reference')

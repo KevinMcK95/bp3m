@@ -6,9 +6,9 @@ from bp3m import match_trust as MT
 G = 'IDC_2731450pi-FIT_IMG_GAIAeDR3'; O = 'IDC_4bb1536mj-GSC240'
 
 
-def _r(image, sx, sy, n=6, npm=5, br='pass', wcs=O, t=None):
+def _r(image, sx, sy, n=6, npm=5, br='pass', wcs=O, t=None, placed=False):
     return dict(image=image, visit=image[:6], camera=image[0], wcs=wcs, sx=sx, sy=sy, n=n, n_gaia_pm=npm, brightness=br,
-                t=float('nan') if t is None else t)
+                t=float('nan') if t is None else t, placed=placed)
 
 
 def test_brightness_reject_is_never_trusted_even_on_a_perfect_position():
@@ -86,3 +86,32 @@ def test_result_does_not_depend_on_the_order_of_images():
     for seed in range(5):
         q = rows[:]; random.Random(seed).shuffle(q)
         assert MT.judge_field(q) == a
+
+
+# ---- agreement by construction (audit review 50, mark D-6) ----
+def test_two_wrong_matches_one_seeded_from_the_other_are_not_trusted():
+    """A wrong match of normal brightness found by its own search, and a visit-mate placed at its position by the group
+    pass: they agree to 2 px by construction.  Neither may come out as plain 'trusted'."""
+    a = _r('jddd01aaq', 120.0, -40.0, n=6, npm=5)                       # own search (wrong, but nothing here can know)
+    b = _r('jddd01abq', 120.6, -40.3, n=6, npm=5, placed=True)          # placed from a
+    res = MT.judge_field([a, b])
+    assert res['jddd01aaq']['state'] == 'unchecked'                     # its only mate was placed: no reference
+    assert res['jddd01abq']['state'] == 'trusted' and res['jddd01abq']['label'] == 'placed from sibling'
+    assert not MT.usable(res['jddd01abq'])['gdc_labels'] and not MT.usable(res['jddd01abq'])['reference_or_guess']
+    assert not MT.usable(res['jddd01aaq'])['gdc_labels']                # so neither feeds labels or guides another image
+
+
+def test_placed_images_cannot_vouch_for_each_other():
+    c = _r('jddd02aaq', 5.0, 5.0, placed=True); d = _r('jddd02abq', 5.2, 5.1, placed=True)
+    res = MT.judge_field([c, d])
+    assert res['jddd02aaq']['state'] == 'unchecked' and res['jddd02abq']['state'] == 'unchecked'
+
+
+def test_placed_image_with_a_gaia_header_is_judged_by_the_header():
+    r = MT.judge_image(_r('jddd03aaq', 0.5, 0.2, wcs=G, placed=True), [])
+    assert r['state'] == 'trusted' and r['basis'] == 'header' and r['label'] == ''       # the header is independent evidence
+
+
+def test_own_search_image_with_own_search_reference_is_unchanged():
+    r = MT.judge_image(_r('jddd04aaq', 5.0, 5.0), [_r('jddd04abq', 5.3, 5.2), _r('jddd04acq', 5.1, 5.0, placed=True)])
+    assert r['state'] == 'trusted' and r['label'] == '' and r['n_ref'] == 1                # the placed mate is not counted
