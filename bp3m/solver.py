@@ -388,6 +388,29 @@ def _gate_thresh(thresh, p50, df, floor,
     return float(thresh), False, False
 
 
+
+ASTROM_IMGCOV_MODES = ('off', 'noalign')
+
+
+def astrom_imgcov_mode():
+    """12-24 (audit POP-05, v1/v2): BP3M_ASTROM_IMGCOV = off (default, numbers unchanged) | noalign."""
+    m = (os.environ.get('BP3M_ASTROM_IMGCOV', 'off') or 'off').strip().lower()
+    if m not in ASTROM_IMGCOV_MODES:
+        raise ValueError(f"BP3M_ASTROM_IMGCOV={m!r}: expected one of {ASTROM_IMGCOV_MODES}")
+    return m
+
+
+def astrom_image_r_cov(H_j):
+    """Covariance of one image's parameters from its information matrix; a direction with no information gets a huge
+    variance (never zero).  Jacobi-scaled first: offsets (mas) and linear terms differ by ~16 decades."""
+    H_j = np.asarray(H_j, float)
+    dg = np.diag(H_j).copy()
+    sc = np.where(dg > 0, 1.0 / np.sqrt(np.where(dg > 0, dg, 1.0)), 1.0)
+    w, V = np.linalg.eigh(H_j * sc[:, None] * sc[None, :])
+    var = np.where(w > 1e-10, 1.0 / np.where(w > 1e-10, w, 1.0), 1e30)
+    return (V * var[None, :]) @ V.T * sc[:, None] * sc[None, :]
+
+
 class BP3MSolver:
     """
     Simultaneous HST-Gaia astrometric alignment and stellar PM/parallax update.
@@ -2016,6 +2039,9 @@ class BP3MSolver:
 
         K_img = {}
         XCs_xresid = {}
+        _imgcov_noalign = astrom_imgcov_mode() == 'noalign'
+        _imgcov_rec = {}
+        self._astrom_imgcov = {'mode': 'noalign' if _imgcov_noalign else 'off', 'images': _imgcov_rec}
 
         for j_idx, img in enumerate(self.image_names):
             d = self._img_data[img]
@@ -2058,6 +2084,17 @@ class BP3MSolver:
 
             Cs     = self._compute_Cs(img, r_j)   # (n, 2, 2)
             Cs_inv = np.linalg.inv(Cs)
+
+            # 12-24 (audit POP-05, v1/v2 part; opt-in BP3M_ASTROM_IMGCOV=noalign): an image with NO alignment detection
+            # (never aligned, or demoted with a frozen r) has its transformation known only to its prior, so each of its
+            # astrometry-only detections gains X C_prior X^T: a wide prior gives weight ~ 0, a tight one keeps the detection.
+            # Star equations only (a, C_vT, K follow); the residual tests keep the measurement covariance.  off: unchanged.
+            if _imgcov_noalign and not dropped and use_any.any() and not use_align.any():
+                _Xn = d["X_mat"][use_any]
+                _Cs_a = Cs[use_any] + np.einsum('nki,ij,nlj->nkl', _Xn, astrom_image_r_cov(d["C_r_prior_inv"]), _Xn)
+                _t0 = float(np.trace(Cs_inv[use_any], axis1=1, axis2=2).sum())
+                Cs_inv = Cs_inv.copy(); Cs_inv[use_any] = np.linalg.inv(_Cs_a)
+                _imgcov_rec[img] = (int(use_any.sum()), float(np.trace(Cs_inv[use_any], axis1=1, axis2=2).sum()) / _t0 if _t0 > 0 else float('nan'))
 
             if z_weights is not None:
                 Cs_inv = Cs_inv * z[:, None, None]
