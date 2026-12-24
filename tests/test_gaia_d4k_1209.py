@@ -271,7 +271,7 @@ def test_propagate_full_5d(dr4, tmp_path):
 
 # ── 3. field modes + the smoke field ───────────────────────────────────────────────────────────────────────────────────────────
 @pytest.mark.skipif(not Path(str(SMOKE)[:-4] + '_d4kin_v2.parquet').is_file(), reason='smoke field sidecar not built')
-def test_smoke_field_copy_and_modes(dr4):
+def test_smoke_field_copy_and_modes(dr4, monkeypatch):
     D = dr4
     c = D.build_copy(SMOKE)
     meta = json.loads(Path(str(c) + '.json').read_text())
@@ -288,6 +288,7 @@ def test_smoke_field_copy_and_modes(dr4):
     assert set(z['source_id'].tolist()) == set(sid.source_id[sid.d4k_status == 'd4k'].tolist())
     from bp3m.gaia_model import FieldModes, set_current, current
     from dataclasses import replace
+    monkeypatch.setenv('BP3M_GAIA_MODEL', os.environ.get('BP3M_GAIA_MODEL', ''))   # 12-24: set_current writes os.environ; without this the model leaked into later tests
     set_current(replace(current(), floor='modes', modes=str(mp)))
     assert current().is_d4k and current().floor == 'modes'
 

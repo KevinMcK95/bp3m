@@ -8,6 +8,13 @@ from tests import test_sibling_paths as TSP
 TH5, TH2, THD = 15.1, 9.2, 11.1
 
 
+@pytest.fixture(autouse=True)
+def _retrial_alone(monkeypatch):
+    """12-24: these tests call the trial directly, without an image covariance: the retrial ALONE, whatever the defaults are
+    (the image term is tested in test_trial_image_term, which sets it)."""
+    monkeypatch.setenv('BP3M_ADMIT_RETRIAL', '1'); monkeypatch.setenv('BP3M_ADMIT_RETRIAL_IMGCOV', '0')
+
+
 def _setup(seed=5):
     s = TSP._prep_v1(TSP._problem(seed, n_star=40, sig=0.05)); s._sib_groups = []
     ns = s.n_stars
