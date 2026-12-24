@@ -51,8 +51,21 @@ def gaia_header(wcsname) -> bool:
     return 'GAIA' in str(wcsname or '').upper()
 
 
+def _placed(r) -> bool:
+    """Was the image placed from a guess?  The key is REQUIRED (audit review 51): a caller that forgot it would silently
+    reopen the 'agreement by construction' hole, so a missing key is an error.  True / False are taken as given; anything
+    else (None, NaN, 'unknown', '') means the origin is not known and counts as PLACED."""
+    if 'placed' not in r:
+        raise KeyError(f"match_trust: the row of {r.get('image')!r} has no 'placed' key (True: found at a position guessed "
+                       f"from another image; False: found by its own search; None: unknown, treated as placed)")
+    v = r['placed']
+    if isinstance(v, (bool, np.bool_)):
+        return bool(v)
+    return True
+
+
 def _is_reference(r) -> bool:
-    return (r.get('brightness') == 'pass' and int(r.get('n_gaia_pm') or 0) >= REF_MIN_PM and not bool(r.get('placed'))
+    return (r.get('brightness') == 'pass' and int(r.get('n_gaia_pm') or 0) >= REF_MIN_PM and not _placed(r)
             and np.isfinite(r.get('sx', np.nan)) and np.isfinite(r.get('sy', np.nan)))
 
 
@@ -104,7 +117,7 @@ def judge_image(r: dict, mates: list) -> dict:
         return dict(res, state='unchecked', why='no reference image in the visit')
     d = min(float(np.hypot(m['sx'] - sx, m['sy'] - sy)) for m in refs); res['d_ref'] = d
     if d <= SIBLING_PX:
-        if bool(r.get('placed')):
+        if _placed(r):
             return dict(res, state='trusted', basis='siblings', label='placed from sibling',
                         why='found at a position guessed from a visit-mate; agrees with an image found by its own search')
         return dict(res, state='trusted', basis='siblings')

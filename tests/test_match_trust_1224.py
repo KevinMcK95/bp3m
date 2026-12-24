@@ -115,3 +115,21 @@ def test_placed_image_with_a_gaia_header_is_judged_by_the_header():
 def test_own_search_image_with_own_search_reference_is_unchanged():
     r = MT.judge_image(_r('jddd04aaq', 5.0, 5.0), [_r('jddd04abq', 5.3, 5.2), _r('jddd04acq', 5.1, 5.0, placed=True)])
     assert r['state'] == 'trusted' and r['label'] == '' and r['n_ref'] == 1                # the placed mate is not counted
+
+
+# ---- the 'placed' key is required (audit review 51) ----
+def test_a_row_without_the_placed_key_is_an_error():
+    import pytest
+    a = _r('jeee01aaq', 5.0, 5.0); b = _r('jeee01abq', 5.2, 5.1); del b['placed']
+    with pytest.raises(KeyError, match='placed'):
+        MT.judge_image(a, [b])                                   # the mate lacks it
+    with pytest.raises(KeyError, match='placed'):
+        MT.judge_image(b, [a])                                   # the image itself lacks it
+
+
+def test_unknown_origin_counts_as_placed():
+    for unknown in (None, float('nan'), 'unknown', '', 0, 1):    # only real booleans are taken as given
+        a = _r('jeee02aaq', 5.0, 5.0); m = _r('jeee02abq', 5.2, 5.1, placed=unknown)
+        assert MT.judge_image(a, [m])['state'] == 'unchecked', unknown          # an unknown mate is no reference
+        own = _r('jeee02acq', 5.1, 5.0); u = _r('jeee02adq', 5.0, 5.0, placed=unknown)
+        r = MT.judge_image(u, [own]); assert r['label'] == 'placed from sibling', unknown
