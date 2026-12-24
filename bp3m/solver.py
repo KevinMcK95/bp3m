@@ -549,6 +549,21 @@ def param_settle_tol(environ=None):
     return t
 
 
+def param_stop_decision(move, tol, state):
+    """BP3M_PARAM_SETTLE, decided AFTER the solve (audit review 46).  Called only when one of the Phase B stops wants to
+    end the loop and the solve under the current masks and error factors has just been made; move = largest image-
+    parameter move of that solve in sigma.  state = [best move so far, calls since it improved], updated in place.
+    Returns 'stop' (move <= tol or not finite: the solve just made is the settled one), 'stalled' (above tol and not
+    improved for ALPHA_SETTLE_PATIENCE such calls: end, recorded) or 'go' (above tol: the loop goes on)."""
+    if not np.isfinite(move) or move <= tol:
+        return 'stop'
+    if move < state[0] - 1e-12:
+        state[0], state[1] = float(move), 0
+    else:
+        state[1] += 1
+    return 'stalled' if state[1] >= ALPHA_SETTLE_PATIENCE else 'go'
+
+
 def param_move(r_old, r_new, C_r, n_images, n_r, names):
     """(largest |r_new - r_old| / sigma over the image parameters, image name, parameter index); sigma from the diagonal
     of C_r of the NEW solve.  Parameters with a zero or non-finite error are left out.  (nan, None, None) if none."""
@@ -3200,7 +3215,7 @@ class BP3MSolver:
             _phase_b_start = None
             _min_phase_b = min_phase_b()
             _alpha_tol = alpha_settle_tol(); _alpha_track = {}
-            _param_tol = param_settle_tol(); _pm_last = [float('nan'), None]; _pm_best = [float('inf')]; _pm_since = [0]
+            _param_tol = param_settle_tol(); _pm_state = [float('inf'), 0]; _want_stop = None; self.fit_stop = None
             # Each phase gets the FULL n_iter budget (per CLI --n_bp3m_iter).
             _n_iter_loop = (2 * n_iter) if not _alpha_phase_active else n_iter
             if not _alpha_phase_active:
@@ -3437,24 +3452,13 @@ class BP3MSolver:
                         _stable_124 = False; _n_tol_stable = 0
                     # 12-24 (audit review 44, opt-in): BP3M_ALPHA_SETTLE = tol.  alpha is cumulative (alpha_prev * alpha_raw),
                     # so alpha_raw is the correction still missing when this iteration began; 1 = settled.  No stop while an
-                    # image with 1 < alpha < cap has |alpha_raw - 1| >= tol, unless it has gone ALPHA_SETTLE_PATIENCE
-                    # iterations without improving (named).  Images at alpha = 1 or at the cap are exempt.
-                    # 12-24 (audit review 45, opt-in): BP3M_PARAM_SETTLE = tol: no stop while the image parameters moved by
-                    # more than tol of their error between the last two solves, unless that number has not improved for
-                    # ALPHA_SETTLE_PATIENCE iterations (large fields with test-3 flicker still end; the budget is unchanged).
-                    if _param_tol is not None and _phase_b_start is not None and np.isfinite(_pm_last[0]):
-                        if _pm_last[0] < _pm_best[0] - 1e-12:
-                            _pm_best[0], _pm_since[0] = _pm_last[0], 0
-                        else:
-                            _pm_since[0] += 1
-                        if _pm_last[0] > _param_tol:
-                            if _pm_since[0] >= ALPHA_SETTLE_PATIENCE:
-                                print(f"  BP3M_PARAM_SETTLE={_param_tol:g}: image move {_pm_last[0]:.3f} sigma ({_pm_last[1]}) not "
-                                      f"improving for {ALPHA_SETTLE_PATIENCE} iterations (best {_pm_best[0]:.3f}) — not waited for.")
-                            else:
-                                print(f"  BP3M_PARAM_SETTLE={_param_tol:g}: image move {_pm_last[0]:.3f} sigma ({_pm_last[1]}) "
-                                      f"— no stop considered.")
-                                _stable_124 = False; _n_tol_stable = 0
+                    # image's APPLIED factor changed by tol or more in this update (|alpha_now / alpha_before - 1|; audit
+                    # review 45, no exemption), unless it has gone ALPHA_SETTLE_PATIENCE iterations without improving (named).
+                    # 12-24 (audit review 46, opt-in): BP3M_PARAM_SETTLE = tol is decided AFTER the solve (below the loop body):
+                    # with it set, a stop below does not end the loop here; it is noted in _want_stop, the solve under the
+                    # current masks and error factors is made, and the loop ends only if that solve moved the image
+                    # parameters by <= tol of their error (param_stop_decision).  Deciding before the solve tested the
+                    # previous solve, which in the first Phase B iteration was still made without the error factor.
                     if _alpha_tol is not None and _phase_b_start is not None:
                         _uns, _stalled = alpha_unsettled(clip_info, inflate_alpha_max, _alpha_tol, _alpha_track)
                         if _stalled:
@@ -3466,7 +3470,9 @@ class BP3MSolver:
                             _stable_124 = False; _n_tol_stable = 0
                     if _stable_124 and _n_chg5 == 0 and it_outer >= min_outer:
                         print(f"  Tests 1-4 stable (5p) — stopping.")
-                        break
+                        if _param_tol is None:
+                            break
+                        _want_stop = 'Tests 1-4 stable'
                     # Re-admissions-only stop (prototype rule): no new
                     # rejections means no contamination is being removed;
                     # a small set of re-admissions is consistent-by-
@@ -3474,20 +3480,24 @@ class BP3MSolver:
                     # error bars. Fires immediately (no persistence needed).
                     _readmit_tol = max(_mask_tol,
                                        int(round(0.005 * _n_det_tot)))
-                    if (_stable_124 and it_outer >= min_outer
+                    if (_want_stop is None and _stable_124 and it_outer >= min_outer
                             and _n_new_rej == 0
                             and 0 < _n_readmit <= _readmit_tol):
                         print(f"  Re-admissions only ({_n_readmit} <= "
                               f"{_readmit_tol}, no new rejections, 5p) — "
                               f"stopping.")
-                        break
+                        if _param_tol is None:
+                            break
+                        _want_stop = 'Re-admissions only'
                     if _stable_124 and it_outer >= min_outer and _n_chg5 <= _mask_tol:
                         _n_tol_stable += 1
-                        if _n_tol_stable >= mask_tol_iters:
+                        if _n_tol_stable >= mask_tol_iters and _want_stop is None:
                             print(f"  Tests 1-2/4 stable and 5p test-3 "
                                   f"flicker {_n_chg5} <= {_mask_tol} for "
                                   f"{mask_tol_iters} iters — stopping.")
-                            break
+                            if _param_tol is None:
+                                break
+                            _want_stop = 'flicker within tolerance'
                     else:
                         _n_tol_stable = 0
 
@@ -3497,15 +3507,36 @@ class BP3MSolver:
                 r_hat, C_r, a_arr, K_img, C_vT = _inner_converge(
                     r_hat, f'outer {it_outer+1}')
                 _pmv = param_move(_r_before, r_hat, C_r, self.n_images, self.N_R, self.image_names)   # 12-24: printed always
-                _pm_last = [_pmv[0], _pmv[1]]
                 print(f"  Image parameters, outer {it_outer+1}: largest move since the previous solve "
                       f"{_pmv[0]:.4f} sigma ({_pmv[1]}, parameter {_pmv[2]})")
 
                 if per_iter_callback is not None:
                     per_iter_callback(self, it_outer + 1)
+                if _want_stop is not None:               # BP3M_PARAM_SETTLE: the stop noted above, decided on this solve
+                    _dec = param_stop_decision(_pmv[0], _param_tol, _pm_state)
+                    if _dec == 'stop':
+                        print(f"  BP3M_PARAM_SETTLE={_param_tol:g}: stop '{_want_stop}' confirmed, this solve moved the image "
+                              f"parameters by {_pmv[0]:.4f} sigma.")
+                        self.fit_stop = {'rule': _want_stop, 'param_settle': _param_tol, 'settled': True,
+                                         'last_move_sigma': float(_pmv[0]), 'outer': it_outer + 1}
+                        break
+                    if _dec == 'stalled':
+                        print(f"  BP3M_PARAM_SETTLE={_param_tol:g}: stop '{_want_stop}' taken UNSETTLED: move {_pmv[0]:.4f} sigma "
+                              f"({_pmv[1]}) has not improved for {ALPHA_SETTLE_PATIENCE} such solves (best {_pm_state[0]:.4f}) "
+                              f"— not waited for.")
+                        self.fit_stop = {'rule': _want_stop, 'param_settle': _param_tol, 'settled': False,
+                                         'last_move_sigma': float(_pmv[0]), 'best_move_sigma': float(_pm_state[0]),
+                                         'image': _pmv[1], 'outer': it_outer + 1}
+                        break
+                    print(f"  BP3M_PARAM_SETTLE={_param_tol:g}: stop '{_want_stop}' put off, this solve moved the image "
+                          f"parameters by {_pmv[0]:.4f} sigma ({_pmv[1]}).")
+                    _want_stop = None
             else:
                 print(f"  Stopped after {_n_iter_loop} outer iterations "
                       f"(star set did not fully stabilise)")
+                if _param_tol is not None:
+                    self.fit_stop = {'rule': 'iteration budget', 'param_settle': _param_tol, 'settled': False,
+                                     'outer': int(_n_iter_loop)}
 
             # Freeze the detection mask and solve once more.  Nothing below
             # this point calls _update_use_for_fit, so this is a small

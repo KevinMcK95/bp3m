@@ -598,6 +598,7 @@ def run_alignment(  # noqa: C901
             'prefit_clean_sigma': prefit_clean_sigma,
             'mask_tol_frac': mask_tol_frac,
             'inflate_alpha_max': inflate_alpha_max,
+            'fit_stop': getattr(solver, 'fit_stop', None),      # 12-24: set only with BP3M_PARAM_SETTLE (how the loop ended; settled or not)
             'use_influence_clip': use_influence_clip,
             'influence_k': influence_k,
             'influence_floor_sr': influence_floor_sr,

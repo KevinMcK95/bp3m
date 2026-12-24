@@ -25,7 +25,8 @@ def test_guard_sits_before_every_phase_b_stop():
     stops = [k for k in range(len(blk)) if blk.startswith('break', k)]
     assert len(stops) == 3                                         # the three Phase B stops, all after the guard ...
     # ... and each reached only through a condition on _stable_124 (the third is nested in the tolerance counter)
-    assert blk.count('if _stable_124 and') == 2 and blk.count('if (_stable_124 and') == 1
+    # (12-24, review 46: the re-admissions condition gained '_want_stop is None and' in front; same guard)
+    assert blk.count('if _stable_124 and') == 2 and blk.count('if (_want_stop is None and _stable_124 and') == 1
     assert src.count('_min_phase_b = min_phase_b()') == 1
 
 
@@ -84,6 +85,35 @@ def test_alpha_guard_sits_before_the_stops():
     i = src.index("_uns, _stalled = alpha_unsettled(clip_info, inflate_alpha_max, _alpha_tol, _alpha_track)")
     assert src.index("_nb_done < _min_phase_b") < i < src.index('print(f"  Tests 1-4 stable (5p) — stopping.")')
     assert "if _alpha_tol is not None and _phase_b_start is not None:" in src
-    k = src.index("if _param_tol is not None and _phase_b_start is not None and np.isfinite(_pm_last[0]):")
-    assert src.index("_nb_done < _min_phase_b") < k < i
     assert src.count('param_move(_r_before, r_hat, C_r, self.n_images, self.N_R, self.image_names)') == 2
+
+
+def test_param_stop_decision_factor_changes_masks_do_not():
+    """Audit review 46: the masks are still, the stop is wanted, and the solve made under the new error factor moves
+    the images.  The decision must use THAT solve: go on while it is above tol, stop when a later one is below."""
+    st = [float('inf'), 0]
+    assert S.param_stop_decision(0.57, 0.05, st) == 'go'            # first Phase B solve with the factor (And I: 0.57)
+    assert S.param_stop_decision(0.20, 0.05, st) == 'go' and st == [0.20, 0]
+    assert S.param_stop_decision(0.01, 0.05, st) == 'stop'
+    assert S.param_stop_decision(float('nan'), 0.05, [float('inf'), 0]) == 'stop'      # no image parameter to judge
+
+
+def test_param_stop_decision_stalls_after_patience():
+    st = [float('inf'), 0]
+    assert S.param_stop_decision(0.3, 0.05, st) == 'go'
+    out = [S.param_stop_decision(0.3, 0.05, st) for _ in range(S.ALPHA_SETTLE_PATIENCE)]
+    assert out[:-1] == ['go'] * (S.ALPHA_SETTLE_PATIENCE - 1) and out[-1] == 'stalled'
+
+
+def test_param_settle_is_decided_after_the_solve():
+    src = inspect.getsource(S)
+    solve = src.index("r_hat, f'outer {it_outer+1}')")
+    dec = src.index("_dec = param_stop_decision(_pmv[0], _param_tol, _pm_state)")
+    final = src.index("r_hat, 'final (mask frozen)')")
+    assert solve < dec < final
+    assert "_pm_last" not in src                                     # the pre-solve form is gone
+    # every Phase B stop either ends the loop (switch unset) or is only noted
+    assert src.count("if _param_tol is None:\n") == 3 and src.count("_want_stop = '") == 3
+    for msg in ('Tests 1-4 stable (5p) — stopping.', "f\"stopping.\")", "iters — stopping.\")"):
+        i = src.index(msg)
+        assert "if _param_tol is None:" in src[i:i + 160], msg
