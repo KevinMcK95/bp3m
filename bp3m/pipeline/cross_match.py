@@ -66,11 +66,14 @@ def _code_and_env() -> dict:
 
 
 def _write_xmatch_status(root: Path, status: str, params_meta: dict,
-                          reason: str = '', n_matched: int = 0) -> None:
+                          reason: str = '', n_matched: int = 0, abs_brightness: "dict | None" = None) -> None:
     """Write xmatch_status_<key>.json recording the outcome of a cross-match attempt (11-29, decision 9: keyed by the full
     params incl. gdc_id; the legacy xmatch_status.json is never written)."""
     import datetime
     from bp3m import match_files as _mf
+    if status == 'success':                                # 12-24 (Kevin's decision 3): no success without the brightness verdict
+        from bp3m import abs_brightness as _ab
+        _ab.require_kept(abs_brightness, f'{Path(root).name} cross-match status')
     sp = _mf.keyed_target(root, params_meta)['status']
     _mf.guard_write(sp, 'cross-match status')
     _mf.mark_created(sp); _mf.invalidate()
@@ -78,6 +81,7 @@ def _write_xmatch_status(root: Path, status: str, params_meta: dict,
         'status':    status,
         'reason':    reason,
         'n_matched': n_matched,
+        **({'abs_brightness': abs_brightness} if abs_brightness is not None else {}),
         'params':    params_meta,
         'timestamp': datetime.datetime.now().isoformat(timespec='seconds'),
         **_code_and_env(),                                 # 12-23 (audit T1): code + every BP3M_* switch in effect
@@ -398,6 +402,7 @@ def _match_one(args):
         )
         _off = kwargs.get('discovery_max_offset', 50)
         from bp3m.pipeline import xmatch_seed_retry as _sr
+        from bp3m import abs_brightness as _ab
         if _sr.is_seeded(name) and _kt['status'].exists() and json.loads(_kt['status'].read_text()).get('status') == 'failed':
             # 12-15 seeded retry: ONE attempt seeded with the image's own old solution, production gates unchanged; the failed
             # attempt's keyed status / log are copied to *.pre_seedretry_1215 first (this key's files are then rewritten)
@@ -406,12 +411,15 @@ def _match_one(args):
                 _mf.mark_created(_kt[_w])          # BP3M_REQUIRE_CACHED: this process owns this image's keyed files now
             _ok, _note = _sr.run_seeded(hst_dict, gaia_df, _psi_kw, root, name)
             _note['backups'] = _bk
+            _abr = _ab.judge_files(out, hst_dict['flc']) if _ok else None      # 12-24: absolute brightness gate
+            if _ok and _abr['verdict'] == 'reject':
+                _ok = False; _note['result'] = f"absolute brightness: {_abr['reason']}"
             if _ok:
                 _install_keyed(work, root_final, _kt)
-                _write_xmatch_status(root_final, 'success', params_meta, n_matched=_note['n_matched'])
+                _write_xmatch_status(root_final, 'success', params_meta, n_matched=_note['n_matched'], abs_brightness=_abr)
             else:
                 _write_xmatch_status(root_final, 'failed', params_meta,
-                                     reason=f"seeded retry (12-15) failed: {_note.get('result')}")
+                                     reason=f"seeded retry (12-15) failed: {_note.get('result')}", abs_brightness=_abr)
                 _keep_log(work, root_final, _kt)
             _st = json.loads(_kt['status'].read_text()); _st['seed_retry'] = _note
             _kt['status'].write_text(json.dumps(_st, indent=2, default=str))
@@ -480,9 +488,21 @@ def _match_one(args):
                         _lf.write(f"  very-wide attempt rejected: chance false-alarm P over the whole search = {_fap3:.2e} "
                                   f">= {VERY_WIDE_FA_PROB:g}\n")
         n = len(pd.read_csv(str(out))) if file_updated else 0
-        if file_updated and n > 0:
+        _abr = _ab.judge_files(out, hst_dict['flc']) if (file_updated and n > 0) else None   # 12-24: absolute brightness gate
+        if _abr is not None and _abr['verdict'] == 'reject':
+            # the candidate is NOT installed; a stale keyed result of this key is removed as for any failed attempt
+            for _w in ('matched', 'transformation'):
+                if _kt[_w].exists():
+                    _mf.guard_write(_kt[_w]); _kt[_w].unlink()
+            with open(root / 'processing_log.txt', 'a') as _lf:
+                _lf.write(f"  match of {n} star(s) rejected: absolute brightness: {_abr['reason']}\n")
+            _write_xmatch_status(root_final, 'failed', params_meta, abs_brightness=_abr,
+                                 reason=f"absolute brightness: {_abr['reason']}")
+            _keep_log(work, root_final, _kt)
+            n = 0
+        elif file_updated and n > 0:
             _install_keyed(work, root_final, _kt)
-            _write_xmatch_status(root_final, 'success', params_meta, n_matched=n)
+            _write_xmatch_status(root_final, 'success', params_meta, n_matched=n, abs_brightness=_abr)
         else:
             # No new output (process_single_image returned early or found no matches): a stale KEYED result of this key
             # (retry of a failed image) is removed so it is not mistaken for a success; nothing else is touched.

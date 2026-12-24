@@ -183,12 +183,15 @@ def run_drift_pass(folders: list, gaia_df, match_kwargs: dict, params_meta_for, 
     def _done(out):
         nonlocal n_ok
         root, tmp, n, note = out; nm = Path(root).name; i = info[nm]; note.update(n_before=i['n'], n_new=int(n))
-        if n and not note.get('error') and accept(i['n'], n, note.get('resid_px', np.nan)):
+        _abr = xg.brightness_gate(tmp, i['f']['flc']) if (n and not note.get('error') and accept(i['n'], n, note.get('resid_px', np.nan))) else None
+        if _abr is not None and _abr['verdict'] == 'reject':      # 12-24: absolute brightness gate; old result kept
+            note['result'] = f"absolute brightness: {_abr['reason']}"; note['abs_brightness'] = _abr
+        elif _abr is not None:
             note['result'] = 'accepted'; n_ok += 1; won.append(nm)
             if apply:
                 note['reason'] = f"drifting pointing: shift {note['shift_px']} px, guess from {note['sibling'] or 'the header'}"
                 mem = SimpleNamespace(root=i['root'], name=nm, catalog=i['f']['catalog'])
-                xg._accept(mem, Path(tmp), n, params_meta_for(mem), note, True, None)
+                xg._accept(mem, Path(tmp), n, params_meta_for(mem), note, True, None, abs_brightness=_abr)
                 i['status'], i['n'] = 'success', int(n)          # a possible sibling for round 2
         else:
             note.setdefault('result', 'not decisively better: old result kept')

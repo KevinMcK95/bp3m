@@ -35,7 +35,8 @@ def _image(root, name, gdc_id='g1'):
     from astropy.io import fits
     d = Path(root) / 'F' / 'HST' / 'mastDownload' / 'HST' / name
     d.mkdir(parents=True, exist_ok=True)
-    (d / f'{name}_flc.fits').write_text('flc')
+    # 12-24: a real (empty) FITS file: the absolute-brightness gate reads camera and filter from the exposure header
+    fits.PrimaryHDU(header=fits.Header({'INSTRUME': 'ACS', 'DETECTOR': 'WFC', 'FILTER1': 'F814W', 'FILTER2': 'CLEAR2L'})).writeto(d / f'{name}_flc.fits', overwrite=True)
     h = fits.Header(); h['GDC_ID'] = gdc_id
     fits.BinTableHDU.from_columns([fits.Column(name='x_gdc', format='D', array=np.zeros(1))], header=h).writeto(
         d / f'{name}_flc_catalog.fits', overwrite=True)

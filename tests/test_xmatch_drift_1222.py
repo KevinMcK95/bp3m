@@ -72,7 +72,8 @@ def test_retry_from_a_nearer_recovered_image(tmp_path, monkeypatch):
         F.append(dict(root=str(d), flc=str(d / 'f.fits'), catalog=n))
     mf = NS(names=lambda k: dict(status='none.json'), key_for=lambda p: 'k', path=lambda r, w: r / w, _CREATED=set())
     monkeypatch.setattr(xg, '_mf', lambda: mf); monkeypatch.setattr(xg, '_status', lambda r: dict(status=st[r.name][0], n_matched=st[r.name][1]))
-    monkeypatch.setattr(xg, '_accept', lambda *a: None); monkeypatch.setattr(xd, '_xy', lambda c: (np.zeros(500),) * 3)
+    monkeypatch.setattr(xg, '_accept', lambda *a, **k: None); monkeypatch.setattr(xg, 'brightness_gate', lambda tmp, flc: {'verdict': 'pass'});   # 12-24: the gate is asked before an install (tested in test_abs_brightness_1224.py)
+    monkeypatch.setattr(xd, '_xy', lambda c: (np.zeros(500),) * 3)
     monkeypatch.setattr(cm, 'gaia_unit_tree', lambda g: None); monkeypatch.setattr(cm, '_gaia_subset_for_image', lambda *a, **k: None)
     calls = []
     def task(a):
