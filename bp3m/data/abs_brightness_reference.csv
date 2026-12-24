@@ -1,0 +1,25 @@
+# Reference of the absolute brightness gate (bp3m/abs_brightness.py).  FROZEN 2026-12-24.
+# reference = median over accepted images of [median(hst_mag_ab - gaia_gmag) over matched stars with Gaia motions],
+# images with >= 20 such stars only, distinct images, per camera and filter.  mad = 1.4826 * median absolute deviation.
+# Source: archive scan of 67,230 distinct accepted HST images (d4k DR4 matches of 2026-12), job 1381n; table by abs_ref.py.
+# The scatter is large in the ultraviolet filters (colour dependence); the gate limit is a fixed 5 mag.
+camera,filter,reference,n_images,mad
+ACS/WFC,F435W,1.1465,1550,0.7487
+ACS/WFC,F475W,1.0298,4112,0.5387
+ACS/WFC,F606W,0.2657,5746,0.1123
+ACS/WFC,F625W,0.1326,424,0.1019
+ACS/WFC,F658N,0.1234,1475,0.0996
+ACS/WFC,F775W,-0.1283,951,0.2475
+ACS/WFC,F814W,-0.2936,8769,0.2770
+ACS/WFC,F850LP,-0.2886,389,0.2193
+WFC3/UVIS,F225W,3.1525,401,1.5310
+WFC3/UVIS,F275W,3.0958,2534,1.2299
+WFC3/UVIS,F336W,2.4508,3147,0.8328
+WFC3/UVIS,F390W,1.7891,314,0.8842
+WFC3/UVIS,F438W,0.9795,786,0.3400
+WFC3/UVIS,F467M,1.0248,665,0.0221
+WFC3/UVIS,F555W,0.5512,1237,0.2953
+WFC3/UVIS,F606W,0.4014,2501,0.1850
+WFC3/UVIS,F775W,-0.0287,291,0.2196
+WFC3/UVIS,F814W,-0.2666,5056,0.4350
+WFC3/UVIS,F850LP,-0.3143,80,0.1832
