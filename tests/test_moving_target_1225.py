@@ -22,9 +22,9 @@ def test_not_a_moving_target_is_not_judged():
 
 def test_trail_is_scaled_to_the_full_exposure():
     from bp3m import moving_target as MT
-    t, ra, de = _track(45, rate_px_s=0.4)                   # rows span 132 s of a 134 s exposure
-    v = MT.judge('T', 134.0, 0.04, t, ra, de)
-    assert v['rows'] == 45 and abs(v['net_px'] - 0.4 * 134.0) < 0.02 and abs(v['raw_px'] - 0.4 * 132.0) < 0.02
+    t, ra, de = _track(45, rate_px_s=0.4)                   # rows 2.95 ... 134.95 s: they span 132 s of a 135 s exposure
+    v = MT.judge('T', 135.0, 0.04, t, ra, de)               # (135 s since review 81: with 134 s the last row would lie after the end)
+    assert v['rows'] == 45 and abs(v['net_px'] - 0.4 * 135.0) < 0.02 and abs(v['raw_px'] - 0.4 * 132.0) < 0.02
     assert v['verdict'] == 'fail' and v['failed'] is True and v['gdc_label_ok'] is False
     t, ra, de = _track(4, rate_px_s=0.2)                    # 12 s exposure, 4 rows span 9 s: raw 1.8 px, scaled 2.4 px
     v = MT.judge(True, 12.0, 0.04, t, ra, de)
@@ -107,3 +107,26 @@ def test_the_span_is_what_is_judged_and_net_is_kept():
     t, ra, de = _track(45, rate_px_s=0.4)                   # a straight track: span = net
     v = MT.judge('T', 134.0, 0.04, t, ra, de)
     assert abs(v['span_px'] - v['net_px']) < 1e-3 and v['judged_px'] == v['span_px'] and v['span_px'] >= v['net_px']
+
+
+# ---- audit review 81, section 2a: no row after the end of the exposure ----
+def test_a_row_after_the_end_of_the_exposure_is_not_used():
+    """legacy_carina_00 j8mbjdu7q: EXPTIME 500 s, a last row at 501.0 s (0.05 s after the row before), 36 arcsec away:
+    the telescope leaving.  Such a row must not make a trail."""
+    from bp3m import moving_target as MT
+    t, ra, de = _track(45, rate_px_s=0.005)                             # rows 2.95 ... 134.95; a quiet track, 0.67 px
+    ex = 134.0
+    t2 = np.r_[t[:-1], 133.9, 135.0]; ra2 = np.r_[ra[:-1], ra[-2], ra[-2] + 36.0 / 3600.0]; de2 = np.r_[de[:-1], de[-2], de[-2]]
+    v = MT.judge('T', ex, 0.04, t2, ra2, de2)
+    assert v['verdict'] == 'pass' and v['span_px'] < 1.0 and v['rows_after_end'] == 1 and v['rows'] == 45
+    # all rows inside the exposure: nothing dropped, and a closing row INSIDE the exposure counts (ibtp07f9q: last row at 279.9 of 280 s)
+    t3 = np.r_[t[:-1], 133.9]; ra3 = np.r_[ra[:-1], ra[-2] + 36.0 / 3600.0]; de3 = np.r_[de[:-1], de[-2]]
+    v = MT.judge('T', ex, 0.04, t3, ra3, de3)
+    assert v['verdict'] == 'fail' and v['rows_after_end'] == 0
+
+
+def test_rows_after_the_end_do_not_count_towards_the_three_rows():
+    from bp3m import moving_target as MT
+    t = np.array([2.95, 5.95, 8.95, 11.95]); ra = np.full(4, 10.0); de = np.zeros(4)
+    v = MT.judge('T', 6.0, 0.04, t, ra, de)                                # two rows inside the exposure
+    assert v['verdict'] == 'unknown' and v['rows'] == 2 and 'trail unknown' in v['reason']

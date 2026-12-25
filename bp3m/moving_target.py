@@ -24,6 +24,7 @@ import numpy as np
 
 LIMIT_PX = 2.0
 MIN_ROWS = 3
+END_TOL_S = 0.01          # a row is 'after the end' when its Seconds exceed EXPTIME by more than this
 
 
 def _is_mt(flag) -> bool:
@@ -32,7 +33,7 @@ def _is_mt(flag) -> bool:
 
 def _out(verdict, reason, **kw):
     d = {'verdict': verdict, 'failed': verdict == 'fail', 'gdc_label_ok': verdict in ('pass', 'not_moving_target'),
-         'reason': reason, 'limit_px': LIMIT_PX, 'net_px': None, 'raw_px': None, 'span_px': None, 'judged_px': None, 'rows': 0}
+         'reason': reason, 'limit_px': LIMIT_PX, 'net_px': None, 'raw_px': None, 'span_px': None, 'judged_px': None, 'rows': 0, 'rows_after_end': 0}
     d.update(kw)
     return d
 
@@ -49,18 +50,23 @@ def judge(mtflag, exptime, pix_arcsec, seconds, ra, dec) -> dict:
         t = a = d = np.zeros(0)
     if not (len(t) == len(a) == len(d)):
         return _out('unknown', 'trail unknown: jitter columns of different length')
-    ok = np.isfinite(t) & np.isfinite(a) & np.isfinite(d) & (a != 0.0)
-    t, a, d = t[ok], a[ok], d[ok]
-    if len(t) < MIN_ROWS:
-        return _out('unknown', f'trail unknown: {len(t)} usable jitter rows (at least {MIN_ROWS} needed)', rows=int(len(t)))
     try:
         ex = float(exptime); ps = float(pix_arcsec)
     except (TypeError, ValueError):
         ex = ps = float('nan')
+    ok = np.isfinite(t) & np.isfinite(a) & np.isfinite(d) & (a != 0.0)
+    # no row after the end of the exposure (audit review 81): a closing row stamped after EXPTIME can already show the
+    # telescope leaving (j8mbjdu7q: 36 arcsec in a row at 501.0 s of a 500 s exposure)
+    late = ok & (t > ex + END_TOL_S) if np.isfinite(ex) and ex > 0 else np.zeros(len(t), bool)
+    n_late = int(late.sum()); ok &= ~late
+    t, a, d = t[ok], a[ok], d[ok]
+    if len(t) < MIN_ROWS:
+        return _out('unknown', f'trail unknown: {len(t)} usable jitter rows inside the exposure (at least {MIN_ROWS} needed)',
+                    rows=int(len(t)), rows_after_end=n_late)
     span = float(t[-1] - t[0])
     if not (np.isfinite(ex) and ex > 0 and np.isfinite(ps) and ps > 0 and span > 0):
         return _out('unknown', f'trail unknown: EXPTIME {exptime!r}, pixel scale {pix_arcsec!r}, jitter time span {span:g} s',
-                    rows=int(len(t)))
+                    rows=int(len(t)), rows_after_end=n_late)
     # positions in px relative to the first row; the RA difference wrapped to +-180 deg (a track across RA 0 / 360)
     x = ((a - a[0] + 180.0) % 360.0 - 180.0) * np.cos(np.radians(d[0])) * 3600.0 / ps
     y = (d - d[0]) * 3600.0 / ps
@@ -73,7 +79,7 @@ def judge(mtflag, exptime, pix_arcsec, seconds, ra, dec) -> dict:
     v = 'fail' if sp > LIMIT_PX else 'pass'
     return _out(v, f"moving-target exposure (MTFLAG=T): the pointing track has a span of {sp:.2f} px over the exposure "
                    f"({'above' if v == 'fail' else 'not above'} the limit of {LIMIT_PX:g} px; net motion {net:.2f} px)",
-                net_px=round(net, 3), raw_px=round(raw, 3), span_px=round(sp, 3), judged_px=round(sp, 3), rows=int(len(t)),
+                net_px=round(net, 3), raw_px=round(raw, 3), span_px=round(sp, 3), judged_px=round(sp, 3), rows=int(len(t)), rows_after_end=n_late,
                 span_s=round(span, 2), exptime=ex, pix_arcsec=round(ps, 6))
 
 
