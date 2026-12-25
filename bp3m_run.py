@@ -1267,6 +1267,7 @@ def main():
     from bp3m.pipeline.cross_match import set_validation as _xm_set_validation
     if not _xm_set_validation(not getattr(args, 'no_xmatch_validation', False)):
         print('  WARNING --no_xmatch_validation: the cross-image validation is DISABLED (recorded in run_config)')
+    __import__('bp3m.pipeline.trust_table', fromlist=['mode']).mode()   # 12-25: BP3M_MATCH_TRUST checked before any write (audit review 59)
     from bp3m import match_files as _mf_sel
     if getattr(args, 'legacy_match_files', False):
         if not args.skip_crossmatch:

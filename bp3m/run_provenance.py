@@ -147,7 +147,72 @@ def effective_switches(environ=None) -> dict:
     return out
 
 
-_CLASSES = (('result_affecting', ALIGN_ENV), ('managed', MANAGED_ENV), ('stage', STAGE_ENV), ('other', OTHER_ENV))
+# 12-25 (audit review 59): switches of the MATCHING step and of the alignment's STOPPING rule.  They change results, were
+# recorded only under 'unknown' when set and not at all when unset.  Now: classified ('match_and_stop': the raw values that
+# were set) and env_record()['effective_other'] holds the value IN EFFECT for every one of them, set or not.  check_env
+# compares the effective values: a stage that solves the alignment again must run with the alignment's values.
+#   BP3M_MATCH_TRUST            record | on          (bp3m.pipeline.trust_table)
+#   BP3M_ABS_BRIGHTNESS_GATE    record | on          (bp3m.abs_brightness)
+#   BP3M_ABS_BRIGHTNESS_REF     'default' (the frozen table of the package) or the path given
+#   BP3M_XMATCH_DRIFT           0 | 1                (bp3m.pipeline.xmatch_drift)
+#   BP3M_PARAM_SETTLE / BP3M_ALPHA_SETTLE   'unset' or the tolerance;   BP3M_MIN_PHASE_B   the number (default 1)
+def _num_or_unset(v) -> str:
+    return 'unset' if v is None else format(float(v), 'g')
+
+
+def _eff_match_trust(env) -> str:
+    v = str(env.get('BP3M_MATCH_TRUST', '') or '').strip().lower() or 'record'
+    if v not in ('record', 'on'):
+        raise ValueError(f"BP3M_MATCH_TRUST={v!r}: 'record' or 'on'")
+    return v
+
+
+def _eff_gate(env) -> str:
+    from bp3m import abs_brightness as _ab
+    return _ab.gate_mode(env)
+
+
+def _eff_solver(name):
+    def f(env):
+        from bp3m import solver as _s
+        return {'BP3M_PARAM_SETTLE': lambda: _num_or_unset(_s.param_settle_tol(env)), 'BP3M_ALPHA_SETTLE': lambda: _num_or_unset(_s.alpha_settle_tol(env)),
+                'BP3M_MIN_PHASE_B': lambda: str(int(_s.min_phase_b(env)))}[name]()
+    return f
+
+
+OTHER_EFFECTIVE = {
+    'BP3M_MATCH_TRUST': _eff_match_trust,
+    'BP3M_ABS_BRIGHTNESS_GATE': _eff_gate,
+    'BP3M_ABS_BRIGHTNESS_REF': lambda env: str(env.get('BP3M_ABS_BRIGHTNESS_REF') or '') or 'default',
+    'BP3M_XMATCH_DRIFT': lambda env: '1' if env.get('BP3M_XMATCH_DRIFT') == '1' else '0',
+    'BP3M_PARAM_SETTLE': _eff_solver('BP3M_PARAM_SETTLE'),
+    'BP3M_MIN_PHASE_B': _eff_solver('BP3M_MIN_PHASE_B'),
+    'BP3M_ALPHA_SETTLE': _eff_solver('BP3M_ALPHA_SETTLE'),
+}
+# what a record made before 12-25 was run with, unless it had set the name itself (then it is listed under 'unknown')
+OTHER_LEGACY = {'BP3M_MATCH_TRUST': 'record', 'BP3M_ABS_BRIGHTNESS_GATE': 'record', 'BP3M_ABS_BRIGHTNESS_REF': 'default',
+                'BP3M_XMATCH_DRIFT': '0', 'BP3M_PARAM_SETTLE': 'unset', 'BP3M_MIN_PHASE_B': '1', 'BP3M_ALPHA_SETTLE': 'unset'}
+MATCH_STOP_ENV = frozenset(OTHER_EFFECTIVE)
+
+
+def effective_other(environ=None) -> dict:
+    env = os.environ if environ is None else environ
+    return {k: f(env) for k, f in OTHER_EFFECTIVE.items()}
+
+
+def recorded_other(cfg) -> dict:
+    """The values of OTHER_EFFECTIVE a run_config was made with.  No 'effective_other' (before 12-25): the old values,
+    unless the run had set a name itself (listed under 'unknown' then; read with today's parser)."""
+    rec = (cfg or {}).get('bp3m_env') or {}
+    eff = rec.get('effective_other')
+    if eff is not None:
+        return {k: str(eff.get(k, OTHER_LEGACY[k])) for k in OTHER_EFFECTIVE}
+    old = {k: str(v) for k, v in (rec.get('unknown') or {}).items() if k in MATCH_STOP_ENV}
+    return {k: (OTHER_EFFECTIVE[k](old) if k in old else OTHER_LEGACY[k]) for k in OTHER_EFFECTIVE}
+
+
+_CLASSES = (('result_affecting', ALIGN_ENV), ('managed', MANAGED_ENV), ('stage', STAGE_ENV), ('other', OTHER_ENV),
+            ('match_and_stop', MATCH_STOP_ENV))
 
 
 def env_record(environ=None) -> dict:
@@ -157,6 +222,7 @@ def env_record(environ=None) -> dict:
     out = {name: {k: allv[k] for k in sorted(allv) if k in names} for name, names in _CLASSES}
     out['unknown'] = {k: allv[k] for k in sorted(allv) if not any(k in names for _, names in _CLASSES) and k not in SWITCH_ENV}
     out['effective'] = effective_switches(env)       # 12-24: defaults included, so the record never depends on what was set
+    out['effective_other'] = effective_other(env)    # 12-25: the matching-step and stopping-rule switches, value in effect
     if out['unknown']:
         print(f"  WARNING: BP3M_* environment variable(s) not classified in bp3m.run_provenance (recorded under 'unknown', "
               f"not enforced downstream): {sorted(out['unknown'])}")
@@ -186,6 +252,17 @@ def check_env(cfg, stage: str, upstream: str, environ=None) -> list:
                              + " for this stage, or make a new alignment with the current defaults.")
         print("  NOTE: " + msg + " -- not used by this stage (it does not solve the alignment again); the alignment it "
               "reuses was made with the recorded values.")
+    # 12-25 (audit review 59): the matching-step and stopping-rule switches, by EFFECTIVE value, same rule as above
+    ro_, co_ = recorded_other(cfg), effective_other(env)
+    odiff = [(k, ro_[k], co_[k]) for k in OTHER_EFFECTIVE if ro_[k] != co_[k]]
+    if odiff:
+        msg = (f"{stage}: matching / stopping-rule switch(es) differ from the {upstream} alignment's record"
+               + (" (no record: made before 12-25, old values)" if (rec is None or rec.get('effective_other') is None) else "") + ": "
+               + '; '.join(f"{k}: alignment {a!r}, now {b!r}" for k, a, b in odiff))
+        if stage in STAGES_RESOLVING_ALIGNMENT:
+            raise SystemExit(msg + ".  This stage solves the alignment again and must run with the alignment's values.")
+        print("  NOTE: " + msg + " -- this stage does not solve the alignment again; the alignment it reuses was made "
+              "with the recorded values.")
     if rec is None:
         print(f"  WARNING: {stage}: the {upstream} run_config.json records no bp3m_env (run before 11-28): the result-affecting "
               f"BP3M_* environment could NOT be verified against it (in effect now: "
@@ -197,7 +274,7 @@ def check_env(cfg, stage: str, upstream: str, environ=None) -> list:
         raise SystemExit(f"{stage}: result-affecting BP3M_* environment differs from the {upstream} alignment's record "
                          + '; '.join(f"{k}: recorded {a!r}, now {b!r}" for k, a, b in diff)
                          + " (unset = None).  Run this stage with exactly the alignment's environment.")
-    ru = {k: str(v) for k, v in (rec.get('unknown') or {}).items() if k not in SWITCH_ENV}
+    ru = {k: str(v) for k, v in (rec.get('unknown') or {}).items() if k not in SWITCH_ENV and k not in MATCH_STOP_ENV}   # 12-25: compared above by effective value
     cu = {k: str(v) for k, v in env.items() if k.startswith('BP3M_') and not any(k in n for _, n in _CLASSES) and k not in SWITCH_ENV}
     udiff = [k for k in sorted(set(ru) | set(cu)) if ru.get(k) != cu.get(k)]
     if udiff:

@@ -110,6 +110,8 @@ def _placed(r) -> bool:
 
 
 def _is_reference(r) -> bool:
+    if r.get('header_error'):                  # 12-25 (audit review 59): no WCSNAME could be read: never a reference
+        return False
     return (r.get('brightness') == 'pass' and int(r.get('n_gaia_pm') or 0) >= REF_MIN_PM and not _placed(r)
             and np.isfinite(r.get('sx', np.nan)) and np.isfinite(r.get('sy', np.nan)))
 
@@ -146,6 +148,8 @@ def judge_image(r: dict, mates: list) -> dict:
     res = {'image': r.get('image'), 'state': None, 'basis': '', 'label': '', 'why': '', 'n_ref': 0, 'd_ref': None, 'shift': None}
     if r.get('brightness') == 'reject':
         return dict(res, state='not_trusted', basis='brightness', why='absolute brightness')
+    if r.get('header_error'):                  # two images with the same read error must not vouch for each other
+        return dict(res, state='unchecked', why=f"header not readable ({r.get('header_error')})")
     sx, sy = float(r.get('sx', np.nan)), float(r.get('sy', np.nan))
     if not (np.isfinite(sx) and np.isfinite(sy)):
         return dict(res, state='unchecked', why='no shift recorded')

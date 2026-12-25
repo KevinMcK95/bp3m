@@ -839,6 +839,8 @@ def run_cross_match(
     print("─"*50)
 
     from bp3m import gaia_store as _gstore
+    from . import trust_table as _tt
+    _tt.mode()                 # 12-25 (audit review 59): BP3M_MATCH_TRUST is checked before any work or write
     _store_fp = None
     if _gstore.enabled():
         # 12-16 store1 (BP3M_GAIA_STORE=1): only the Gaia rows inside the matched images' subset discs (_gaia_subset_for_image)
@@ -857,6 +859,7 @@ def run_cross_match(
 
     folders = _find_image_folders(output_dir, field_name,
                                    telescope=telescope, im_type=im_type)
+    _tt_all = list(folders)    # every image of the field, before any selection (trust table: a part is not a field)
     if image_id:
         folders = [f for f in folders if Path(f['root']).name == image_id]
 
@@ -924,6 +927,21 @@ def run_cross_match(
             lambda m: dict(params_meta, gdc_id=catalog_gdc_id(m.catalog)), dict(params_meta),
             n_processes=n_processes, force=force_group_pass,
             cache_path=Path(output_dir) / field_name / telescope.upper() / 'visit_groups_cache.json')
+
+    def _trust_table(changed: bool):
+        # 12-25 (trust wiring step 2, audit reviews 58, 59): the field's trust table.  BP3M_MATCH_TRUST=record (default):
+        # NOTHING reads it, so a failure here is reported and does not stop the field.
+        if telescope.upper() != 'HST':
+            return
+        from bp3m import match_files as _mft
+        try:
+            _r = _tt.refresh(Path(output_dir) / field_name / telescope.upper(), folders, params_meta, _mft.run_key(params_meta),
+                             changed=changed, all_folders=_tt_all)
+            print("  trust table (record only, nothing reads it): " + {
+                'written': 'written', 'kept': 'present and current', 'absent': 'none, and none built on this all-cached run',
+                'partial': 'NOT written: this run matched a part of the field'}[_r])
+        except Exception as _te:
+            print(f"  WARNING: trust table NOT written ({type(_te).__name__}: {_te}); BP3M_MATCH_TRUST=record, nothing reads it")
 
     def _finalize():
         # 11-29b: the cross-match step of this key is complete for every image: finalize its keyed status files
@@ -1008,9 +1026,11 @@ def run_cross_match(
         print("  All cross-matches up to date.")
         _n_grp = _group_pass()
         _finalize()
-        # 12-25: the trust table is NOT rebuilt on this all-cached path (it would re-read every header and, for status
-        # files older than 12-24, every matched file on each run).  Tables of existing fields are built once by a job
-        # (trust_table.write); under BP3M_MATCH_TRUST=on a missing or stale table is an error for its readers.
+        # 12-25: on this all-cached path the group pass and the drift search can still change status files (audit review
+        # 59): the table is rebuilt when they did, or when an existing table is stale by content.  Without a table and
+        # without a change none is built (it would read every header, and every matched file of status files older than
+        # 12-24, on each run); tables of existing fields are built once by a job.
+        _trust_table(changed=_n_grp > 0)
         _validate_catalog_if_needed(field_name, output_dir,
                                     force=force_rematch or force_validate or _n_grp > 0)
         existing = [_matched_for(f, params_meta) for f in folders]
@@ -1115,17 +1135,7 @@ def run_cross_match(
         raise RuntimeError(f"cross-match code error in {len(_xm_errors)} image(s): "
                            + '; '.join(f'{n}: {e}' for n, e in _xm_errors[:5]))
 
-    # 12-25 (trust wiring step 2, audit review 58): the field's trust table, written whole after the matching step.
-    # BP3M_MATCH_TRUST=record (default): NOTHING reads it, so a failure here is reported and does not stop the field.
-    if telescope.upper() == 'HST':
-        from . import trust_table as _tt
-        from bp3m import match_files as _mft
-        _tt.mode()
-        try:
-            _ttp = _tt.write(Path(output_dir) / field_name / telescope.upper(), folders, params_meta, _mft.run_key(params_meta))
-            print(f"  trust table (record only, nothing reads it): {_ttp.name}")
-        except Exception as _te:
-            print(f"  WARNING: trust table NOT written ({type(_te).__name__}: {_te}); BP3M_MATCH_TRUST=record, nothing reads it")
+    _trust_table(changed=True)
 
     # Run cross-image validation — always forced after any fresh matching.
     print("\n  Running cross-image validation...")

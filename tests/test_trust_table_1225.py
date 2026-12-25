@@ -101,5 +101,58 @@ def test_mode_and_hook(monkeypatch):
         TT.mode()
     from bp3m.pipeline import cross_match as CM
     src = inspect.getsource(CM.run_cross_match)
-    assert src.index('_finalize()\n    if _xm_errors') < src.index('_tt.write(') < src.index('Running cross-image validation')
-    assert src.count('_tt.write(') == 1
+    assert src.index('_finalize()\n    if _xm_errors') < src.index('_trust_table(changed=True)') < src.index('Running cross-image validation')
+    assert src.count('_tt.refresh(') == 1 and src.count('_trust_table(changed=') == 2
+
+
+# ---- audit review 59, section 4 (points 1 to 4) ----
+def test_mode_is_asked_before_any_work():
+    from bp3m.pipeline import cross_match as CM
+    src = inspect.getsource(CM.run_cross_match)
+    assert src.index('_tt.mode()') < src.index('load_gaia_data(') < src.index('_trust_table(changed=True)')
+    run = open(CM.__file__.replace('bp3m/pipeline/cross_match.py', 'bp3m_run.py')).read()
+    assert run.index('trust_table') < run.index('download_hst_images(\n') and 'mode()' in run[run.index('trust_table'):run.index('trust_table') + 200]
+
+
+def test_refresh_on_the_cached_path(tmp_path):
+    F = _field(tmp_path)
+    assert TT.refresh(tmp_path, F, PM, 'rk1', changed=False) == 'absent' and not TT.table_path(tmp_path, 'rk1').exists()
+    assert TT.refresh(tmp_path, F, PM, 'rk1', changed=True) == 'written'            # the group pass changed something
+    a = TT.table_path(tmp_path, 'rk1').read_bytes()
+    assert TT.refresh(tmp_path, F, PM, 'rk1', changed=False) == 'kept'
+    sp = next((tmp_path / 'iabc01a6q').glob('xmatch_status_*.json')); st = json.loads(sp.read_text()); st['reason'] = 'x'
+    sp.write_text(json.dumps(st)); MF.invalidate()
+    assert TT.refresh(tmp_path, F, PM, 'rk1', changed=False) == 'written'           # stale by content: rebuilt
+    assert TT.table_path(tmp_path, 'rk1').read_bytes() != a
+    TT.read_table(tmp_path, F, PM, 'rk1')
+    from bp3m.pipeline import cross_match as CM
+    src = inspect.getsource(CM.run_cross_match); blk = src[src.index('All cross-matches up to date.'):src.index('existing = [_matched_for')]
+    assert 'changed=_n_grp > 0' in blk and '_trust_table(' in blk
+
+
+def test_unreadable_header_is_unchecked_and_never_a_reference(tmp_path):
+    F = [_image(tmp_path, 'iabc05e1q', sx=5.0, sy=5.0), _image(tmp_path, 'iabc05e2q', sx=5.1, sy=5.0), _image(tmp_path, 'iabc05e3q', sx=5.0, sy=5.1)]
+    for n in ('iabc05e1q', 'iabc05e2q'):                                     # two headers that fail in the same way
+        (tmp_path / n / f'{n}_flc.fits').write_bytes(b'not a fits file')
+    im = json.loads(TT.write(tmp_path, F, PM, 'rk').read_text())['images']
+    for n in ('iabc05e1q', 'iabc05e2q'):
+        assert im[n]['header_error'] and im[n]['wcs'] is None and im[n]['state'] == 'unchecked' and 'header' in im[n]['why']
+    assert im['iabc05e3q']['state'] == 'unchecked' and im['iabc05e3q']['n_ref'] == 0      # the two are no references for it
+    E = [_image(tmp_path, 'iabc06f1q', sx=5.0, sy=5.0, wcs=''), _image(tmp_path, 'iabc06f2q', sx=5.0, sy=5.0, wcs='')]
+    ie = json.loads(TT.write(tmp_path, E, PM, 'rk2').read_text())['images']
+    assert all(v['state'] == 'unchecked' and v['header_error'] == 'empty WCSNAME' for v in ie.values())
+    assert not MT._is_reference(dict(image='a', brightness='pass', n_gaia_pm=30, placed=False, sx=1.0, sy=1.0, header_error='OSError'))
+    r = dict(image='a', visit='v', camera='i', wcs=None, sx=1.0, sy=1.0, n=30, n_gaia_pm=30, brightness='pass', t=1.0, placed=False, header_error='OSError')
+    assert MT.judge_image(r, [dict(r, image='b', header_error=None, wcs=None)])['state'] == 'unchecked'
+
+
+def test_a_part_of_a_field_does_not_overwrite_the_table(tmp_path):
+    F = _field(tmp_path)
+    assert TT.accepted_outside(F, F, PM) == []
+    out = TT.accepted_outside(F, F[:2], PM)
+    assert out == ['iabc01a3q', 'iabc01a4q', 'iabc01a5q', 'iabc02b1q']       # accepted images the selection leaves out (not the failed one)
+    with pytest.raises(RuntimeError, match='part of the field'):
+        TT.write(tmp_path, F[:2], PM, 'rk1', all_folders=F)
+    assert TT.refresh(tmp_path, F[:2], PM, 'rk1', changed=True, all_folders=F) == 'partial' and not TT.table_path(tmp_path, 'rk1').exists()
+    from bp3m.pipeline import cross_match as CM
+    assert inspect.getsource(CM.run_cross_match).count('all_folders=_tt_all') == 1       # the one refresh call both paths use

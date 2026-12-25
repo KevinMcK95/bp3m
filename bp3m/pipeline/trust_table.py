@@ -113,10 +113,13 @@ def collect(folders, params_meta) -> tuple:
         if st.get('status') != 'success':
             continue
         sx, sy = shift_of(r['transformation'])
+        herr = None
         try:
             wcs, t = _header(f['flc'])
-        except Exception as e:
-            wcs, t = f'ERR {type(e).__name__}', float('nan')
+        except Exception as e:      # audit review 59: no text that two images could share; the rule gives 'unchecked'
+            wcs, t, herr = None, float('nan'), type(e).__name__
+        if herr is None and not str(wcs).strip():      # an empty name is no name: two such images must not vouch for each other
+            wcs, herr = None, 'empty WCSNAME'       # (0 of 67,230 accepted images on 12-25)
         ab = st.get('abs_brightness'); ab_src = 'status'
         if not isinstance(ab, dict):
             ab = _ab.judge_files(r['matched'], f['flc']); ab_src = 'judged now'
@@ -124,7 +127,7 @@ def collect(folders, params_meta) -> tuple:
         rows.append(dict(image=name, visit=name[:6], camera=name[:1], wcs=wcs, sx=_num(sx), sy=_num(sy), n=int(st.get('n_matched') or 0),
                          n_gaia_pm=int(ab.get('n_gaia_pm') or 0), brightness=str(ab.get('verdict')), br_offset=_num(ab.get('diff')),
                          t=_num(t), placed=placed, placed_source=psrc, brightness_source=ab_src, status_key=str(r['key']),
-                         origin=st.get('origin')))
+                         origin=st.get('origin'), header_error=herr))
     return rows, pairs
 
 
@@ -160,8 +163,49 @@ def build(folders, params_meta, run_key: str) -> dict:
     return {'meta': meta, 'images': images}
 
 
-def write(hst_dir, folders, params_meta, run_key: str) -> Path:
-    """Build and write the table (temporary name, then rename).  Returns its path."""
+def accepted_outside(all_folders, folders, params_meta) -> list:
+    """Names of the images of the field that are NOT in `folders` but have an accepted match for this key.  Not empty:
+    `folders` is a part of the field (an image list, a tile) and a table from it would lack reference images."""
+    from bp3m import match_files as _mf
+    inside = {Path(f['root']).name for f in folders}; out = []; _mf.invalidate()
+    for f in all_folders:
+        root = Path(f['root'])
+        if root.name in inside:
+            continue
+        st = _mf.resolve(root, params_meta).get('status_rec')
+        if st is not None and st.get('status') == 'success':
+            out.append(root.name)
+    return sorted(out)
+
+
+def refresh(hst_dir, folders, params_meta, run_key: str, changed: bool, all_folders=None) -> str:
+    """After a matching step.  'partial': `folders` is a part of the field, nothing written (the field's table, if any,
+    is left as it is and is then stale by content).  'written': the step changed something, or the existing table was
+    stale.  'kept': table present and current.  'absent': nothing changed and there is no table (tables of existing
+    fields are built once by a job, not on every run)."""
+    if all_folders is not None and accepted_outside(all_folders, folders, params_meta):
+        return 'partial'
+    p = table_path(hst_dir, run_key)
+    if not changed:
+        if not p.exists():
+            return 'absent'
+        try:
+            read_table(hst_dir, folders, params_meta, run_key, check=True)
+            return 'kept'
+        except RuntimeError:
+            pass
+    write(hst_dir, folders, params_meta, run_key)
+    return 'written'
+
+
+def write(hst_dir, folders, params_meta, run_key: str, all_folders=None) -> Path:
+    """Build and write the table (temporary name, then rename).  Returns its path.  all_folders given: refuses a part
+    of the field."""
+    if all_folders is not None:
+        _out = accepted_outside(all_folders, folders, params_meta)
+        if _out:
+            raise RuntimeError(f'trust table: the selection is a part of the field ({len(_out)} accepted image(s) outside it, '
+                               f'e.g. {_out[:3]}); not written')
     tab = build(folders, params_meta, run_key)
     p = table_path(hst_dir, run_key); tmp = p.with_name(p.name + '.tmp')
     tmp.write_text(json.dumps(tab, indent=1, sort_keys=True, allow_nan=False) + '\n')
