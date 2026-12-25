@@ -9,8 +9,8 @@ NAMES = ('BP3M_MATCH_TRUST', 'BP3M_ABS_BRIGHTNESS_GATE', 'BP3M_ABS_BRIGHTNESS_RE
 
 def test_defaults_are_recorded_when_unset(capsys):
     out = PV.env_record({})
-    assert out['effective_other'] == {'BP3M_MATCH_TRUST': 'record', 'BP3M_ABS_BRIGHTNESS_GATE': 'record', 'BP3M_ABS_BRIGHTNESS_REF': 'default',
-                                      'BP3M_XMATCH_DRIFT': '0', 'BP3M_PARAM_SETTLE': '0.05', 'BP3M_MIN_PHASE_B': '1'}      # 0.05: the default since 12-25 (was 'off')
+    assert out['effective_other'] == {'BP3M_MATCH_TRUST': 'record', 'BP3M_ABS_BRIGHTNESS_GATE': 'on', 'BP3M_ABS_BRIGHTNESS_REF': 'default',
+                                      'BP3M_XMATCH_DRIFT': '0', 'BP3M_PARAM_SETTLE': '0.05', 'BP3M_MIN_PHASE_B': '1'}      # 0.05: the default since 12-25 (was 'off'); gate 'on': the default since 12-25 (was 'record')
     assert set(out['effective_other']) == set(NAMES) == set(PV.OTHER_EFFECTIVE)
 
 
@@ -87,7 +87,7 @@ def test_v2_on_an_old_v1_when_the_rule_is_in_effect(capsys):
 def test_matching_switches_do_not_stop_a_stage_that_does_not_match(capsys):
     plain = {'bp3m_env': PV.env_record({})}
     assert PV.STAGES_MATCHING_HST == ()                                       # no later stage matches HST images to Gaia itself
-    for env in ({'BP3M_ABS_BRIGHTNESS_GATE': 'on'}, {'BP3M_XMATCH_DRIFT': '1'}, {'BP3M_ABS_BRIGHTNESS_REF': '/x.csv'}):
+    for env in ({'BP3M_ABS_BRIGHTNESS_GATE': 'record'}, {'BP3M_XMATCH_DRIFT': '1'}, {'BP3M_ABS_BRIGHTNESS_REF': '/x.csv'}):
         capsys.readouterr()
         assert PV.check_env(plain, 'bp3m-v2', 'v1', env) == []
         assert list(env)[0] in capsys.readouterr().out                        # said, not refused

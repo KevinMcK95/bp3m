@@ -161,7 +161,7 @@ def effective_switches(environ=None) -> dict:
 # were set) and env_record()['effective_other'] holds the value IN EFFECT for every one of them, set or not.  check_env
 # compares the effective values: a stage that solves the alignment again must run with the alignment's values.
 #   BP3M_MATCH_TRUST            record | on          (bp3m.pipeline.trust_table)
-#   BP3M_ABS_BRIGHTNESS_GATE    record | on          (bp3m.abs_brightness)
+#   BP3M_ABS_BRIGHTNESS_GATE    on (default since 12-25) | record   (bp3m.abs_brightness)
 #   BP3M_ABS_BRIGHTNESS_REF     'default' (the frozen table of the package) or the path given
 #   BP3M_XMATCH_DRIFT           0 | 1                (bp3m.pipeline.xmatch_drift)
 #   BP3M_PARAM_SETTLE           'off' or the tolerance (unset = solver.PARAM_SETTLE_DEFAULT, 0.05, since 12-25; before: off)

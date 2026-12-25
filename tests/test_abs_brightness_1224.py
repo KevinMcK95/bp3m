@@ -151,15 +151,15 @@ def test_every_place_that_records_a_success_passes_the_verdict():
 
 
 # ---- gate mode and the frozen table's hash (audit review 47) ----
-def test_gate_default_is_record_only_and_on_enforces(tmp_path, ref, monkeypatch):
+def test_gate_record_only_records_and_default_on_enforces(tmp_path, ref, monkeypatch):
     m, flc = _files(tmp_path, -0.40 + 8.3)
-    monkeypatch.delenv(AB.GATE_ENV, raising=False)
+    monkeypatch.setenv(AB.GATE_ENV, 'record')                   # 12-25: 'record' is no longer the default (Kevin: default 'on'); by name it still only records
     r = AB.judge_files(m, flc, ref)
     assert AB.gate_mode() == 'record' and r['verdict'] == 'reject' and r['gate'] == 'record' and not AB.enforced(r)
     assert AB.require_kept(r, 'x') is r                         # written with the status, the match is kept
-    monkeypatch.setenv(AB.GATE_ENV, 'on')
+    monkeypatch.delenv(AB.GATE_ENV, raising=False)              # unset = 'on' since 12-25
     r = AB.judge_files(m, flc, ref)
-    assert r['gate'] == 'on' and AB.enforced(r)
+    assert AB.gate_mode() == 'on' and r['gate'] == 'on' and AB.enforced(r)
     with pytest.raises(RuntimeError):
         AB.require_kept(r, 'x')
     monkeypatch.setenv(AB.GATE_ENV, 'yes')

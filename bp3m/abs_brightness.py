@@ -40,14 +40,15 @@ VERDICTS = ('pass', 'reject', 'label', 'not_judged')
 # The frozen table (audit review 47: a version and a hash, so the limit does not wander when images are added).
 TABLE_VERSION = '2026-12-24a'
 TABLE_SHA256 = 'd5fa3744fff2ef111ff9b3f73b293817e514c90657069c72c64694618fedf778'
-# BP3M_ABS_BRIGHTNESS_GATE: 'record' (DEFAULT: the verdict is computed and written to the status file, NOTHING is rejected)
-# or 'on' (a 'reject' verdict stops the match from being recorded as a success).  Making 'on' the default is Kevin's decision.
+# BP3M_ABS_BRIGHTNESS_GATE: 'on' (DEFAULT since 12-25, Kevin's decision: a 'reject' verdict stops the match from being
+# recorded as a success) or 'record' (the verdict is computed and written to the status file, nothing is rejected).
+# Records made before the change are read as 'record' (run_provenance.OTHER_LEGACY).
 GATE_ENV = 'BP3M_ABS_BRIGHTNESS_GATE'
 GATE_MODES = ('record', 'on')
 
 
 def gate_mode(environ=None) -> str:
-    v = str((os.environ if environ is None else environ).get(GATE_ENV, '') or '').strip().lower() or 'record'
+    v = str((os.environ if environ is None else environ).get(GATE_ENV, '') or '').strip().lower() or 'on'
     if v not in GATE_MODES:
         raise ValueError(f"{GATE_ENV}={v!r}: use one of {GATE_MODES}")
     return v
