@@ -14,7 +14,11 @@ Rule (frozen with the audit before use; the numbers were chosen after seeing the
                                                                                          matches reach 4.6 mag in blue filters)
   * no row with a Gaia motion, or no reference for the camera / filter      -> 'not_judged' (kept, and SAID so: never a pass)
   * otherwise                                                               -> 'pass'
-It cannot catch a wrong partner of the right brightness; that is the position veto's job."""
+It cannot catch a wrong partner of the right brightness; that is the position veto's job.
+The gate judges a match when it is MADE.  It does not look at stored matches: the 296 images marked failed on 12-24/25
+still have older 'success' status files under other settings keys (25 files of 12-03 to 12-07; audit review 57).  Code
+opens a match only by its exact key, so they are not used today, but a run with one of those old settings would read
+the false match back, with the gate at 'on' or not."""
 from __future__ import annotations
 
 import csv
