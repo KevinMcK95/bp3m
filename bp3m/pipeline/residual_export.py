@@ -104,6 +104,27 @@ def moving_target_verdict(data_root, field_name: str, image_name: str, telescope
         return 'T', v
 
 
+def refusal_outdated(indv_dir, field_name: str, data_root) -> bool:
+    """True when <indv_dir> holds a 'label_refused = moving_target' record that no longer holds: the image's verdict NOW
+    (its own files) is 'pass' or it is no moving target, or the limit differs from the one the record was made with.
+    Such an export is NOT current: the image is stale and is exported again by the normal path (audit review 77: a
+    jitter file that arrived after the refusal left the image in the manifest without a single row)."""
+    from bp3m import moving_target as MT
+    d = Path(indv_dir)
+    try:
+        rec = json.loads((d / IMAGE_FILE).read_text())
+    except Exception:
+        return False
+    if rec.get('label_refused') != 'moving_target':
+        return False
+    if (rec.get('moving_target') or {}).get('limit_px') != MT.LIMIT_PX:
+        return True
+    fl, v = moving_target_verdict(data_root, field_name, d.name)
+    if fl is None:
+        return False                                  # exposure file not on disk: nothing to export from either
+    return v is None or v['verdict'] == 'pass'
+
+
 def export_is_current(output_dir) -> bool:
     """True when <output_dir> holds a complete export of the current LABEL_VERSION that postdates the fit."""
     out_dir = Path(output_dir); rec_p = out_dir / IMAGE_FILE; det = out_dir / 'detections.npz'
@@ -345,7 +366,7 @@ def stale_exports(field_name: str, data_root, images=None, indv_root=None) -> li
         return []
     dirs = [root / i for i in images] if images is not None else sorted(p for p in root.iterdir() if p.is_dir())
     return [d for d in dirs if (d / 'detections.npz').exists() and (d / 'run_config.json').exists()
-            and not export_is_current(d)]
+            and (not export_is_current(d) or refusal_outdated(d, field_name, data_root))]
 
 
 def export_field(field_name: str, data_root, images=None, workers: int = 4, log=print, indv_root=None) -> dict:
@@ -465,10 +486,14 @@ def consolidate_field(field_name: str, data_root, indv_root=None, log=print, out
     cur, stale = {}, []
     for d in dirs:
         rp = d / IMAGE_FILE
-        if (d / 'detections.npz').exists() and export_is_current(d):
+        if (d / 'detections.npz').exists() and export_is_current(d) and not refusal_outdated(d, field_name, data_root):
             cur[d.name] = rp.stat().st_mtime
         elif (d / 'detections.npz').exists():
             stale.append(d.name)
+    _mt_again = [i for i in stale if export_is_current(root / i)]      # only an outdated moving-target refusal is both
+    if _mt_again:
+        log(f"  GDC export: {len(_mt_again)} image(s) of {field_name} were refused a label as moving-target exposures and "
+            f"their verdict has changed since; they have NO rows until they are exported again: {' '.join(_mt_again)}")
     try:
         sel = set(json.loads((Path(data_root) / field_name / 'HST' / f'{field_name}_selected_obsids.json').read_text()))
     except Exception:

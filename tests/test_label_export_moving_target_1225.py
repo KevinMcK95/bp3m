@@ -10,7 +10,7 @@ from bp3m.pipeline import residual_export as RE
 
 
 def _fit(root, name, t):
-    d = root / name; d.mkdir(parents=True); (d / 'detections.npz').write_bytes(b'')
+    d = root / name; d.mkdir(parents=True, exist_ok=True); (d / 'detections.npz').write_bytes(b'')
     with gzip.open(d / RE.LABEL_FILE, 'wt') as f:
         f.write('image,gaia_id,dx_gdc\n' + ''.join(f'{name},{4611686018427387904 + 128 * k},{0.1 * k!r}\n' for k in range(3)))
     with gzip.open(d / RE.HDR_FILE, 'wt') as f:
@@ -97,3 +97,34 @@ def test_the_per_image_export_refuses_too(tmp_path):
     assert n == 0 and not (d / RE.LABEL_FILE).exists() and not (d / RE.HDR_FILE).exists()
     rec = json.loads((d / RE.IMAGE_FILE).read_text())
     assert rec['label_refused'] == 'moving_target' and rec['moving_target']['verdict'] == 'fail' and rec['label_version'] == RE.LABEL_VERSION
+
+
+def test_a_refused_record_is_not_current_once_the_verdict_is_pass(tmp_path):
+    """Audit review 77 (hole reproduced there): per-image export refuses an 'unknown' image and writes a current record;
+    the jitter file arrives; the image must NOT sit in the manifest without rows: it is stale, by name, and exported again."""
+    data, F, indv = _setup(tmp_path); name = 'cccc01ccq'; d = indv / name; img = data / F / 'HST' / 'mastDownload' / 'HST' / name
+    (img / f'{name}_flc_catalog.fits').write_bytes(b''); (d / 'run_config.json').write_text('{}')
+    assert RE.export_gdc_labels(d, F, data, name) == 0 and not (d / RE.LABEL_FILE).exists()
+    assert RE.stale_exports(F, data, images=[name]) == []                      # still unknown: the refusal stands, nothing to redo
+    man = RE.consolidate_field(F, data, log=lambda *_: None)
+    assert name in man['moving_target']['refused'] and name not in man['stale_or_missing_export']
+    _jit(img, name, 0.001)                                                     # the jitter file arrives: verdict 'pass'
+    assert [p.name for p in RE.stale_exports(F, data, images=[name])] == [name]
+    log = []; man = RE.consolidate_field(F, data, log=log.append)
+    assert name in man['stale_or_missing_export'] and name not in man['images'] and name not in man['moving_target']['passed']
+    assert name not in _images(indv / RE.FIELD_FILES['stage1']) and name in '\n'.join(log)
+    _fit(indv, name, time.time())                                              # the normal path exports it again (stand-in: files + record)
+    man = RE.consolidate_field(F, data, log=lambda *_: None)
+    assert name in man['images'] and name in man['moving_target']['passed'] and name not in man['stale_or_missing_export']
+    for f in RE.FIELD_FILES.values():
+        assert name in _images(indv / f), f
+
+
+def test_a_refused_record_is_not_current_when_the_limit_changed(tmp_path, monkeypatch):
+    from bp3m import moving_target as MT
+    data, F, indv = _setup(tmp_path); name = 'bbbb01bbq'; d = indv / name
+    (data / F / 'HST' / 'mastDownload' / 'HST' / name / f'{name}_flc_catalog.fits').write_bytes(b''); (d / 'run_config.json').write_text('{}')
+    RE.export_gdc_labels(d, F, data, name)
+    assert RE.stale_exports(F, data, images=[name]) == []
+    monkeypatch.setattr(MT, 'LIMIT_PX', 100.0)                                 # 53.6 px now passes
+    assert [p.name for p in RE.stale_exports(F, data, images=[name])] == [name]
