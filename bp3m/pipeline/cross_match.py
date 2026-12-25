@@ -135,7 +135,7 @@ VERY_WIDE_DISCOVERY_OFFSET = 1000   # px (40" UVIS, 50" WFC)
 VERY_WIDE_FA_PROB = 1e-6
 
 
-def very_wide_accept(fap_global, n_counted, brightness):
+def very_wide_verdict(fap_global, n_counted, brightness):
     """(accepted, reason, rejected_by) for a result of the +-1000 px search (audit review 53, rules 1-3).  Pure.
     rejected_by: 'chance' for rules 1 and 2 (the only rejections bp3m.sibling_way_back admits), 'brightness' for rule 3.
     1. look-elsewhere probability (lam from >= 1000 shifted copies) < VERY_WIDE_FA_PROB;
@@ -148,7 +148,7 @@ def very_wide_accept(fap_global, n_counted, brightness):
     if not (float(fap_global) < VERY_WIDE_FA_PROB):
         return False, f"chance false-alarm P over the whole search = {float(fap_global):.2e} >= {VERY_WIDE_FA_PROB:g}", 'chance'
     if n_counted is None or not np.isfinite(float(n_counted)):
-        raise RuntimeError('very_wide_accept: no counted-match number (chance_n_win)')
+        raise RuntimeError('very_wide_verdict: no counted-match number (chance_n_win)')
     n = int(float(n_counted))
     if n < _cm.LOOK_ELSEWHERE_MIN_COUNTED:
         return False, f"{n} counted matches < {_cm.LOOK_ELSEWHERE_MIN_COUNTED} (P = {float(fap_global):.2e})", 'chance'
@@ -512,7 +512,7 @@ def _match_one(args):
                     raise RuntimeError(f'{name}: very-wide attempt wrote no chance_fa_prob_global')
                 _fap3 = float(_t3['chance_fa_prob_global'])
                 _abr3 = _ab.judge_files(out, hst_dict['flc'])
-                _ok3, _why3, _by3 = very_wide_accept(_fap3, _t3.get('chance_n_win'), _abr3)
+                _ok3, _why3, _by3 = very_wide_verdict(_fap3, _t3.get('chance_n_win'), _abr3)
                 if _ok3:
                     file_updated = True
                 else:   # not decisive at this window size: discard.  12-24 evening: the candidate is KEPT beside the status

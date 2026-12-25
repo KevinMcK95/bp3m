@@ -39,8 +39,8 @@ def test_shift_pattern():
     assert d.min() > 10.0                                                    # no two copies nearly the same
 
 
-def test_very_wide_accept_rules():
-    from bp3m.pipeline.cross_match import very_wide_accept as A
+def test_very_wide_verdict_rules():
+    from bp3m.pipeline.cross_match import very_wide_verdict as A
     ok = {'verdict': 'pass', 'diff': 0.3}
     assert A(1e-11, 5, ok)[0] and A(1e-11, 9, {'verdict': 'pass', 'diff': -1.0})[0]
     assert not A(1e-5, 30, ok)[0]                                            # rule 1
@@ -77,13 +77,13 @@ def test_no_counts_is_an_error():
         CM.chance_significance_global(5, [], 1000)
 
 
-def test_very_wide_acceptance_uses_the_global_probability():
+def test_very_wide_verdictance_uses_the_global_probability():
     """The +-1000 px attempt is accepted on chance_fa_prob_global and nothing else; a result without it is an error."""
     from bp3m.pipeline import cross_match as PX
     assert CM.LOOK_ELSEWHERE_MIN_OFFSET_PX == PX.VERY_WIDE_DISCOVERY_OFFSET == 1000
     src = inspect.getsource(PX)
     i = src.index('discovery_max_offset=VERY_WIDE_DISCOVERY_OFFSET'); blk = src[i:i + 1400]
-    assert 'very_wide_accept(_fap3' in blk and 'rejected_candidate_' in src
+    assert 'very_wide_verdict(_fap3' in blk and 'rejected_candidate_' in src
     assert "'chance_fa_prob_global' not in _t3.index" in blk and 'raise RuntimeError' in blk
     assert "_fap3 = float(_t3['chance_fa_prob_global'])" in blk and '_fap3 = _fap_of()' not in blk
     assert "'counts_le'" in inspect.getsource(CM.process_single_image)
