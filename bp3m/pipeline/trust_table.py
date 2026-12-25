@@ -148,6 +148,17 @@ def judge_rows(rows) -> dict:
     return out
 
 
+def brightness_table_in_effect() -> dict:
+    """The brightness reference table a 'judged now' verdict would use: the frozen table of the package, or the file
+    BP3M_ABS_BRIGHTNESS_REF names (audit review 61: then its path and checksum, never the frozen version's name)."""
+    from bp3m import abs_brightness as _ab
+    p = os.environ.get('BP3M_ABS_BRIGHTNESS_REF')
+    if not p:
+        return {'version': _ab.TABLE_VERSION, 'path': 'default', 'sha256': _ab.TABLE_SHA256}
+    h = hashlib.sha256(Path(p).read_bytes()).hexdigest()
+    return {'version': (_ab.TABLE_VERSION if h == _ab.TABLE_SHA256 else 'not the frozen table'), 'path': str(p), 'sha256': h}
+
+
 def build(folders, params_meta, run_key: str) -> dict:
     from bp3m import match_trust as MT
     rows, pairs = collect(folders, params_meta)
@@ -155,8 +166,7 @@ def build(folders, params_meta, run_key: str) -> dict:
     states = {}
     for v in images.values():
         states[v['state']] = states.get(v['state'], 0) + 1
-    from bp3m import abs_brightness as _ab
-    meta = dict(table_version=TABLE_VERSION, run_key=str(run_key), brightness_table=_ab.TABLE_VERSION, digest=digest_of(pairs, run_key), n_status=len(pairs),
+    meta = dict(table_version=TABLE_VERSION, run_key=str(run_key), brightness_table=brightness_table_in_effect(), digest=digest_of(pairs, run_key), n_status=len(pairs),
                 n_accepted=len(rows), states=states, mode='record',
                 constants={k: getattr(MT, k) for k in ('GAIA_HEADER_PX', 'MANY_STARS', 'SIBLING_PX', 'REF_MIN_PM', 'MANY_MATCHES',
                                                        'LINE_MIN_REF', 'LINE_MIN_SPAN', 'LINE_PERP_PX', 'LINE_STEP_FACTOR',

@@ -162,6 +162,15 @@ def test_a_part_of_a_field_does_not_overwrite_the_table(tmp_path):
 def test_damaged_table_is_stale_and_meta_names_the_brightness_table(tmp_path):
     from bp3m import abs_brightness as AB
     F = _field(tmp_path); p = TT.write(tmp_path, F, PM, 'rk1')
-    assert json.loads(p.read_text())['meta']['brightness_table'] == AB.TABLE_VERSION
+    m = json.loads(p.read_text())['meta']['brightness_table']
+    assert m == {'version': AB.TABLE_VERSION, 'path': 'default', 'sha256': AB.TABLE_SHA256}
+    import os, hashlib, shutil
+    alt = tmp_path / 'other_ref.csv'; shutil.copy2(AB.REF_FILE, alt); alt.write_text(alt.read_text() + '\n')
+    os.environ['BP3M_ABS_BRIGHTNESS_REF'] = str(alt)
+    try:
+        m2 = TT.brightness_table_in_effect()
+    finally:
+        del os.environ['BP3M_ABS_BRIGHTNESS_REF']
+    assert m2 == {'version': 'not the frozen table', 'path': str(alt), 'sha256': hashlib.sha256(alt.read_bytes()).hexdigest()}
     p.write_text('{ not json')
     assert TT.refresh(tmp_path, F, PM, 'rk1', changed=False) == 'written' and json.loads(p.read_text())['meta']['n_accepted'] == 6
