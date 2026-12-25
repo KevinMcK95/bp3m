@@ -480,7 +480,8 @@ def admit_retrial_imgcov_on():
 
 def min_phase_b(environ=None) -> int:
     """BP3M_MIN_PHASE_B (12-24, audit review 42; opt-in): least number of Phase B iterations of a two-phase alignment
-    before a stop is considered.  Unset = 1 (as before).  Anything but an integer >= 1 is an error."""
+    before a stop is considered.  Unset = 1 (as before).  A TEST TOOL, not a production setting (audit review 63): the
+    reference fit (10 forced iterations) that every mark of the stopping rule BP3M_PARAM_SETTLE was judged against.  Anything but an integer >= 1 is an error."""
     v = (os.environ if environ is None else environ).get('BP3M_MIN_PHASE_B')
     if v is None or str(v).strip() == '':
         return 1
@@ -493,44 +494,15 @@ def min_phase_b(environ=None) -> int:
     return n
 
 
-ALPHA_SETTLE_PATIENCE = 5
+ALPHA_SETTLE_PATIENCE = 5      # patience of param_stop_decision (the name is from the removed BP3M_ALPHA_SETTLE)
 
 
-def alpha_settle_tol(environ=None):
-    """BP3M_ALPHA_SETTLE (12-24, audit review 44; opt-in): tolerance on |alpha_raw - 1| below which an image's error
-    factor counts as settled.  Unset = None (criterion off).  Must be a number in (0, 1)."""
+def refuse_removed_switches(environ=None) -> None:
+    """BP3M_ALPHA_SETTLE (12-24, audit review 44) was removed on 12-25: it never passed its marks and BP3M_PARAM_SETTLE
+    replaced it (audit reviews 46, 63).  A run that still sets it is stopped, not silently run without it."""
     v = (os.environ if environ is None else environ).get('BP3M_ALPHA_SETTLE')
-    if v is None or str(v).strip().lower() in ('', 'off'):
-        return None
-    try:
-        t = float(str(v).strip())
-    except ValueError:
-        t = float('nan')
-    if not (0.0 < t < 1.0):
-        raise ValueError(f"BP3M_ALPHA_SETTLE={v!r}: a number between 0 and 1 is required")
-    return t
-
-
-def alpha_unsettled(clip_info, alpha_max, tol, track):
-    """Images whose APPLIED error factor changed by tol or more in this update: |alpha_now / alpha_before - 1| >= tol
-    (audit review 45: no exemption needed; an image that stays at 1 or at the cap has ratio 1, one that has just dropped
-    to 1 or reached the cap is caught).  track: {image: [alpha_before, best deviation, iterations since it improved]},
-    updated in place; an image first seen has alpha_before = 1 (Phase A runs without the factor).  alpha_max is unused
-    and kept for the call.  Returns (waited_for, stalled): waited_for = [(image, deviation)] largest first; stalled =
-    names of images still changing that have not improved for ALPHA_SETTLE_PATIENCE iterations (not waited for)."""
-    wait, stalled = [], []
-    for rec in clip_info:
-        img, a_now = rec[0], float(rec[3])
-        last, best, since = track.get(img, [1.0, float('inf'), 0])
-        dev = abs(a_now / last - 1.0) if last > 0 else float('inf')
-        if dev < tol:
-            track[img] = [a_now, float('inf'), 0]          # settled now: a later change starts a new count
-            continue
-        best, since = (dev, 0) if dev < best - 1e-12 else (best, since + 1)
-        track[img] = [a_now, best, since]
-        (stalled.append(img) if since >= ALPHA_SETTLE_PATIENCE else wait.append((img, dev)))
-    wait.sort(key=lambda t: -t[1])
-    return wait, stalled
+    if v is not None and str(v).strip() != '':
+        raise ValueError(f"BP3M_ALPHA_SETTLE={v!r}: this switch was removed on 12-25 (use BP3M_PARAM_SETTLE); unset it")
 
 
 def param_settle_tol(environ=None):
@@ -3214,7 +3186,7 @@ class BP3MSolver:
             _eff_from_iter = inflate_from_iter
             _phase_b_start = None
             _min_phase_b = min_phase_b()
-            _alpha_tol = alpha_settle_tol(); _alpha_track = {}
+            refuse_removed_switches()
             _param_tol = param_settle_tol(); _pm_state = [float('inf'), 0]; _want_stop = None; self.fit_stop = None
             # Each phase gets the FULL n_iter budget (per CLI --n_bp3m_iter).
             _n_iter_loop = (2 * n_iter) if not _alpha_phase_active else n_iter
@@ -3450,24 +3422,11 @@ class BP3MSolver:
                     if _nb_done is not None and _nb_done < _min_phase_b:
                         print(f"  BP3M_MIN_PHASE_B={_min_phase_b}: Phase B iteration {_nb_done} — no stop considered.")
                         _stable_124 = False; _n_tol_stable = 0
-                    # 12-24 (audit review 44, opt-in): BP3M_ALPHA_SETTLE = tol.  alpha is cumulative (alpha_prev * alpha_raw),
-                    # so alpha_raw is the correction still missing when this iteration began; 1 = settled.  No stop while an
-                    # image's APPLIED factor changed by tol or more in this update (|alpha_now / alpha_before - 1|; audit
-                    # review 45, no exemption), unless it has gone ALPHA_SETTLE_PATIENCE iterations without improving (named).
                     # 12-24 (audit review 46, opt-in): BP3M_PARAM_SETTLE = tol is decided AFTER the solve (below the loop body):
                     # with it set, a stop below does not end the loop here; it is noted in _want_stop, the solve under the
                     # current masks and error factors is made, and the loop ends only if that solve moved the image
                     # parameters by <= tol of their error (param_stop_decision).  Deciding before the solve tested the
                     # previous solve, which in the first Phase B iteration was still made without the error factor.
-                    if _alpha_tol is not None and _phase_b_start is not None:
-                        _uns, _stalled = alpha_unsettled(clip_info, inflate_alpha_max, _alpha_tol, _alpha_track)
-                        if _stalled:
-                            print(f"  BP3M_ALPHA_SETTLE: {len(_stalled)} image(s) not settled and not improving for "
-                                  f"{ALPHA_SETTLE_PATIENCE} iterations (not waited for): {', '.join(_stalled[:20])}")
-                        if _uns:
-                            print(f"  BP3M_ALPHA_SETTLE={_alpha_tol:g}: {len(_uns)} image(s) with |alpha_raw - 1| >= tol "
-                                  f"(largest {_uns[0][1]:.3f}, {_uns[0][0]}) — no stop considered.")
-                            _stable_124 = False; _n_tol_stable = 0
                     if _stable_124 and _n_chg5 == 0 and it_outer >= min_outer:
                         print(f"  Tests 1-4 stable (5p) — stopping.")
                         if _param_tol is None:

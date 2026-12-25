@@ -155,7 +155,9 @@ def effective_switches(environ=None) -> dict:
 #   BP3M_ABS_BRIGHTNESS_GATE    record | on          (bp3m.abs_brightness)
 #   BP3M_ABS_BRIGHTNESS_REF     'default' (the frozen table of the package) or the path given
 #   BP3M_XMATCH_DRIFT           0 | 1                (bp3m.pipeline.xmatch_drift)
-#   BP3M_PARAM_SETTLE / BP3M_ALPHA_SETTLE   'unset' or the tolerance;   BP3M_MIN_PHASE_B   the number (default 1)
+#   BP3M_PARAM_SETTLE           'off' or the tolerance
+#   BP3M_MIN_PHASE_B            the number (default 1).  A TEST TOOL: the reference every stopping-rule mark was judged against
+#   (BP3M_ALPHA_SETTLE was removed on 12-25; a run that sets it is stopped: solver.refuse_removed_switches)
 def _num_or_unset(v) -> str:
     return 'off' if v is None else format(float(v), 'g')      # 'off' can be set (BP3M_PARAM_SETTLE=off); 'unset' could not
 
@@ -175,7 +177,7 @@ def _eff_gate(env) -> str:
 def _eff_solver(name):
     def f(env):
         from bp3m import solver as _s
-        return {'BP3M_PARAM_SETTLE': lambda: _num_or_unset(_s.param_settle_tol(env)), 'BP3M_ALPHA_SETTLE': lambda: _num_or_unset(_s.alpha_settle_tol(env)),
+        return {'BP3M_PARAM_SETTLE': lambda: _num_or_unset(_s.param_settle_tol(env)),
                 'BP3M_MIN_PHASE_B': lambda: str(int(_s.min_phase_b(env)))}[name]()
     return f
 
@@ -187,11 +189,10 @@ OTHER_EFFECTIVE = {
     'BP3M_XMATCH_DRIFT': lambda env: '1' if env.get('BP3M_XMATCH_DRIFT') == '1' else '0',
     'BP3M_PARAM_SETTLE': _eff_solver('BP3M_PARAM_SETTLE'),
     'BP3M_MIN_PHASE_B': _eff_solver('BP3M_MIN_PHASE_B'),
-    'BP3M_ALPHA_SETTLE': _eff_solver('BP3M_ALPHA_SETTLE'),
 }
 # what a record made before 12-25 was run with, unless it had set the name itself (then it is listed under 'unknown')
 OTHER_LEGACY = {'BP3M_MATCH_TRUST': 'record', 'BP3M_ABS_BRIGHTNESS_GATE': 'record', 'BP3M_ABS_BRIGHTNESS_REF': 'default',
-                'BP3M_XMATCH_DRIFT': '0', 'BP3M_PARAM_SETTLE': 'off', 'BP3M_MIN_PHASE_B': '1', 'BP3M_ALPHA_SETTLE': 'off'}
+                'BP3M_XMATCH_DRIFT': '0', 'BP3M_PARAM_SETTLE': 'off', 'BP3M_MIN_PHASE_B': '1'}
 MATCH_STOP_ENV = frozenset(OTHER_EFFECTIVE)
 # Which of them stop a stage that solves the alignment again (audit review 60).  The stopping switches and the trust
 # switch always.  The three that act only while HST images are MATCHED to Gaia (brightness gate, its table, the drift
@@ -207,6 +208,7 @@ def _how_to_set(k, v) -> str:
 
 def effective_other(environ=None) -> dict:
     env = os.environ if environ is None else environ
+    __import__('bp3m.solver', fromlist=['refuse_removed_switches']).refuse_removed_switches(env)
     return {k: f(env) for k, f in OTHER_EFFECTIVE.items()}
 
 

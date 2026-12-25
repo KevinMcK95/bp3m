@@ -30,40 +30,13 @@ def test_guard_sits_before_every_phase_b_stop():
     assert src.count('_min_phase_b = min_phase_b()') == 1
 
 
-# ---- BP3M_ALPHA_SETTLE (audit review 44) ----
-def test_alpha_settle_switch():
-    assert S.alpha_settle_tol({}) is None and S.alpha_settle_tol({'BP3M_ALPHA_SETTLE': '0.02'}) == 0.02
-    for bad in ('0', '1', '-0.1', 'on', '2'):
-        with pytest.raises(ValueError):
-            S.alpha_settle_tol({'BP3M_ALPHA_SETTLE': bad})
-
-
-def _ci(**k):          # clip_info rows: (image, n_use, n_tot, alpha_applied, alpha_raw, n_astrom_only)
-    return [(n, 10, 10, a, 1.0, 0) for n, a in k.items()]
-
-
-def test_alpha_unsettled_uses_the_applied_ratio():
-    tr = {}
-    w, st = S.alpha_unsettled(_ci(one=1.0, a=1.10, b=1.30, c=1.01), 3.0, 0.02, tr)       # all start from 1 (Phase A)
-    assert [n for n, _ in w] == ['b', 'a'] and st == []
-    w, _ = S.alpha_unsettled(_ci(one=1.0, a=1.10, b=1.31, c=1.01), 3.0, 0.02, tr)         # ratios 1, 1, 1.008, 1
-    assert w == []
-
-
-def test_alpha_unsettled_catches_drop_to_one_and_reaching_the_cap():   # audit review 45: 1.2 -> 1.0 and 2.5 -> 3.0
-    tr = {'d': [1.2, float('inf'), 0], 'u': [2.5, float('inf'), 0], 'stay1': [1.0, float('inf'), 0], 'staycap': [3.0, float('inf'), 0]}
-    w, st = S.alpha_unsettled(_ci(d=1.0, u=3.0, stay1=1.0, staycap=3.0), 3.0, 0.02, tr)
-    assert sorted(n for n, _ in w) == ['d', 'u'] and st == []
-    assert abs(dict(w)['u'] - 0.2) < 1e-12 and abs(dict(w)['d'] - (1 - 1 / 1.2)) < 1e-12
-
-
-def test_alpha_unsettled_patience():
-    tr = {}; a = 1.0
-    for k in range(S.ALPHA_SETTLE_PATIENCE + 1):                    # grows by 10 % every iteration: never improves
-        a *= 1.1; w, st = S.alpha_unsettled(_ci(x=a), 100.0, 0.02, tr)
-    assert w == [] and st == ['x']
-    w, st = S.alpha_unsettled(_ci(x=a * 1.05), 100.0, 0.02, tr)     # a smaller change: an improvement, waited for again
-    assert [n for n, _ in w] == ['x'] and st == []
+# ---- BP3M_ALPHA_SETTLE (audit review 44) was REMOVED on 12-25 (audit review 63); its four tests went with it ----
+def test_removed_alpha_settle_is_refused_not_ignored():
+    S.refuse_removed_switches({}); S.refuse_removed_switches({'BP3M_ALPHA_SETTLE': ''})
+    with pytest.raises(ValueError, match='removed'):
+        S.refuse_removed_switches({'BP3M_ALPHA_SETTLE': '0.02'})
+    assert not hasattr(S, 'alpha_settle_tol') and not hasattr(S, 'alpha_unsettled')
+    assert 'refuse_removed_switches()' in inspect.getsource(S.BP3MSolver.fit)
 
 
 def test_param_move_and_switch():
@@ -80,11 +53,9 @@ def test_param_move_and_switch():
             S.param_settle_tol({'BP3M_PARAM_SETTLE': bad})
 
 
-def test_alpha_guard_sits_before_the_stops():
+def test_min_phase_b_sits_before_the_stops():
     src = inspect.getsource(S)
-    i = src.index("_uns, _stalled = alpha_unsettled(clip_info, inflate_alpha_max, _alpha_tol, _alpha_track)")
-    assert src.index("_nb_done < _min_phase_b") < i < src.index('print(f"  Tests 1-4 stable (5p) — stopping.")')
-    assert "if _alpha_tol is not None and _phase_b_start is not None:" in src
+    assert src.index("_nb_done < _min_phase_b") < src.index('print(f"  Tests 1-4 stable (5p) — stopping.")')
     assert src.count('param_move(_r_before, r_hat, C_r, self.n_images, self.N_R, self.image_names)') == 2
 
 
