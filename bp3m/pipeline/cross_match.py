@@ -354,6 +354,29 @@ def _gaia_subset_for_image(image_path, gaia_df, margin_arcsec: float = GAIA_SUBS
     except Exception:
         return gaia_df
 
+def _test_order(items, what: str, key, salt: int = 0, quiet: bool = False):
+    """TEST TOOL (audit TW-2, 12-25): BP3M_TEST_XMATCH_ORDER = 'reverse' | 'shuffle:<integer seed>' returns `items` in another
+    order, to test that no matching product depends on the order of images or groups.  Unset or empty: `items` itself.
+    The shuffle works on the list sorted by `key` first (the result does not depend on the order it arrived in); `salt`
+    (e.g. the group's index) is added to the seed.  Prints a WARNING line with the order used.  Never set in production."""
+    v = (os.environ.get('BP3M_TEST_XMATCH_ORDER') or '').strip()
+    if not v:
+        return items
+    if v == 'reverse':
+        out = list(reversed(items))
+    elif v.startswith('shuffle:') and v[8:].lstrip('-').isdigit():
+        import random
+        out = sorted(items, key=key); random.Random(int(v[8:]) * 100003 + int(salt)).shuffle(out)
+    else:
+        raise ValueError(f"BP3M_TEST_XMATCH_ORDER={v!r}: use 'reverse' or 'shuffle:<integer seed>' (a test tool; unset in production)")
+    if not quiet:
+        import hashlib
+        names = [Path(str(key(x))).name for x in out]
+        print(f"  WARNING: test switch BP3M_TEST_XMATCH_ORDER={v}: matching order changed ({what}: {len(out)} items; first "
+              f"{' '.join(names[:5])}; order digest {hashlib.md5(chr(10).join(names).encode()).hexdigest()[:12]} )")
+    return out
+
+
 def _ramfix_on() -> bool:
     return os.environ.get('BP3M_RAMFIX') == '1'
 
@@ -870,6 +893,7 @@ def run_cross_match(
         if not folders:
             print(f"  No image folders match the provided selection of {len(keep)} obs_ids.")
             return []
+    folders = _test_order(folders, 'images', lambda f: f['root'])     # test tool (TW-2); unset: unchanged
 
     if not folders:
         print("  No image catalogs found to cross-match.")

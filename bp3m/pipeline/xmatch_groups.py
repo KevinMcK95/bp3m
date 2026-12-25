@@ -590,6 +590,10 @@ def run_group_pass(folders: list, gaia_df: pd.DataFrame, match_kwargs: dict, par
     """Step 4c.  Returns the number of images whose cross-match changed (caller re-validates)."""
     import shutil
     groups = light_groups(folders, cache_path)
+    if os.environ.get('BP3M_TEST_XMATCH_ORDER'):       # test tool (audit TW-2): order of the groups and of the images inside each
+        from bp3m.pipeline.cross_match import _test_order
+        groups = _test_order(groups, 'groups', lambda fs: min(str(f['root']) for f in fs))
+        groups = [_test_order(fs, f'group {k}', lambda f: f['root'], salt=k + 1, quiet=k > 2) for k, fs in enumerate(groups)]
     if not groups:
         log('  visit-group completion: no visit groups with >= 2 cross-matchable images')
         return 0
