@@ -1008,6 +1008,9 @@ def run_cross_match(
         print("  All cross-matches up to date.")
         _n_grp = _group_pass()
         _finalize()
+        # 12-25: the trust table is NOT rebuilt on this all-cached path (it would re-read every header and, for status
+        # files older than 12-24, every matched file on each run).  Tables of existing fields are built once by a job
+        # (trust_table.write); under BP3M_MATCH_TRUST=on a missing or stale table is an error for its readers.
         _validate_catalog_if_needed(field_name, output_dir,
                                     force=force_rematch or force_validate or _n_grp > 0)
         existing = [_matched_for(f, params_meta) for f in folders]
@@ -1111,6 +1114,18 @@ def run_cross_match(
     if _xm_errors:   # 12-04: code errors stop the field (the other images' results are kept; errored ones re-run next time)
         raise RuntimeError(f"cross-match code error in {len(_xm_errors)} image(s): "
                            + '; '.join(f'{n}: {e}' for n, e in _xm_errors[:5]))
+
+    # 12-25 (trust wiring step 2, audit review 58): the field's trust table, written whole after the matching step.
+    # BP3M_MATCH_TRUST=record (default): NOTHING reads it, so a failure here is reported and does not stop the field.
+    if telescope.upper() == 'HST':
+        from . import trust_table as _tt
+        from bp3m import match_files as _mft
+        _tt.mode()
+        try:
+            _ttp = _tt.write(Path(output_dir) / field_name / telescope.upper(), folders, params_meta, _mft.run_key(params_meta))
+            print(f"  trust table (record only, nothing reads it): {_ttp.name}")
+        except Exception as _te:
+            print(f"  WARNING: trust table NOT written ({type(_te).__name__}: {_te}); BP3M_MATCH_TRUST=record, nothing reads it")
 
     # Run cross-image validation — always forced after any fresh matching.
     print("\n  Running cross-image validation...")
