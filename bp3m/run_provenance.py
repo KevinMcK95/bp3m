@@ -505,3 +505,14 @@ def code_record(root=None) -> dict:
         del rec['errors']
     _CODE_CACHE[key] = rec
     return dict(rec)
+
+
+def note_fit_stop(stages, solver, label):
+    """12-25 (audit review 67): how one BP3MSolver.fit call ended, for the stage's run_config.json.  Appends
+    {'stage': label, 'fit_stop': solver.fit_stop} to ``stages`` (one entry per fit call of this process, in order) and
+    returns the run_config entries: 'fit_stop' = this (the latest) call, 'fit_stop_stages' = all calls so far.
+    fit_stop is None when no stopping rule (BP3M_PARAM_SETTLE) was in effect; the stage is listed all the same."""
+    import copy
+    fs = copy.deepcopy(getattr(solver, 'fit_stop', None))
+    stages.append({'stage': str(label), 'fit_stop': fs})
+    return {'fit_stop': fs, 'fit_stop_stages': copy.deepcopy(stages)}

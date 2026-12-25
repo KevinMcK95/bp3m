@@ -30,6 +30,11 @@ from pathlib import Path
 
 import numpy as np
 
+# 12-25 (audit review 67): how each BP3MSolver.fit call of this process ended (bp3m-v2 calls run_alignment_v2 once per
+# refinement cycle and once to close); written to run_config.json as 'fit_stop_stages'.  A run resumed with --start_cycle
+# lists only the calls of the resumed process.
+_FIT_STOP_STAGES = []
+
 def _ensure_bp3m(bp3m_dir=None):
     pass  # bp3m is installed as a package; no sys.path manipulation needed
 
@@ -1506,6 +1511,9 @@ def run_alignment_v2(
         z_init=_z_init,
     )
     print(f"  Fit completed in {time.time()-t0:.1f}s")
+    # 12-25 (audit review 67): how this fit ended, for run_config.json (one entry per run_alignment_v2 call of this process)
+    from bp3m.run_provenance import note_fit_stop
+    _fit_stop_cfg = note_fit_stop(_FIT_STOP_STAGES, solver, f"v2 alignment call {len(_FIT_STOP_STAGES) + 1}")
     # demoted (astrometry-only) images: their v1/indv warm-start covariance instead of the prior
     from bp3m.pipeline.run_alignment import _demoted_indv_covariance
     C_r = _demoted_indv_covariance(solver, solver.image_names, C_r)
@@ -1563,6 +1571,7 @@ def run_alignment_v2(
             "hst_align":         bool(hst_align),
             "visit_prealigned":  sorted(_pre_sig),
             "settings_inherited_from": "BP3M_results/run_config.json unless given on the bp3m-v2 CLI",
+            **_fit_stop_cfg,
             "hst_enable_iter":   hst_enable_iter,
             "hst_max_pm_unc":    hst_max_pm_unc,
             "hst_max_per_image": hst_max_per_image,

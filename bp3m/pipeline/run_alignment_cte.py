@@ -4846,6 +4846,9 @@ def run_alignment_cte(
     r_hat = C_r = v_hat = C_vT = a_arr = K_img = z_weights_out = None
     print(f"\n  Starting CTE outer loop ({n_iter_cte} iterations)...")
 
+    # 12-25 (audit review 67): how each BP3MSolver.fit call of this stage ended, for run_config.json
+    from bp3m.run_provenance import note_fit_stop as _note_fit_stop
+    _fit_stop_stages = []
     for cte_iter in range(n_iter_cte):
         print(f"\n  ─── CTE iteration {cte_iter + 1}/{n_iter_cte} ───")
         t_iter = time.time()
@@ -4876,6 +4879,7 @@ def run_alignment_cte(
             student_t_nu=student_t_nu,
         )
         print(f"  BP3M done ({time.time() - t_iter:.1f}s)")
+        _fit_stop_cfg = _note_fit_stop(_fit_stop_stages, solver, f"CTE iteration {cte_iter + 1}")   # 12-25 (audit review 67)
 
         # Update solver.R for the new r_hat so subsequent CTE computation is correct
         solver._update_R(r_hat)
@@ -4934,6 +4938,7 @@ def run_alignment_cte(
         use_soft_weights=use_soft_weights,
         student_t_nu=student_t_nu,
     )
+    _fit_stop_cfg = _note_fit_stop(_fit_stop_stages, solver, "final solve with converged CTE")   # 12-25 (audit review 67)
     solver._update_R(r_hat)
 
     # ── Save converged CTE parameters ─────────────────────────────────────────
@@ -4966,6 +4971,7 @@ def run_alignment_cte(
         r_hat, C_r, v_hat, C_vT, v_mean, v_cov, K_img, a_arr,
         run_config={
             "n_iter_bp3m":   n_iter_bp3m,
+            **_fit_stop_cfg,
             "n_iter_cte":    n_iter_cte,
             "n_samples":     n_samples,
             "clip_sigma":    clip_sigma,
