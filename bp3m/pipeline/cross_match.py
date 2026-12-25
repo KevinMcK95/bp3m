@@ -142,6 +142,8 @@ def very_wide_verdict(fap_global, n_counted, brightness):
     2. at least LOOK_ELSEWHERE_MIN_COUNTED counted matches;
     3. with fewer than LOOK_ELSEWHERE_BRIGHT_BELOW counted matches: absolute brightness verdict 'pass' and within
        LOOK_ELSEWHERE_BRIGHT_MAG of the filter reference, whatever BP3M_ABS_BRIGHTNESS_GATE says; not judged = not accepted.
+       A verdict 'reject' refuses at ANY number of counted matches, whatever the switch (audit review 54); 'not judged'
+       or 'label' with LOOK_ELSEWHERE_BRIGHT_BELOW or more counted stays accepted.
     The chance test guards against chance, the brightness against structure (spikes): 103 of the 296 false matches have 5 or
     more matches."""
     from gaia_cross_match import cross_match as _cm
@@ -152,9 +154,12 @@ def very_wide_verdict(fap_global, n_counted, brightness):
     n = int(float(n_counted))
     if n < _cm.LOOK_ELSEWHERE_MIN_COUNTED:
         return False, f"{n} counted matches < {_cm.LOOK_ELSEWHERE_MIN_COUNTED} (P = {float(fap_global):.2e})", 'chance'
+    v = brightness.get('verdict') if isinstance(brightness, dict) else None
+    d = brightness.get('diff') if isinstance(brightness, dict) else None
+    if v == 'reject':                              # at ANY number of counted matches (audit review 54; 3 of the 296 have >= 10)
+        return False, (f"absolute brightness verdict 'reject' ({n} counted matches, "
+                       f"{'no difference' if d is None else format(float(d), '+.2f') + ' mag'} from the filter reference)"), 'brightness'
     if n < _cm.LOOK_ELSEWHERE_BRIGHT_BELOW:
-        v = brightness.get('verdict') if isinstance(brightness, dict) else None
-        d = brightness.get('diff') if isinstance(brightness, dict) else None
         if v != 'pass' or d is None or not (abs(float(d)) <= _cm.LOOK_ELSEWHERE_BRIGHT_MAG):
             return False, (f"{n} counted matches (< {_cm.LOOK_ELSEWHERE_BRIGHT_BELOW}) need normal brightness: verdict {v!r}, "
                            f"{'no difference' if d is None else format(float(d), '+.2f') + ' mag'} from the filter reference "

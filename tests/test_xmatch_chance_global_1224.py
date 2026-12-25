@@ -48,7 +48,10 @@ def test_very_wide_verdict_rules():
     for b in ({'verdict': 'pass', 'diff': 1.2}, {'verdict': 'pass', 'diff': -2.8}, {'verdict': 'reject', 'diff': 7.0},
               {'verdict': 'not_judged', 'diff': None}, {'verdict': 'label', 'diff': 0.1}, None):
         assert not A(1e-11, 5, b)[0] and not A(1e-11, 9, b)[0]               # rule 3, whatever the gate switch
-        assert A(1e-11, 10, b)[0]                                            # 10 or more counted: rule 3 does not apply
+        if isinstance(b, dict) and b.get('verdict') == 'reject':             # audit review 54: 'reject' refuses at any number
+            assert not A(1e-11, 10, b)[0] and not A(1e-11, 500, b)[0] and A(1e-11, 10, b)[2] == 'brightness'
+        else:                                                                # 10 or more counted, not 'reject': accepted
+            assert A(1e-11, 10, b)[0]
     with pytest.raises(RuntimeError):
         A(1e-11, None, ok)
     assert A(1e-5, 30, ok)[2] == 'chance' and A(1e-11, 4, ok)[2] == 'chance'  # rules 1, 2: the way back admits these
@@ -77,7 +80,7 @@ def test_no_counts_is_an_error():
         CM.chance_significance_global(5, [], 1000)
 
 
-def test_very_wide_verdictance_uses_the_global_probability():
+def test_very_wide_acceptance_uses_the_global_probability():
     """The +-1000 px attempt is accepted on chance_fa_prob_global and nothing else; a result without it is an error."""
     from bp3m.pipeline import cross_match as PX
     assert CM.LOOK_ELSEWHERE_MIN_OFFSET_PX == PX.VERY_WIDE_DISCOVERY_OFFSET == 1000
