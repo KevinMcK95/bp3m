@@ -78,3 +78,32 @@ def test_judge_files_reads_the_image_and_its_jitter_file(tmp_path):
     assert MT.judge_files(b, [])['verdict'] == 'unknown'                                  # no jitter file
     assert MT.judge_files(b, [ja])['verdict'] == 'unknown'                                # a jitter file without this exposure
     c = flc('jabc01xyq', 'F'); assert MT.judge_files(c, [])['verdict'] == 'not_moving_target'   # not read further
+
+
+# ---- audit review 75, section 3 ----
+def test_ra_across_zero_is_not_a_trail():
+    from bp3m import moving_target as MT
+    t, ra, de = _track(45, rate_px_s=0.005)                 # 0.67 px over the exposure
+    ra = (ra - ra[0] + 359.9999999) % 360.0                 # the same track, passing RA 360 -> 0
+    assert ra.max() - ra.min() > 359.0
+    v = MT.judge('T', 134.0, 0.04, t, ra, de)
+    assert v['verdict'] == 'pass' and v['span_px'] < 1.0 and v['net_px'] < 1.0
+
+
+def test_out_and_back_track_fails_although_its_net_motion_is_zero():
+    """HST's orbital motion bends the track: 3 px out and back in 1800 s.  Net motion 0, stars smeared over 3 px."""
+    from bp3m import moving_target as MT
+    n = 601; t = 2.95 + 3.0 * np.arange(n); x = 3.0 * np.sin(np.pi * np.arange(n) / (n - 1))          # px, back to 0 at the end
+    ra = 150.0 + x * 0.04 / 3600.0 / np.cos(np.radians(20.0)); de = np.full(n, 20.0)
+    v = MT.judge('T', 1803.0, 0.04, t, ra, de)
+    assert v['net_px'] < 0.01 and abs(v['span_px'] - 3.0 * 1803.0 / 1800.0) < 0.01
+    assert v['verdict'] == 'fail' and 'span' in v['reason']
+    x2 = 1.5 * np.sin(np.pi * np.arange(n) / (n - 1)); ra2 = 150.0 + x2 * 0.04 / 3600.0 / np.cos(np.radians(20.0))
+    assert MT.judge('T', 1803.0, 0.04, t, ra2, de)['verdict'] == 'pass'                               # 1.5 px out and back
+
+
+def test_the_span_is_what_is_judged_and_net_is_kept():
+    from bp3m import moving_target as MT
+    t, ra, de = _track(45, rate_px_s=0.4)                   # a straight track: span = net
+    v = MT.judge('T', 134.0, 0.04, t, ra, de)
+    assert abs(v['span_px'] - v['net_px']) < 1e-3 and v['judged_px'] == v['span_px'] and v['span_px'] >= v['net_px']

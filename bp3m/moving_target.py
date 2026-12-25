@@ -2,16 +2,18 @@
 
 HST exposures taken in moving-target mode (primary header MTFLAG = T) track a solar-system body; the stars trail.  The rule:
 
-    MTFLAG = T  and  net pointing motion over the exposure > LIMIT_PX (2 px)   ->  'fail'  (a failed observation)
-    MTFLAG = T  and  motion <= 2 px                                           ->  'pass'
+    MTFLAG = T  and  span of the pointing track over the exposure > LIMIT_PX (2 px)  ->  'fail'  (a failed observation)
+    MTFLAG = T  and  span <= 2 px                                                   ->  'pass'
     MTFLAG = T  and  no jitter file / fewer than MIN_ROWS (3) usable rows      ->  'unknown': not failed and not passed
                                                                                   silently; label "trail unknown", NO GDC label
     MTFLAG not T                                                              ->  'not_moving_target' (not judged)
 
 The motion is measured from the exposure's jitter file (*_jit.fits, one table per exposure, columns Seconds, RA, DEC, one
-row per 3 s): the distance on the sky between the first and the last usable row, in image pixels, scaled by
-EXPTIME / (Seconds of the last row - Seconds of the first row), because the rows do not span the whole exposure (4 rows
-of a 12 s exposure span 9 s).  The pointing change between two exposures read from the headers is NEVER used: it counts
+row per 3 s): the SPAN of the track = the largest distance on the sky between any two usable rows, in image pixels,
+scaled by EXPTIME / (Seconds of the last row - Seconds of the first row), because the rows do not span the whole
+exposure (4 rows of a 12 s exposure span 9 s).  The net motion (first to last row, scaled alike) is kept in the record
+but not judged: HST's orbital motion bends the track, and one that goes out 3 px and comes back has net 0 while the
+stars are smeared over 3 px (audit review 75).  RA differences are wrapped to +-180 deg.  The pointing change between two exposures read from the headers is NEVER used: it counts
 telescope offsets as motion and misses HST's own orbital motion (audit review 73; my MOVTARG/mt_trail.csv was wrong both ways).
 """
 from __future__ import annotations
@@ -30,15 +32,15 @@ def _is_mt(flag) -> bool:
 
 def _out(verdict, reason, **kw):
     d = {'verdict': verdict, 'failed': verdict == 'fail', 'gdc_label_ok': verdict in ('pass', 'not_moving_target'),
-         'reason': reason, 'limit_px': LIMIT_PX, 'net_px': None, 'raw_px': None, 'rows': 0}
+         'reason': reason, 'limit_px': LIMIT_PX, 'net_px': None, 'raw_px': None, 'span_px': None, 'judged_px': None, 'rows': 0}
     d.update(kw)
     return d
 
 
 def judge(mtflag, exptime, pix_arcsec, seconds, ra, dec) -> dict:
     """The verdict for one exposure.  seconds, ra (deg), dec (deg): the rows of its jitter table (or None).  Returns
-    {'verdict', 'failed', 'gdc_label_ok', 'reason', 'limit_px', 'net_px' (scaled to EXPTIME), 'raw_px' (first to last row),
-    'rows' (usable rows)}."""
+    {'verdict', 'failed', 'gdc_label_ok', 'reason', 'limit_px', 'span_px' = 'judged_px' (largest distance between two
+    rows, scaled to EXPTIME), 'net_px' (first to last row, scaled), 'raw_px' (first to last row, not scaled), 'rows'}."""
     if not _is_mt(mtflag):
         return _out('not_moving_target', 'MTFLAG is not T')
     try:
@@ -59,13 +61,20 @@ def judge(mtflag, exptime, pix_arcsec, seconds, ra, dec) -> dict:
     if not (np.isfinite(ex) and ex > 0 and np.isfinite(ps) and ps > 0 and span > 0):
         return _out('unknown', f'trail unknown: EXPTIME {exptime!r}, pixel scale {pix_arcsec!r}, jitter time span {span:g} s',
                     rows=int(len(t)))
-    raw = float(np.hypot((a[-1] - a[0]) * np.cos(np.radians(d[0])), d[-1] - d[0]) * 3600.0 / ps)
+    # positions in px relative to the first row; the RA difference wrapped to +-180 deg (a track across RA 0 / 360)
+    x = ((a - a[0] + 180.0) % 360.0 - 180.0) * np.cos(np.radians(d[0])) * 3600.0 / ps
+    y = (d - d[0]) * 3600.0 / ps
+    raw = float(np.hypot(x[-1], y[-1]))
     net = raw * ex / span
-    v = 'fail' if net > LIMIT_PX else 'pass'
-    return _out(v, f"moving-target exposure (MTFLAG=T): pointing moved {net:.2f} px over the exposure "
-                   f"({'above' if v == 'fail' else 'not above'} the limit of {LIMIT_PX:g} px)",
-                net_px=round(net, 3), raw_px=round(raw, 3), rows=int(len(t)), span_s=round(span, 2), exptime=ex,
-                pix_arcsec=round(ps, 6))
+    far = 0.0                                               # the largest distance between ANY two usable rows
+    for i in range(0, len(x), 512):                         # in blocks: a 3000 s exposure has 1000 rows
+        far = max(far, float(np.max(np.hypot(x[i:i + 512, None] - x[None, :], y[i:i + 512, None] - y[None, :]))))
+    sp = far * ex / span
+    v = 'fail' if sp > LIMIT_PX else 'pass'
+    return _out(v, f"moving-target exposure (MTFLAG=T): the pointing track has a span of {sp:.2f} px over the exposure "
+                   f"({'above' if v == 'fail' else 'not above'} the limit of {LIMIT_PX:g} px; net motion {net:.2f} px)",
+                net_px=round(net, 3), raw_px=round(raw, 3), span_px=round(sp, 3), judged_px=round(sp, 3), rows=int(len(t)),
+                span_s=round(span, 2), exptime=ex, pix_arcsec=round(ps, 6))
 
 
 def judge_files(flc_path, jit_paths) -> dict:
