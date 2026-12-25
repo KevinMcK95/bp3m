@@ -47,7 +47,8 @@ def test_param_move_and_switch():
     C[7, 7] = 0.0                                                    # a fixed parameter is left out
     assert S.param_move(r0, r1, C[:12, :12], 2, 6, ['im0', 'im1'])[0] == 0.0
     assert np.isnan(S.param_move(None, r1, C, 2, 6, ['a', 'b'])[0])
-    assert S.param_settle_tol({}) is None and S.param_settle_tol({'BP3M_PARAM_SETTLE': '0.05'}) == 0.05
+    assert S.param_settle_tol({'BP3M_PARAM_SETTLE': 'off'}) is None and S.param_settle_tol({'BP3M_PARAM_SETTLE': '0.05'}) == 0.05
+    assert S.param_settle_tol({}) == S.PARAM_SETTLE_DEFAULT == 0.05      # 12-25: the default (was None)
     for bad in ('0', '-1', 'x', '10'):
         with pytest.raises(ValueError):
             S.param_settle_tol({'BP3M_PARAM_SETTLE': bad})

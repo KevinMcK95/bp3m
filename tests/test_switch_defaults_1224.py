@@ -58,6 +58,7 @@ def test_downstream_stage_must_match_the_alignment(capsys):
             PV.check_env(new, 'bp3m-v2', 'v1', env)
         assert 'solver switch' in str(e.value)
     legacy = {k: PV.SWITCH_LEGACY[k] for k in PV.ALIGN_SWITCHES}
+    legacy['BP3M_PARAM_SETTLE'] = 'off'      # 12-25: the stopping rule became a default too; an old alignment was made without it
     # an alignment recorded 11-28 .. 12-24 (no 'effective'), and one from before 11-28 (no 'bp3m_env' at all; audit review 37,
     # gap 1: every production v1 result): both ran with everything off -> v2 on the new defaults must stop
     old = {'bp3m_env': {'result_affecting': {}, 'managed': {}, 'stage': {}, 'other': {}, 'unknown': {}}}
@@ -69,7 +70,7 @@ def test_downstream_stage_must_match_the_alignment(capsys):
         assert PV.check_env(cfg, 'bp3m-v2', 'v1', legacy) == []
     # ... unless that old alignment had set a switch itself (then recorded under 'unknown')
     old1 = {'bp3m_env': {'result_affecting': {}, 'managed': {}, 'stage': {}, 'other': {}, 'unknown': {'BP3M_ADMIT_RETRIAL': '1'}}}
-    assert PV.check_env(old1, 'bp3m-v2', 'v1', {'BP3M_ADMIT_RETRIAL': '1', 'BP3M_ADMIT_RETRIAL_IMGCOV': '0', 'BP3M_ASTROM_IMGCOV': 'off'}) == []
+    assert PV.check_env(old1, 'bp3m-v2', 'v1', {'BP3M_ADMIT_RETRIAL': '1', 'BP3M_ADMIT_RETRIAL_IMGCOV': '0', 'BP3M_ASTROM_IMGCOV': 'off', 'BP3M_PARAM_SETTLE': 'off'}) == []
     with pytest.raises(SystemExit):
         PV.check_env(old1, 'bp3m-v2', 'v1', legacy)
     # bp3m-cte calls solver.fit (audit review 38): stopped like v2

@@ -505,19 +505,25 @@ def refuse_removed_switches(environ=None) -> None:
         raise ValueError(f"BP3M_ALPHA_SETTLE={v!r}: this switch was removed on 12-25 (use BP3M_PARAM_SETTLE); unset it")
 
 
+PARAM_SETTLE_DEFAULT = 0.05      # 12-25 (Kevin; audit reviews 62-69): the default for the joint alignment (v1) and v2
+
+
 def param_settle_tol(environ=None):
-    """BP3M_PARAM_SETTLE (12-24, audit review 45; opt-in): in Phase B no stop while the largest move of an image
-    parameter between the last two solves, in units of its error, is above this.  Unset = None (off; the number is
-    printed either way).  Must be a number in (0, 10)."""
+    """BP3M_PARAM_SETTLE (12-24, audit review 45; DEFAULT 0.05 since 12-25): in Phase B no stop while the largest move of
+    an image parameter between the last two solves, in units of its error, is above this.  Unset (or empty) =
+    PARAM_SETTLE_DEFAULT; 'off' = None (no rule; the number is printed either way).  Otherwise a number in (0, 10).
+    Single-image fits are pinned to 'off' (bp3m.run_provenance.pin_indv_switches)."""
     v = (os.environ if environ is None else environ).get('BP3M_PARAM_SETTLE')
-    if v is None or str(v).strip().lower() in ('', 'off'):      # 12-25: 'off' = an explicit value for "no rule" (audit review 60)
+    if v is None or str(v).strip() == '':
+        return PARAM_SETTLE_DEFAULT
+    if str(v).strip().lower() == 'off':                         # 12-25: 'off' = the explicit value for "no rule" (audit review 60)
         return None
     try:
         t = float(str(v).strip())
     except ValueError:
         t = float('nan')
     if not (0.0 < t < 10.0):
-        raise ValueError(f"BP3M_PARAM_SETTLE={v!r}: a number between 0 and 10 is required")
+        raise ValueError(f"BP3M_PARAM_SETTLE={v!r}: 'off' or a number between 0 and 10 is required")
     return t
 
 

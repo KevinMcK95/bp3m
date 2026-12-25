@@ -23,4 +23,5 @@ def _solver_switches_for_legacy_tests(monkeypatch):
         from bp3m.run_provenance import SWITCH_LEGACY
         for k, v in SWITCH_LEGACY.items():
             monkeypatch.setenv(k, v)
+        monkeypatch.setenv('BP3M_PARAM_SETTLE', 'off')      # 12-25: the stopping rule became the default; the older tests encode the fit without it
     yield

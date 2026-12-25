@@ -91,6 +91,7 @@ STAGES_RESOLVING_ALIGNMENT = ('bp3m-v2', 'bp3m-cte')
 # ones are tested on them (they feed the GDC labels and the joint fits' warm starts).  BP3M_INDV_SWITCH_TEST=1 lifts the pin
 # for such a test.
 INDV_SWITCHES = {k: SWITCH_LEGACY[k] for k in ALIGN_SWITCHES}
+INDV_OTHER = {'BP3M_PARAM_SETTLE': 'off'}      # 12-25: the stopping rule became the default for v1 and v2 only; single-image fits stay without it
 
 
 def switch(name: str, environ=None) -> str:
@@ -131,7 +132,15 @@ def pin_indv_switches(environ=None) -> dict:
                                  f"on them; {k}={cur} is set.  Unset it, or set BP3M_INDV_SWITCH_TEST=1 for a test run "
                                  f"under a new --indv_results_name.")
             env[k] = v
+        for k, v in INDV_OTHER.items():
+            cur = str(env.get(k, '') or '').strip().lower()
+            if cur not in ('', v):
+                raise SystemExit(f"single-image fits run with {k}={v} (the stopping rule is the default for the joint alignment and "
+                                 f"v2 only, Kevin 12-25); {k}={cur} is set.  Unset it, or set BP3M_INDV_SWITCH_TEST=1 for a test "
+                                 f"run under a new --indv_results_name.")
+            env[k] = v
     eff = {k: effective_switches(env)[k] for k in ALIGN_SWITCHES}
+    print("  single-image fits: " + ' '.join(f"{k}={OTHER_EFFECTIVE[k](env)}" for k in INDV_OTHER))
     print("  single-image fits: alignment switches " + ' '.join(f"{k}={v}" for k, v in eff.items())
           + (" (BP3M_INDV_SWITCH_TEST=1: NOT the pinned values)" if test and eff != INDV_SWITCHES else " (pinned, audit 12-24)"))
     return eff
@@ -155,7 +164,7 @@ def effective_switches(environ=None) -> dict:
 #   BP3M_ABS_BRIGHTNESS_GATE    record | on          (bp3m.abs_brightness)
 #   BP3M_ABS_BRIGHTNESS_REF     'default' (the frozen table of the package) or the path given
 #   BP3M_XMATCH_DRIFT           0 | 1                (bp3m.pipeline.xmatch_drift)
-#   BP3M_PARAM_SETTLE           'off' or the tolerance
+#   BP3M_PARAM_SETTLE           'off' or the tolerance (unset = solver.PARAM_SETTLE_DEFAULT, 0.05, since 12-25; before: off)
 #   BP3M_MIN_PHASE_B            the number (default 1).  A TEST TOOL: the reference every stopping-rule mark was judged against
 #   (BP3M_ALPHA_SETTLE was removed on 12-25; a run that sets it is stopped: solver.refuse_removed_switches)
 def _num_or_unset(v) -> str:

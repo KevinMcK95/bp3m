@@ -2,7 +2,7 @@
 
 Six images in two epochs of 80 stars.  The stated HST position errors of the second epoch are four times too small, so the
 per-image error factor has to grow once Phase B switches it on.  Three fits of the same data:
-    base  nothing set (the stop of today)      ps  BP3M_PARAM_SETTLE=0.05      ref  BP3M_MIN_PHASE_B=10 (the test tool)
+    base  BP3M_PARAM_SETTLE=off (the stop before 12-25; was 'nothing set')      ps  BP3M_PARAM_SETTLE=0.05      ref  BP3M_MIN_PHASE_B=10 (the test tool)
 What is asserted is the mark D1 of the field tests in miniature: with the rule the image parameters agree with the reference;
 and, in the seeds chosen for it, today's stop does NOT (so the test would notice a rule that no longer acts).
 
@@ -69,7 +69,7 @@ def _fit(monkeypatch, seed, env):
 
 
 def _three(monkeypatch, seed):
-    return {t: _fit(monkeypatch, seed, e) for t, e in (('base', {}), ('ps', {'BP3M_PARAM_SETTLE': '0.05'}), ('ref', {'BP3M_MIN_PHASE_B': '10'}))}
+    return {t: _fit(monkeypatch, seed, e) for t, e in (('base', {'BP3M_PARAM_SETTLE': 'off'}), ('ps', {'BP3M_PARAM_SETTLE': '0.05'}), ('ref', {'BP3M_PARAM_SETTLE': 'off', 'BP3M_MIN_PHASE_B': '10'}))}
 
 
 @pytest.mark.parametrize('seed', [1, 3, 7])
@@ -94,8 +94,10 @@ def test_rule_changes_nothing_where_the_fit_had_settled(monkeypatch):
         assert float(np.max(np.abs(R[t][0] - R['ref'][0]) / sd)) <= 1e-6
 
 
-def test_off_runs_as_unset(monkeypatch):
-    a = _fit(monkeypatch, 1, {}); b = _fit(monkeypatch, 1, {'BP3M_PARAM_SETTLE': 'off'})
-    assert np.array_equal(a[0], b[0]) and np.array_equal(a[1], b[1]) and getattr(b[2], 'fit_stop', None) is None
+def test_nothing_set_runs_the_rule_and_off_runs_without_it(monkeypatch):
+    """12-25: BP3M_PARAM_SETTLE=0.05 is the default (was: nothing set = no rule, and this test said 'off runs as unset')."""
+    a = _fit(monkeypatch, 1, {}); p = _fit(monkeypatch, 1, {'BP3M_PARAM_SETTLE': '0.05'}); b = _fit(monkeypatch, 1, {'BP3M_PARAM_SETTLE': 'off'})
+    assert np.array_equal(a[0], p[0]) and np.array_equal(a[1], p[1]) and a[2].fit_stop['param_settle'] == 0.05
+    assert getattr(b[2], 'fit_stop', None) is None and not np.array_equal(a[0], b[0])        # seed 1: today's stop was early
     with pytest.raises(ValueError, match='removed'):
         _fit(monkeypatch, 1, {'BP3M_ALPHA_SETTLE': '0.02'})
