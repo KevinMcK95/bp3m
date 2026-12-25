@@ -62,7 +62,8 @@ def _code_and_env() -> dict:
     """12-23 (audit T1): {'code': run_provenance.code_record(), 'bp3m_env_all': every BP3M_* variable in effect} for a match
     status file, so a match can be traced to the code copy and switches (drift search, seed list, ...) that wrote it."""
     from bp3m import run_provenance as _prov
-    return {'code': _prov.code_record(), 'bp3m_env_all': {k: str(v) for k, v in sorted(os.environ.items()) if k.startswith('BP3M_')}}
+    return {'code': _prov.code_record(), 'bp3m_env_all': {k: str(v) for k, v in sorted(os.environ.items()) if k.startswith('BP3M_')},
+            'bp3m_effective_other': _prov.effective_other()}      # 12-25 (audit review 60): the gate / drift / trust / stop switches IN EFFECT, set or not
 
 
 def _write_xmatch_status(root: Path, status: str, params_meta: dict,

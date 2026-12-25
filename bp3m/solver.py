@@ -500,7 +500,7 @@ def alpha_settle_tol(environ=None):
     """BP3M_ALPHA_SETTLE (12-24, audit review 44; opt-in): tolerance on |alpha_raw - 1| below which an image's error
     factor counts as settled.  Unset = None (criterion off).  Must be a number in (0, 1)."""
     v = (os.environ if environ is None else environ).get('BP3M_ALPHA_SETTLE')
-    if v is None or str(v).strip() == '':
+    if v is None or str(v).strip().lower() in ('', 'off'):
         return None
     try:
         t = float(str(v).strip())
@@ -538,7 +538,7 @@ def param_settle_tol(environ=None):
     parameter between the last two solves, in units of its error, is above this.  Unset = None (off; the number is
     printed either way).  Must be a number in (0, 10)."""
     v = (os.environ if environ is None else environ).get('BP3M_PARAM_SETTLE')
-    if v is None or str(v).strip() == '':
+    if v is None or str(v).strip().lower() in ('', 'off'):      # 12-25: 'off' = an explicit value for "no rule" (audit review 60)
         return None
     try:
         t = float(str(v).strip())

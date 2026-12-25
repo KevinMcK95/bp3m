@@ -157,7 +157,7 @@ def effective_switches(environ=None) -> dict:
 #   BP3M_XMATCH_DRIFT           0 | 1                (bp3m.pipeline.xmatch_drift)
 #   BP3M_PARAM_SETTLE / BP3M_ALPHA_SETTLE   'unset' or the tolerance;   BP3M_MIN_PHASE_B   the number (default 1)
 def _num_or_unset(v) -> str:
-    return 'unset' if v is None else format(float(v), 'g')
+    return 'off' if v is None else format(float(v), 'g')      # 'off' can be set (BP3M_PARAM_SETTLE=off); 'unset' could not
 
 
 def _eff_match_trust(env) -> str:
@@ -191,8 +191,18 @@ OTHER_EFFECTIVE = {
 }
 # what a record made before 12-25 was run with, unless it had set the name itself (then it is listed under 'unknown')
 OTHER_LEGACY = {'BP3M_MATCH_TRUST': 'record', 'BP3M_ABS_BRIGHTNESS_GATE': 'record', 'BP3M_ABS_BRIGHTNESS_REF': 'default',
-                'BP3M_XMATCH_DRIFT': '0', 'BP3M_PARAM_SETTLE': 'unset', 'BP3M_MIN_PHASE_B': '1', 'BP3M_ALPHA_SETTLE': 'unset'}
+                'BP3M_XMATCH_DRIFT': '0', 'BP3M_PARAM_SETTLE': 'off', 'BP3M_MIN_PHASE_B': '1', 'BP3M_ALPHA_SETTLE': 'off'}
 MATCH_STOP_ENV = frozenset(OTHER_EFFECTIVE)
+# Which of them stop a stage that solves the alignment again (audit review 60).  The stopping switches and the trust
+# switch always.  The three that act only while HST images are MATCHED to Gaia (brightness gate, its table, the drift
+# search) stop only a stage that does such matching itself: none does today (v2, CTE, pop fit and rotation reuse the v1
+# matches by key and checksum), so for them a difference is printed, not refused.
+MATCHING_ONLY = ('BP3M_ABS_BRIGHTNESS_GATE', 'BP3M_ABS_BRIGHTNESS_REF', 'BP3M_XMATCH_DRIFT')
+STAGES_MATCHING_HST = ()
+
+
+def _how_to_set(k, v) -> str:
+    return f'unset {k}' if (k == 'BP3M_ABS_BRIGHTNESS_REF' and v == 'default') else f'{k}={v}'
 
 
 def effective_other(environ=None) -> dict:
@@ -206,7 +216,7 @@ def recorded_other(cfg) -> dict:
     rec = (cfg or {}).get('bp3m_env') or {}
     eff = rec.get('effective_other')
     if eff is not None:
-        return {k: str(eff.get(k, OTHER_LEGACY[k])) for k in OTHER_EFFECTIVE}
+        return {k: ('off' if str(eff.get(k, OTHER_LEGACY[k])) == 'unset' else str(eff.get(k, OTHER_LEGACY[k]))) for k in OTHER_EFFECTIVE}   # 'unset': records of 15e7cd7
     old = {k: str(v) for k, v in (rec.get('unknown') or {}).items() if k in MATCH_STOP_ENV}
     return {k: (OTHER_EFFECTIVE[k](old) if k in old else OTHER_LEGACY[k]) for k in OTHER_EFFECTIVE}
 
@@ -259,10 +269,14 @@ def check_env(cfg, stage: str, upstream: str, environ=None) -> list:
         msg = (f"{stage}: matching / stopping-rule switch(es) differ from the {upstream} alignment's record"
                + (" (no record: made before 12-25, old values)" if (rec is None or rec.get('effective_other') is None) else "") + ": "
                + '; '.join(f"{k}: alignment {a!r}, now {b!r}" for k, a, b in odiff))
-        if stage in STAGES_RESOLVING_ALIGNMENT:
-            raise SystemExit(msg + ".  This stage solves the alignment again and must run with the alignment's values.")
-        print("  NOTE: " + msg + " -- this stage does not solve the alignment again; the alignment it reuses was made "
-              "with the recorded values.")
+        hard = [(k, a, b) for k, a, b in odiff if stage in STAGES_RESOLVING_ALIGNMENT and (k not in MATCHING_ONLY or stage in STAGES_MATCHING_HST)]
+        if hard:
+            raise SystemExit(msg + ".  This stage solves the alignment again and must run with the alignment's values; set "
+                             + ', '.join(_how_to_set(k, a) for k, a, _ in hard)
+                             + " for this stage, or make a new alignment with the current values.")
+        print("  NOTE: " + msg + " -- not acted on by this stage (it does not match HST images to Gaia"
+              + ("" if stage in STAGES_RESOLVING_ALIGNMENT else " and does not solve the alignment again")
+              + "); the alignment it reuses was made with the recorded values.")
     if rec is None:
         print(f"  WARNING: {stage}: the {upstream} run_config.json records no bp3m_env (run before 11-28): the result-affecting "
               f"BP3M_* environment could NOT be verified against it (in effect now: "

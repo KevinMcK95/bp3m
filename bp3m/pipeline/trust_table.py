@@ -155,7 +155,8 @@ def build(folders, params_meta, run_key: str) -> dict:
     states = {}
     for v in images.values():
         states[v['state']] = states.get(v['state'], 0) + 1
-    meta = dict(table_version=TABLE_VERSION, run_key=str(run_key), digest=digest_of(pairs, run_key), n_status=len(pairs),
+    from bp3m import abs_brightness as _ab
+    meta = dict(table_version=TABLE_VERSION, run_key=str(run_key), brightness_table=_ab.TABLE_VERSION, digest=digest_of(pairs, run_key), n_status=len(pairs),
                 n_accepted=len(rows), states=states, mode='record',
                 constants={k: getattr(MT, k) for k in ('GAIA_HEADER_PX', 'MANY_STARS', 'SIBLING_PX', 'REF_MIN_PM', 'MANY_MATCHES',
                                                        'LINE_MIN_REF', 'LINE_MIN_SPAN', 'LINE_PERP_PX', 'LINE_STEP_FACTOR',
@@ -192,7 +193,7 @@ def refresh(hst_dir, folders, params_meta, run_key: str, changed: bool, all_fold
         try:
             read_table(hst_dir, folders, params_meta, run_key, check=True)
             return 'kept'
-        except RuntimeError:
+        except Exception:          # stale, or a damaged file (audit review 60): rebuilt
             pass
     write(hst_dir, folders, params_meta, run_key)
     return 'written'

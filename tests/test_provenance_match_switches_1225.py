@@ -10,7 +10,7 @@ NAMES = ('BP3M_MATCH_TRUST', 'BP3M_ABS_BRIGHTNESS_GATE', 'BP3M_ABS_BRIGHTNESS_RE
 def test_defaults_are_recorded_when_unset(capsys):
     out = PV.env_record({})
     assert out['effective_other'] == {'BP3M_MATCH_TRUST': 'record', 'BP3M_ABS_BRIGHTNESS_GATE': 'record', 'BP3M_ABS_BRIGHTNESS_REF': 'default',
-                                      'BP3M_XMATCH_DRIFT': '0', 'BP3M_PARAM_SETTLE': 'unset', 'BP3M_MIN_PHASE_B': '1', 'BP3M_ALPHA_SETTLE': 'unset'}
+                                      'BP3M_XMATCH_DRIFT': '0', 'BP3M_PARAM_SETTLE': 'off', 'BP3M_MIN_PHASE_B': '1', 'BP3M_ALPHA_SETTLE': 'off'}
     assert set(out['effective_other']) == set(NAMES) == set(PV.OTHER_EFFECTIVE)
 
 
@@ -36,7 +36,7 @@ def test_a_stage_that_solves_again_must_match(capsys):
         PV.check_env(v1, 'bp3m-v2', 'v1', {})                                # v2 without the rule on a v1 made with it
     assert 'BP3M_PARAM_SETTLE' in str(e.value)
     plain = {'bp3m_env': PV.env_record({})}
-    for env in ({'BP3M_PARAM_SETTLE': '0.05'}, {'BP3M_MIN_PHASE_B': '10'}, {'BP3M_ABS_BRIGHTNESS_GATE': 'on'}, {'BP3M_XMATCH_DRIFT': '1'}):
+    for env in ({'BP3M_PARAM_SETTLE': '0.05'}, {'BP3M_MIN_PHASE_B': '10'}, {'BP3M_ALPHA_SETTLE': '0.02'}):
         with pytest.raises(SystemExit):
             PV.check_env(plain, 'bp3m-v2', 'v1', env)
     assert PV.check_env(plain, 'bp3m-v2', 'v1', {'BP3M_MATCH_TRUST': 'record', 'BP3M_ABS_BRIGHTNESS_GATE': 'record'}) == []   # explicit default = default
@@ -52,3 +52,45 @@ def test_a_record_made_before_this_change_counts_as_the_old_values(capsys):
         PV.check_env({'bp3m_env': old}, 'bp3m-v2', 'v1', {'BP3M_PARAM_SETTLE': '0.05'})
     older = dict(old); older['unknown'] = {'BP3M_PARAM_SETTLE': '0.05'}        # a run of 12-24 that had set it: recorded under 'unknown' then
     assert PV.check_env({'bp3m_env': older}, 'bp3m-v2', 'v1', {'BP3M_PARAM_SETTLE': '0.05'}) == []
+
+
+# ---- audit review 60, section 3 ----
+def test_off_is_a_value_one_can_set():
+    from bp3m import solver as S
+    for name, f in (('BP3M_PARAM_SETTLE', S.param_settle_tol), ('BP3M_ALPHA_SETTLE', S.alpha_settle_tol)):
+        assert f({name: 'off'}) is None and f({name: ' OFF '}) is None and f({}) is None
+        assert PV.effective_other({name: 'off'})[name] == 'off' == PV.effective_other({})[name]
+    assert PV.OTHER_LEGACY['BP3M_PARAM_SETTLE'] == 'off' and PV.OTHER_LEGACY['BP3M_ALPHA_SETTLE'] == 'off'
+
+
+def test_v2_on_an_old_v1_when_the_rule_is_in_effect(capsys):
+    """Today the rule is in effect only when set; once it is a default the same holds for an unset environment.  An old
+    v1 (made without the rule) must be refused WITH the value to set, and must run with that value."""
+    old = PV.env_record({}); del old['effective_other']; old.pop('match_and_stop', None)
+    with pytest.raises(SystemExit) as e:
+        PV.check_env({'bp3m_env': old}, 'bp3m-v2', 'v1', {'BP3M_PARAM_SETTLE': '0.05'})
+    assert 'BP3M_PARAM_SETTLE=off' in str(e.value)
+    assert PV.check_env({'bp3m_env': old}, 'bp3m-v2', 'v1', {'BP3M_PARAM_SETTLE': 'off'}) == []
+    new = {'bp3m_env': PV.env_record({'BP3M_PARAM_SETTLE': '0.05', 'BP3M_MIN_PHASE_B': '3'})}
+    with pytest.raises(SystemExit) as e:
+        PV.check_env(new, 'bp3m-v2', 'v1', {})
+    assert 'BP3M_PARAM_SETTLE=0.05' in str(e.value) and 'BP3M_MIN_PHASE_B=3' in str(e.value)
+    rec15 = PV.env_record({}); rec15['effective_other'] = dict(rec15['effective_other'], BP3M_PARAM_SETTLE='unset', BP3M_ALPHA_SETTLE='unset')
+    assert PV.check_env({'bp3m_env': rec15}, 'bp3m-v2', 'v1', {}) == []      # a record of 15e7cd7 said 'unset' for 'off'
+
+
+def test_matching_switches_do_not_stop_a_stage_that_does_not_match(capsys):
+    plain = {'bp3m_env': PV.env_record({})}
+    assert PV.STAGES_MATCHING_HST == ()                                       # no later stage matches HST images to Gaia itself
+    for env in ({'BP3M_ABS_BRIGHTNESS_GATE': 'on'}, {'BP3M_XMATCH_DRIFT': '1'}, {'BP3M_ABS_BRIGHTNESS_REF': '/x.csv'}):
+        capsys.readouterr()
+        assert PV.check_env(plain, 'bp3m-v2', 'v1', env) == []
+        assert list(env)[0] in capsys.readouterr().out                        # said, not refused
+    with pytest.raises(SystemExit) as e:
+        PV.check_env({'bp3m_env': PV.env_record({'BP3M_ABS_BRIGHTNESS_REF': '/x.csv'})}, 'bp3m-v2', 'v1', {'BP3M_MIN_PHASE_B': '4'})
+    assert 'BP3M_MIN_PHASE_B=1' in str(e.value) and 'BRIGHTNESS_REF' not in str(e.value).split('must run')[1]
+
+
+def test_status_files_carry_the_effective_values():
+    from bp3m.pipeline import cross_match as CM
+    assert CM._code_and_env()['bp3m_effective_other'] == PV.effective_other()

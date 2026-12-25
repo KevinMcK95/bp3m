@@ -156,3 +156,12 @@ def test_a_part_of_a_field_does_not_overwrite_the_table(tmp_path):
     assert TT.refresh(tmp_path, F[:2], PM, 'rk1', changed=True, all_folders=F) == 'partial' and not TT.table_path(tmp_path, 'rk1').exists()
     from bp3m.pipeline import cross_match as CM
     assert inspect.getsource(CM.run_cross_match).count('all_folders=_tt_all') == 1       # the one refresh call both paths use
+
+
+# ---- audit review 60 ----
+def test_damaged_table_is_stale_and_meta_names_the_brightness_table(tmp_path):
+    from bp3m import abs_brightness as AB
+    F = _field(tmp_path); p = TT.write(tmp_path, F, PM, 'rk1')
+    assert json.loads(p.read_text())['meta']['brightness_table'] == AB.TABLE_VERSION
+    p.write_text('{ not json')
+    assert TT.refresh(tmp_path, F, PM, 'rk1', changed=False) == 'written' and json.loads(p.read_text())['meta']['n_accepted'] == 6
