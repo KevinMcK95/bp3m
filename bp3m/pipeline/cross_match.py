@@ -67,7 +67,7 @@ def _code_and_env() -> dict:
 
 def _write_xmatch_status(root: Path, status: str, params_meta: dict,
                           reason: str = '', n_matched: int = 0, abs_brightness: "dict | None" = None,
-                          rejected_candidate: "dict | None" = None) -> None:
+                          rejected_candidate: "dict | None" = None, origin: "dict | None" = None) -> None:
     """Write xmatch_status_<key>.json recording the outcome of a cross-match attempt (11-29, decision 9: keyed by the full
     params incl. gdc_id; the legacy xmatch_status.json is never written)."""
     import datetime
@@ -75,6 +75,8 @@ def _write_xmatch_status(root: Path, status: str, params_meta: dict,
     if status == 'success':                                # 12-24 (Kevin's decision 3): no success without the brightness verdict
         from bp3m import abs_brightness as _ab
         _ab.require_kept(abs_brightness, f'{Path(root).name} cross-match status')
+        from bp3m import match_trust as _mt                # 12-25 (trust wiring step 1): no success without its origin
+        _mt.check_origin(origin, f'{Path(root).name} cross-match status')
     sp = _mf.keyed_target(root, params_meta)['status']
     _mf.guard_write(sp, 'cross-match status')
     _mf.mark_created(sp); _mf.invalidate()
@@ -84,6 +86,7 @@ def _write_xmatch_status(root: Path, status: str, params_meta: dict,
         'n_matched': n_matched,
         **({'abs_brightness': abs_brightness} if abs_brightness is not None else {}),
         **({'rejected_candidate': rejected_candidate} if rejected_candidate is not None else {}),
+        **({'origin': origin} if (origin is not None and status == 'success') else {}),
         'params':    params_meta,
         'timestamp': datetime.datetime.now().isoformat(timespec='seconds'),
         **_code_and_env(),                                 # 12-23 (audit T1): code + every BP3M_* switch in effect
@@ -441,6 +444,8 @@ def _match_one(args):
                 _old.unlink()
         from bp3m.pipeline import xmatch_seed_retry as _sr
         from bp3m import abs_brightness as _ab
+        from bp3m import match_trust as _mt
+        _origin_px = _off                              # 12-25: the width of the search whose result is kept (origin record)
         if _sr.is_seeded(name) and _kt['status'].exists() and json.loads(_kt['status'].read_text()).get('status') == 'failed':
             # 12-15 seeded retry: ONE attempt seeded with the image's own old solution, production gates unchanged; the failed
             # attempt's keyed status / log are copied to *.pre_seedretry_1215 first (this key's files are then rewritten)
@@ -454,7 +459,7 @@ def _match_one(args):
                 _ok = False; _note['result'] = f"absolute brightness: {_abr['reason']}"
             if _ok:
                 _install_keyed(work, root_final, _kt)
-                _write_xmatch_status(root_final, 'success', params_meta, n_matched=_note['n_matched'], abs_brightness=_abr)
+                _write_xmatch_status(root_final, 'success', params_meta, n_matched=_note['n_matched'], abs_brightness=_abr, origin=_mt.make_origin('seeded_retry', guess_from=[f'{name} (its own older solution)']))
             else:
                 _write_xmatch_status(root_final, 'failed', params_meta,
                                      reason=f"seeded retry (12-15) failed: {_note.get('result')}", abs_brightness=_abr)
@@ -493,6 +498,8 @@ def _match_one(args):
                                  log_mode='a', **_psi_kw)
             _post2 = out.stat().st_mtime if out.exists() else None
             _wide_new = _post2 is not None and _post2 != _pre2
+            if _wide_new and (not _marginal or _fap_of() < _fap1):       # the wide result is the one kept below
+                _origin_px = WIDE_DISCOVERY_OFFSET
             if _marginal:
                 if not (_wide_new and _fap_of() < _fap1):
                     for _f in _keep:          # the first attempt stays
@@ -520,6 +527,7 @@ def _match_one(args):
                 _ok3, _why3, _by3 = very_wide_verdict(_fap3, _t3.get('chance_n_win'), _abr3)
                 if _ok3:
                     file_updated = True
+                    _origin_px = VERY_WIDE_DISCOVERY_OFFSET
                 else:   # not decisive at this window size: discard.  12-24 evening: the candidate is KEPT beside the status
                     # (rejected_candidate_<key>_*.csv; names no matched_gaia_* reader picks up) for bp3m.sibling_way_back
                     import shutil as _sh3
@@ -549,7 +557,7 @@ def _match_one(args):
             n = 0
         elif file_updated and n > 0:
             _install_keyed(work, root_final, _kt)
-            _write_xmatch_status(root_final, 'success', params_meta, n_matched=n, abs_brightness=_abr)
+            _write_xmatch_status(root_final, 'success', params_meta, n_matched=n, abs_brightness=_abr, origin=_mt.make_origin('own_search', search_px=_origin_px))
         else:
             # No new output (process_single_image returned early or found no matches): a stale KEYED result of this key
             # (retry of a failed image) is removed so it is not mistaken for a success; nothing else is touched.

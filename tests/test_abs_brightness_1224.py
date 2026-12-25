@@ -110,7 +110,8 @@ def test_status_writer_refuses_a_success_without_a_verdict(tmp_path):
         with pytest.raises(RuntimeError, match='abs_brightness'):
             CM._write_xmatch_status(tmp_path, 'success', p, n_matched=5, abs_brightness=bad)
     assert not list(tmp_path.glob('xmatch_status_*.json'))       # nothing was written
-    CM._write_xmatch_status(tmp_path, 'success', p, n_matched=5, abs_brightness={'verdict': 'pass', 'diff': 0.1})
+    CM._write_xmatch_status(tmp_path, 'success', p, n_matched=5, abs_brightness={'verdict': 'pass', 'diff': 0.1},
+                            origin={'how': 'own_search', 'search_px': 50})      # 12-25: a success also needs its origin
     import json
     st = json.loads(next(tmp_path.glob('xmatch_status_*.json')).read_text())
     assert st['status'] == 'success' and st['abs_brightness']['verdict'] == 'pass'

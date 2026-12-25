@@ -22,6 +22,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from bp3m import match_trust as _mt   # 12-25: origin record of an accepted match (pure module)
 
 GROUP_PASS_VERSION = 1
 MIN_SIB_MATCHES = 5      # a member needs >= this many matches to define the shared header error
@@ -551,7 +552,7 @@ def gate_rejects(rec) -> bool:
 
 
 def _accept(member, tmp: Path, n_new: int, params_meta: dict, note: dict, apply: bool, out_root: Path | None,
-            abs_brightness: "dict | None" = None):
+            abs_brightness: "dict | None" = None, origin: "dict | None" = None):
     """Install the scratch result (in place, or under out_root/<image>/ for a dry run).  Refuses without a brightness
     verdict that allows a success (the caller asks brightness_gate first and does not call this on 'reject')."""
     import shutil
@@ -560,6 +561,8 @@ def _accept(member, tmp: Path, n_new: int, params_meta: dict, note: dict, apply:
     dest = member.root if apply else (out_root / member.name)
     dest.mkdir(parents=True, exist_ok=True)
     if apply:            # 11-29: keyed files of the run's key (legacy files materialized, never rewritten)
+        from bp3m import match_trust as _mt              # 12-25 (trust wiring step 1): no success without its origin
+        _mt.check_origin(origin, f'{member.name} group-pass status')
         kf = _keyed_for_write(dest)
         targets = {'matched_gaia.csv': kf['matched'], 'transformation.csv': kf['transformation'],
                    'diagnostic_plots.png': dest / f"diagnostic_plots_{kf['key']}.png",
@@ -578,7 +581,7 @@ def _accept(member, tmp: Path, n_new: int, params_meta: dict, note: dict, apply:
             f.write(log.read_text())
     if apply:
         _write_status(dest, {'status': 'success', 'reason': '', 'n_matched': int(n_new), 'params': params_meta,
-                             'abs_brightness': abs_brightness, 'group_pass': note}, path=kf['status'])
+                             'abs_brightness': abs_brightness, 'origin': origin, 'group_pass': note}, path=kf['status'])
 
 
 def run_group_pass(folders: list, gaia_df: pd.DataFrame, match_kwargs: dict, params_meta_for,
@@ -646,8 +649,10 @@ def run_group_pass(folders: list, gaia_df: pd.DataFrame, match_kwargs: dict, par
                                                         rms_bad=i.get('rms_bad', False), rms=i.get('rms')))
                         continue
                     guess, reason = cons[0], f"{i['cls']}: seeded from {cons[2]} sibling(s)"
+                    i['guess_from'] = [s.name for s in trusted if s is not m and s.E is not None]     # consensus()'s own list
                 else:
                     guess = m.affine if (i['cls'] == 'trusted' or cons is None) else cons[0]
+                    i['guess_from'] = None if guess is m.affine else [s.name for s in trusted if s is not m and s.E is not None]
                     k = _recoverable(m, guess, master, gaia_df)
                     if k == 0:
                         results.setdefault(m.name, dict(cls=i['cls'], result='complete (no recoverable master stars)', n_before=m.n, n_after=m.n))
@@ -728,7 +733,8 @@ def run_group_pass(folders: list, gaia_df: pd.DataFrame, match_kwargs: dict, par
                     res = ''; note['result'] = f"absolute brightness: {_abr['reason']}"; note['abs_brightness'] = _abr
                 if res == 'accepted':
                     note['result'] = 'accepted'; note['n_after'] = int(n_new)
-                    _accept(m, tmp, n_new, params_meta_for(m), note, apply, out_root, abs_brightness=_abr)
+                    _og = (_mt.refined_origin(m.status, 'group_pass') if i.get('guess_from') is None else _mt.make_origin('group_pass', guess_from=i['guess_from']))
+                    _accept(m, tmp, n_new, params_meta_for(m), note, apply, out_root, abs_brightness=_abr, origin=_og)
                     n_changed += 1; changed_groups.add(gi)
             log(f"    [{_ts()}] {k}/{len(outs)} {m.name} [{i['cls']}] {m.n} -> {note['n_after']} matches "
                 f"(+{note.get('n_new_ids', 0)} new, {note.get('n_from_master', 0)} from the group master list"

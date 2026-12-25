@@ -15,6 +15,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from bp3m import match_trust as _mt   # 12-25: origin record of an accepted match (pure module)
 
 DRIFT_VERSION = 1
 MAX_OLD = 25              # candidates: failed, or at most this many matches ...
@@ -191,7 +192,7 @@ def run_drift_pass(folders: list, gaia_df, match_kwargs: dict, params_meta_for, 
             if apply:
                 note['reason'] = f"drifting pointing: shift {note['shift_px']} px, guess from {note['sibling'] or 'the header'}"
                 mem = SimpleNamespace(root=i['root'], name=nm, catalog=i['f']['catalog'])
-                xg._accept(mem, Path(tmp), n, params_meta_for(mem), note, True, None, abs_brightness=_abr)
+                xg._accept(mem, Path(tmp), n, params_meta_for(mem), note, True, None, abs_brightness=_abr, origin=_mt.make_origin('drift_search', guess_from=[note['sibling'] or 'the header']))
                 i['status'], i['n'] = 'success', int(n)          # a possible sibling for round 2
         else:
             note.setdefault('result', 'not decisively better: old result kept')
