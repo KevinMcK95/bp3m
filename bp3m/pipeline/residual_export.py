@@ -81,6 +81,29 @@ def _jsonable(v):
     return str(v)
 
 
+def moving_target_verdict(data_root, field_name: str, image_name: str, telescope: str = 'HST'):
+    """(MTFLAG text or None, verdict dict or None) of one image, read from ITS files (12-25, audit reviews 75 / 76).
+    MTFLAG None = the exposure file could not be read.  The verdict (bp3m.moving_target.judge_files, jitter files of the
+    image folder) is made only for MTFLAG = T.  Nothing stored is trusted: a jitter file that arrives later changes it."""
+    from astropy.io import fits
+    from bp3m import moving_target as MT
+    img_root = Path(data_root) / field_name / telescope / 'mastDownload' / telescope / image_name
+    flc = next((f for f in (img_root / f'{image_name}_flc.fits', img_root / f'{image_name}_flt.fits') if f.exists()), None)
+    if flc is None:
+        return None, None
+    try:
+        flag = fits.getheader(flc, 0).get('MTFLAG')
+    except Exception:
+        return None, None
+    if not MT._is_mt(flag):
+        return 'F', None
+    try:
+        return 'T', MT.judge_files(flc, sorted(img_root.glob('*_jit.fits')))
+    except Exception as exc:
+        v = MT._out('unknown', f'trail unknown: {type(exc).__name__}: {exc}'); v['jitter_file'] = None
+        return 'T', v
+
+
 def export_is_current(output_dir) -> bool:
     """True when <output_dir> holds a complete export of the current LABEL_VERSION that postdates the fit."""
     out_dir = Path(output_dir); rec_p = out_dir / IMAGE_FILE; det = out_dir / 'detections.npz'
@@ -107,6 +130,16 @@ def export_gdc_labels(output_dir, field_name: str, data_root, image_name: str,
     flc = img_root / f'{image_name}_flc.fits'
     cat_p = img_root / f'{image_name}_flc_catalog.fits'
     if not (out_dir / 'detections.npz').exists() or not flc.exists() or not cat_p.exists():
+        return 0
+    # 12-25 (Kevin decision 2; audit reviews 75 / 76): a moving-target exposure whose trail verdict is not 'pass'
+    # ('fail' or 'unknown') gets NO label rows.  The record says why; consolidate_field judges the image again itself.
+    _mtf, _mtv = moving_target_verdict(data_root, field_name, image_name, telescope)
+    if _mtv is not None and _mtv['verdict'] != 'pass':
+        for f in (LABEL_FILE, HDR_FILE):
+            if (out_dir / f).exists():
+                (out_dir / f).unlink()
+        (out_dir / IMAGE_FILE).write_text(json.dumps({'image': image_name, 'field': field_name, 'label_version': LABEL_VERSION, 'n_stage1': 0,
+                                                     'label_refused': 'moving_target', 'moving_target': _mtv}, indent=1, default=_jsonable))
         return 0
     try:
         n_rows, s1_err = _export_stage1(out_dir, field_name, image_name, img_root, flc, cat_p,
@@ -440,6 +473,35 @@ def consolidate_field(field_name: str, data_root, indv_root=None, log=print, out
         sel = set(json.loads((Path(data_root) / field_name / 'HST' / f'{field_name}_selected_obsids.json').read_text()))
     except Exception:
         sel = None
+    # 12-25 (audit reviews 75 / 76): moving-target exposures.  Every image with MTFLAG = T is judged HERE, at every
+    # consolidation, from its own files (an image consolidated before is judged again); 'fail' and 'unknown' get no label
+    # and are named.  Only the MTFLAG header value is remembered (previous manifest), so the other images' exposure files
+    # are opened once, not at every consolidation.
+    try:
+        _mt_old = dict(json.loads(((Path(out_root) if out_root else root) / MANIFEST).read_text()).get('mtflag') or {})
+    except Exception:
+        _mt_old = {}
+    mtflag, mt_ref, mt_pass, mt_noread = {}, {}, [], []
+    for i in sorted(cur):
+        if _mt_old.get(i) == 'F':
+            mtflag[i] = 'F'; continue
+        fl, v = moving_target_verdict(data_root, field_name, i)
+        if fl is None:
+            mt_noread.append(i); continue
+        mtflag[i] = fl
+        if v is not None:
+            if v['verdict'] == 'pass':
+                mt_pass.append(i)
+            else:
+                mt_ref[i] = v
+    for i in mt_ref:
+        cur.pop(i)
+    if mt_ref:
+        log(f"  GDC export: {len(mt_ref)} image(s) of {field_name} are moving-target exposures (MTFLAG=T) without a 'pass' "
+            f"trail verdict and get NO GDC label: " + '; '.join(f"{i} [{v['verdict']}: {v['reason']}]" for i, v in mt_ref.items()))
+    if mt_noread:
+        log(f"  GDC export: MTFLAG could not be read for {len(mt_noread)} image(s) of {field_name} (no exposure file on disk); "
+            f"they are NOT judged as moving targets: {' '.join(mt_noread)}")
     out = Path(out_root) if out_root else root          # 12-18: outputs (and the previous manifest) may go elsewhere (tests)
     old_man = {}
     try:
@@ -488,9 +550,10 @@ def consolidate_field(field_name: str, data_root, indv_root=None, log=print, out
         df.to_csv(tmp, index=False); tmp.replace(out / fname)
         del df, parts
     man = {'field': field_name, 'label_version': LABEL_VERSION, 'built': time.strftime('%Y-%m-%d %H:%M:%S'),
-           'images': cur, 'stale_or_missing_export': stale,
+           'images': cur, 'stale_or_missing_export': stale, 'mtflag': mtflag,
+           'moving_target': {'refused': mt_ref, 'passed': mt_pass, 'mtflag_not_read': mt_noread},
            'n_rows': {k: int(v) for k, v in tables.items()}, 'files': FIELD_FILES}
-    tmp = out / (MANIFEST + '.tmp'); tmp.write_text(json.dumps(man, indent=1)); tmp.replace(out / MANIFEST)
+    tmp = out / (MANIFEST + '.tmp'); tmp.write_text(json.dumps(man, indent=1, default=_jsonable)); tmp.replace(out / MANIFEST)
     log(f"  GDC export consolidated: {field_name} {len(cur)} images ({len(redo)} re-read, {len(keep)} carried over"
         f"{', ' + str(len(stale)) + ' without a current export' if stale else ''}); rows stage-1 "
         f"{man['n_rows']['stage1']}, header-frame {man['n_rows']['hdr']} -> {out} ({time.time() - t0:.0f}s)")
