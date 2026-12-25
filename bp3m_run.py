@@ -1750,7 +1750,7 @@ def main():
             # Remove from selected list and write both manifests
             _selected_obsids = [o for o in _selected_obsids if o not in _scanned_failed]
             _manifest.write_text(_json.dumps(_selected_obsids, indent=2))
-            _failed_manifest.write_text(_json.dumps(_scanned_failed, indent=2))
+            _failed_manifest.write_text(_json.dumps(dict(sorted(_scanned_failed.items())), indent=2))   # 12-25: sorted (audit review 83)
 
     if _failed_manifest.exists():
         try:

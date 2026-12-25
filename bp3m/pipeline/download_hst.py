@@ -1645,7 +1645,7 @@ def _write_selected_obsids(prod_df: pd.DataFrame, hst_dir: Path,
     manifest.write_text(json.dumps(obsids, indent=2))
     failed_manifest = hst_dir / f"{field_name}_failed_obsids.json"
     if failed_obsids:
-        failed_manifest.write_text(json.dumps(failed_obsids, indent=2))
+        failed_manifest.write_text(json.dumps(dict(sorted(failed_obsids.items())), indent=2))   # 12-25: sorted, so two runs give the same file (audit review 83)
     elif failed_manifest.exists():
         failed_manifest.unlink()
 
