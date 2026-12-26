@@ -112,3 +112,39 @@ def test_an_unknown_kind_stops_the_image_with_an_error(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match='kind'):
         MK.marks(d)
     MF.clear()
+
+
+def test_the_marked_shift_is_refused_under_every_key(tmp_path):
+    # audit review 98 item 2: a false place on the sky does not become true with another key (a new GDC gives a new key;
+    # the cena_ucd-320 matches pass the brightness gate).  The real sdq shift, stored under key A; key B asks.
+    d = tmp_path / 'id6h06sdq'; d.mkdir()
+    A, B, C = (d / f'xmatch_status_{k}.json' for k in ('aaaa000011112222', 'bbbb000011112222', 'cccc000011112222'))
+    A.write_text(json.dumps(dict(MATCH, mark_kind='match', marked_shift=[-699.3, 556.7])))
+    assert MK.refuse_new_solution(A, _mk_tr(tmp_path, 0.0)) is None
+    tr = tmp_path / 'tr_cena.csv'
+    pd.DataFrame({'parameter': ['x_cen', 'y_cen', 'xs_o', 'ys_o', 'A', 'B', 'C', 'D', 'xt_o', 'yt_o'],
+                  'value': [100.0, 100.0, 100.0, 100.0, 1.0, 0.0, 0.0, 1.0, 100.0 - 698.0, 100.0 + 555.0]}).to_csv(tr, index=False)
+    assert MK.refuse_new_solution(A, tr) is not None
+    r = MK.refuse_new_solution(B, tr)                        # B has no status file at all
+    assert r is not None and 'xmatch_status_aaaa000011112222.json' in r
+    # the shift kept inside a later success of key A ('superseded_mark') still refuses, for key A and for key C
+    A.write_text(json.dumps(dict(status='success', n_matched=5, superseded_mark=dict(kind='match', status_file=A.name, marked_by='m', reason='r', shift=[-699.3, 556.7]))))
+    assert MK.refuse_new_solution(A, tr) is not None and MK.refuse_new_solution(C, tr) is not None
+    assert MK.refuse_new_solution(C, _mk_tr(tmp_path, 0.0)) is None
+
+
+def test_a_later_failure_does_not_lose_the_shift_kept_in_a_success(tmp_path, monkeypatch):
+    # key A: mark with a shift -> new solution elsewhere (success keeps 'superseded_mark') -> a later rematch FAILS:
+    # the failed status must still carry the marked shift, or the false place could come back.
+    d, hst, pm, p = _img(tmp_path, 'jlate'); k = MF.key_for(pm); sp = d / f'xmatch_status_{k}.json'; calls = []
+    sp.write_text(json.dumps(dict(MATCH, params=pm, marked_shift=[40.0, 0.0])))
+    monkeypatch.setattr(GCM, 'process_single_image', _psi(calls, xt=0.0))
+    CM._match_one((hst, pd.DataFrame({'source_id': [1]}), {'params_meta': pm}))
+    assert json.loads(sp.read_text())['status'] == 'success'
+    CM._write_xmatch_status(d, 'failed', pm, reason='later rematch found nothing')
+    st = json.loads(sp.read_text())
+    assert st['status'] == 'failed' and st['superseded_mark']['shift'] == [40.0, 0.0]
+    assert MK.refuse_new_solution(sp, _mk_tr(tmp_path, 41.0)) is not None
+    XG._write_status(d, dict(status='failed', reason='group pass bookkeeping'), path=sp)
+    assert json.loads(sp.read_text())['superseded_mark']['shift'] == [40.0, 0.0]
+    MF.clear()

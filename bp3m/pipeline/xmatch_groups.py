@@ -540,7 +540,7 @@ def _write_status(root: Path, base: dict, path: "Path | None" = None) -> None:
     _mm = _mkw.match_mark_of_status(p)
     if _mm is not None and base.get('status') != 'success' and _mkw.status_is_match_mark(p):
         return                                             # a failed / bookkeeping write does not erase the mark
-    if _mm is not None and base.get('status') == 'success':
+    if _mm is not None:                                    # kept through later successes AND failures (review 98)
         base['superseded_mark'] = _mm
     _mf().guard_write(p, 'cross-match status'); _mf().mark_created(p)
     p.write_text(json.dumps(_clean(base), indent=2, default=str)); _mf().invalidate()

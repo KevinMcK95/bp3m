@@ -100,7 +100,7 @@ def _write_xmatch_status(root: Path, status: str, params_meta: dict,
         **({'marked_by': mark_copy['marked_by'], 'mark_copied_from': mark_copy['mark_copied_from']}
            if (mark_copy and status == 'failed') else {}),
         **({'origin': origin} if (origin is not None and status == 'success') else {}),
-        **({'superseded_mark': _mm} if (_mm is not None and status == 'success') else {}),
+        **({'superseded_mark': _mm} if _mm is not None else {}),      # kept through later successes AND failures (review 98)
         'params':    params_meta,
         'timestamp': datetime.datetime.now().isoformat(timespec='seconds'),
         **_code_and_env(),                                 # 12-23 (audit T1): code + every BP3M_* switch in effect

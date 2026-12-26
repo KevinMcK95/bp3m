@@ -102,18 +102,32 @@ def status_is_match_mark(status_path) -> bool:
     return bool(st is not None and _is_mark(st) and kind_of(st) == 'match')
 
 
+def marked_shifts(img_dir) -> list:
+    """Every shift a 'match' mark of the image stores, under ANY key: marks that stand, and marks kept inside a later
+    success ('superseded_mark').  [{'shift': [sx, sy], 'status_file': ..., 'marked_by': ...}]"""
+    out = []
+    for p in sorted(Path(img_dir).glob('xmatch_status_*.json')):
+        m = match_mark_of_status(p)
+        if m is not None and m.get('shift'):
+            out.append({'shift': [float(m['shift'][0]), float(m['shift'][1])], 'status_file': m.get('status_file', p.name), 'marked_by': m.get('marked_by', '')})
+    return out
+
+
 def refuse_new_solution(status_path, transformation_csv):
-    """Reason (text) when a new solution for this key lies within NEAR_PX of the shift a 'match' mark of this key stores;
-    None when there is no such mark, the mark stores no shift, or the new shift is elsewhere / cannot be read."""
-    m = match_mark_of_status(status_path)
-    if m is None or not m.get('shift'):
+    """Reason (text) when a new solution lies within NEAR_PX of a shift that ANY 'match' mark of the image stores, under
+    any key (audit review 98: a false place on the sky does not become true with another key).  <status_path> is the
+    status file of the key being written; only its folder matters.  None when no mark of the image stores a shift, or
+    the new shift is elsewhere / cannot be read."""
+    ms = marked_shifts(Path(status_path).parent)
+    if not ms:
         return None
     from bp3m.pipeline.trust_table import shift_of
     sx, sy = shift_of(transformation_csv)
-    d = ((sx - m['shift'][0]) ** 2 + (sy - m['shift'][1]) ** 2) ** 0.5
-    if d == d and d <= NEAR_PX:
-        return (f"new solution at shift ({sx:.1f}, {sy:.1f}) px lies {d:.1f} px from the marked shift "
-                f"({m['shift'][0]:.1f}, {m['shift'][1]:.1f}) of {m['status_file']} ({m['marked_by']}): refused")
+    for m in ms:
+        d = ((sx - m['shift'][0]) ** 2 + (sy - m['shift'][1]) ** 2) ** 0.5
+        if d == d and d <= NEAR_PX:
+            return (f"new solution at shift ({sx:.1f}, {sy:.1f}) px lies {d:.1f} px from the marked shift "
+                    f"({m['shift'][0]:.1f}, {m['shift'][1]:.1f}) of {m['status_file']} ({m['marked_by']}): refused")
     return None
 
 
