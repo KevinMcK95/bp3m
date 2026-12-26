@@ -68,7 +68,8 @@ def _code_and_env() -> dict:
 
 def _write_xmatch_status(root: Path, status: str, params_meta: dict,
                           reason: str = '', n_matched: int = 0, abs_brightness: "dict | None" = None,
-                          rejected_candidate: "dict | None" = None, origin: "dict | None" = None) -> None:
+                          rejected_candidate: "dict | None" = None, origin: "dict | None" = None,
+                          search_refusals: "list | None" = None) -> None:
     """Write xmatch_status_<key>.json recording the outcome of a cross-match attempt (11-29, decision 9: keyed by the full
     params incl. gdc_id; the legacy xmatch_status.json is never written)."""
     import datetime
@@ -87,6 +88,7 @@ def _write_xmatch_status(root: Path, status: str, params_meta: dict,
         'n_matched': n_matched,
         **({'abs_brightness': abs_brightness} if abs_brightness is not None else {}),
         **({'rejected_candidate': rejected_candidate} if rejected_candidate is not None else {}),
+        **({'search_refusals': search_refusals} if search_refusals else {}),
         **({'origin': origin} if (origin is not None and status == 'success') else {}),
         'params':    params_meta,
         'timestamp': datetime.datetime.now().isoformat(timespec='seconds'),
@@ -169,6 +171,29 @@ def very_wide_verdict(fap_global, n_counted, brightness):
                            f"{'no difference' if d is None else format(float(d), '+.2f') + ' mag'} from the filter reference "
                            f"(limit {_cm.LOOK_ELSEWHERE_BRIGHT_MAG} mag)"), 'brightness'
     return True, 'accepted', None
+
+
+def _test_vwide_gaia_header() -> bool:
+    """TEST TOOL (audit review 93 item 4), never set in production: BP3M_TEST_VWIDE_GAIA_HEADER=1 lets the +-1000 px
+    attempt run also for an exposure whose header says it is aligned to Gaia, under the same rules.  Unset / empty: as
+    before (the attempt is skipped).  Any other value is refused."""
+    v = os.environ.get('BP3M_TEST_VWIDE_GAIA_HEADER', '')
+    if v == '':
+        return False
+    if v != '1':
+        raise ValueError(f"BP3M_TEST_VWIDE_GAIA_HEADER={v!r}: only '1' (or unset) is allowed")
+    return True
+
+
+def _fail_reason(rejcand, refusals) -> str:
+    """Reason of a failed cross-match: the very-wide candidate's refusal if there was one, else the matcher's own refusals
+    per search (12-25, audit review 93 item 4: before, 'no matches found' also when a gate refused candidates), else
+    'no matches found'."""
+    if rejcand is not None:
+        return f"very-wide candidate rejected ({rejcand['rejected_by']}): {rejcand['reason']}"
+    if refusals:
+        return 'no match accepted: ' + '; '.join(f"+-{r['search_px']} px search: {r['reason']}" for r in refusals)
+    return 'no matches found (gaia_cross_match produced no output)'
 
 
 def _header_wcs_gaia_aligned(flc_path) -> bool:
@@ -492,7 +517,13 @@ def _match_one(args):
             _kt['status'].write_text(json.dumps(_st, indent=2, default=str))
             print(f"  seed retry {name}: {_note.get('result')} (agree {_note.get('agree_px')} px, n={_note.get('n_matched', 0)})")
             return name, (_note['n_matched'] if _ok else 0), None
-        process_single_image(hst_dict, gaia_df, discovery_max_offset=_off, **_psi_kw)
+        from gaia_cross_match import cross_match as _gcm
+        _refs = []                              # 12-25: the matcher's own refusals, one per search that had candidates refused
+        def _note_refusal():
+            _r = getattr(_gcm, 'LAST_REFUSAL', {}).pop(name, None)
+            if _r:
+                _refs.append(dict(_r))
+        process_single_image(hst_dict, gaia_df, discovery_max_offset=_off, **_psi_kw); _note_refusal()
         post_mtime = out.stat().st_mtime if out.exists() else None
         file_updated = post_mtime is not None and post_mtime != pre_mtime
         # Wide-window retry (2026-10-01): a header more than ~50 px off (47 Tuc j8c051t9q, a
@@ -519,7 +550,7 @@ def _match_one(args):
                 _fap1 = _fap_of()
             _pre2 = out.stat().st_mtime if out.exists() else None
             process_single_image(hst_dict, gaia_df, discovery_max_offset=WIDE_DISCOVERY_OFFSET,
-                                 log_mode='a', **_psi_kw)
+                                 log_mode='a', **_psi_kw); _note_refusal()
             _post2 = out.stat().st_mtime if out.exists() else None
             _wide_new = _post2 is not None and _post2 != _pre2
             if _wide_new and (not _marginal or _fap_of() < _fap1):       # the wide result is the one kept below
@@ -535,10 +566,14 @@ def _match_one(args):
                 file_updated = _wide_new
             post_mtime = out.stat().st_mtime if out.exists() else None
         if (not file_updated and max(_off, WIDE_DISCOVERY_OFFSET) < VERY_WIDE_DISCOVERY_OFFSET
-                and kwargs.get('very_wide_retry', True) and not _header_wcs_gaia_aligned(hst_dict['flc'])):
+                and kwargs.get('very_wide_retry', True)
+                and (not _header_wcs_gaia_aligned(hst_dict['flc']) or _test_vwide_gaia_header())):
+            if _header_wcs_gaia_aligned(hst_dict['flc']):
+                print(f"WARNING: test switch BP3M_TEST_VWIDE_GAIA_HEADER=1: +-{VERY_WIDE_DISCOVERY_OFFSET} px attempt for {name} "
+                      f"although its header says it is aligned to Gaia")
             _pre3 = out.stat().st_mtime if out.exists() else None
             process_single_image(hst_dict, gaia_df, discovery_max_offset=VERY_WIDE_DISCOVERY_OFFSET,
-                                 log_mode='a', **_psi_kw)
+                                 log_mode='a', **_psi_kw); _note_refusal()
             _post3 = out.stat().st_mtime if out.exists() else None
             if _post3 is not None and _post3 != _pre3:
                 # 12-24 (Kevin's decision 5): judged on the look-elsewhere probability of the +-1000 px search
@@ -588,9 +623,8 @@ def _match_one(args):
             for _w in ('matched', 'transformation'):
                 if _kt[_w].exists():
                     _mf.guard_write(_kt[_w]); _kt[_w].unlink()
-            _write_xmatch_status(root_final, 'failed', params_meta, rejected_candidate=_rejcand,
-                                  reason=('no matches found (gaia_cross_match produced no output)' if _rejcand is None else
-                                          f"very-wide candidate rejected ({_rejcand['rejected_by']}): {_rejcand['reason']}"))
+            _write_xmatch_status(root_final, 'failed', params_meta, rejected_candidate=_rejcand, search_refusals=_refs,
+                                 reason=_fail_reason(_rejcand, _refs))
             _keep_log(work, root_final, _kt)
         return name, n, None
     except Exception as exc:

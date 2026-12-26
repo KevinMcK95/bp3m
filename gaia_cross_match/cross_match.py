@@ -1282,6 +1282,11 @@ def _pos_corr_applier(spec):
     return _PCM_CACHE[spec]
 
 
+# 12-25 (audit review 93 item 4): the last refusal of an image's candidates by a gate of this matcher, per image name, for
+# the caller's status reason (same process).  Cleared at the start of every attempt.
+LAST_REFUSAL = {}
+
+
 def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_pm=False, max_mag_diff=3.0, scale_sweep=False, discovery_max_offset=50, use_resid_floor=True, sigma_rot_deg=None, sigma_scale=None, sigma_skew=None, init_resid_max=5.0, pos_corr_model=None,
                          guess_affine=None, guess_max_offset=10.0, log_mode="w", raise_errors=False, field_fill=None, resid_tight_px=None):
     """guess_affine: optional (M, t) predicting this image's HST-pixel -> Gaia-frame mapping
@@ -1291,6 +1296,7 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
     start_time = time.time()
     _search_px0 = discovery_max_offset   # 12-24: the window this attempt searches (a seeded guess narrows the variable below)
     image_name = os.path.basename(hst['flc']).replace("_flc.fits", "")
+    LAST_REFUSAL.pop(image_name, None)
     log_file, original_stdout = os.path.join(hst['root'], "processing_log.txt"), sys.stdout
     sys.stdout = FileLogger(log_file, log_mode)
     if log_mode == "a":
@@ -1749,6 +1755,7 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
         _good = [r for r in _results if r['ok']]
         if not _good:
             print(f"Finished {image_name}: {_results[0]['reason']}", file=original_stdout)
+            LAST_REFUSAL[image_name] = {'search_px': _search_px0, 'reason': str(_results[0]['reason'])}
             return
         _pick = min(_good, key=lambda r: (r['_fap'], -r['n_win']))
         if len(_cands) > 1:
