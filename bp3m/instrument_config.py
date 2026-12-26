@@ -111,9 +111,17 @@ INSTRUMENT_CONFIG = {
         "pixel_scale":  0.128,
         "initial_scale": 1.0,
     },
+    # ── Roman WFI (12-09, Roman-in-BP3M step 1): one entry per SCA below (WFI01..WFI18, 0.11"/px nominal).  Priors are the
+    # defaults until the Roman calibration supplies its own (step 3); the camera model is bp3m.pipeline.roman_camera.
     # ── JWST — add entries here as needed, e.g.: ─────────────────────────────
     # ("NIRCAM", "NRCA1"): {"pixel_scale": 0.031, "initial_scale": 1.0},
 }
+
+ROMAN_WFI_PIXEL_SCALE = 0.11       # arcsec / px, WFI nominal
+ROMAN_WFI_N_SCA = 18
+for _d in range(1, ROMAN_WFI_N_SCA + 1):
+    INSTRUMENT_CONFIG[("WFI", f"WFI{_d:02d}")] = {"pixel_scale": ROMAN_WFI_PIXEL_SCALE, "initial_scale": 1.0}
+del _d
 
 # ── Fallback for unknown instruments ──────────────────────────────────────────
 _UNKNOWN_CONFIG: dict = {}   # inherits everything from _DEFAULT_CONFIG
