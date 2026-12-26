@@ -50,3 +50,26 @@ def test_an_old_alignment_without_a_record_is_checked_by_its_image_names(tmp_pat
         MF.use_recorded(p, 'bp3m-v2')
     assert 'jaaa01aaq' in str(e.value)
     MF.clear()
+
+
+# ── audit review 104 item 4: an alignment that records NO key for an image with a 'match' mark ─────────────────────
+@pytest.mark.parametrize('verdict,stops', [('pass', False), ('reject', True), ('not_judged', True), ('ERROR', True), ('NOFILE', True)])
+def test_no_recorded_key_judges_the_unkeyed_match_by_brightness(tmp_path, monkeypatch, verdict, stops):
+    # old alignments record no match key.  Their image has a 'match' mark (on a later key).  The unkeyed match they read is
+    # judged by brightness; 'reject', 'cannot be judged', an error or a missing file all STOP (silence was the fault).
+    from bp3m import abs_brightness as AB
+    h, p = _field(tmp_path, monkeypatch, record=False)
+    (h / 'jaaa01aaq' / 'xmatch_status_9999000011112222.json').write_text(json.dumps(MATCH))
+    if verdict != 'NOFILE':
+        (h / 'jaaa01aaq' / 'matched_gaia.csv').write_text('x\n'); (h / 'jaaa01aaq' / 'jaaa01aaq_flc.fits').write_text('')
+    def judge(m, flc, path=None):
+        if verdict == 'ERROR': raise KeyError('no reference')
+        return {'verdict': verdict, 'reason': 'test'}
+    monkeypatch.setattr(AB, 'judge_files', judge)
+    if stops:
+        with pytest.raises(SystemExit) as e:
+            MF.use_recorded(p, 'bp3m-v2')
+        assert 'jaaa01aaq' in str(e.value) and 'unkeyed' in str(e.value)
+    else:
+        assert MF.use_recorded(p, 'bp3m-v2') is False            # no record: legacy names, as before
+    MF.clear()

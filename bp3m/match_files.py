@@ -124,6 +124,26 @@ def marked_in_alignment(cfg: dict, field_dir) -> dict:
         mm = next((m for m in ms if m['kind'] == 'match' and m['status_file'] == used), None)
         if mm is not None:
             out[b] = f"the match it read was marked false ({mm['marked_by']}; {mm['status_file']})"
+            continue
+        mk = [m for m in ms if m['kind'] == 'match']
+        if mk and used is None:
+            # 12-25 (audit review 104 item 4): the alignment records NO key for this image (alignments before 11-29), so the
+            # mark cannot be compared with a key.  The unkeyed match it read is judged by brightness; anything but 'pass'
+            # (reject, cannot be judged, error, no file) is a stop: silence here was silence where the evidence is worst.
+            mg = hst / b / LEGACY['matched']
+            flc = next((f for f in (hst / b / f'{b}_flc.fits', hst / b / f'{b}_flt.fits') if f.exists()), None)
+            try:
+                if not mg.exists():
+                    verdict, why = 'no_file', f'{mg.name} is missing'
+                else:
+                    from bp3m import abs_brightness as _ab
+                    v = _ab.judge_files(mg, flc)
+                    verdict, why = str(v.get('verdict')), str(v.get('reason', ''))
+            except Exception as exc:
+                verdict, why = 'cannot_be_judged', f'{type(exc).__name__}: {exc}'
+            if verdict != 'pass':
+                out[b] = (f"the image has a 'match' mark ({mk[0]['marked_by']}; {mk[0]['status_file']}) and this alignment records no "
+                          f"match key; its unkeyed match has brightness verdict {verdict} ({why})")
     return out
 
 
