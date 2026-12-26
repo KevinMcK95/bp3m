@@ -723,9 +723,11 @@ def _load_all_detections(field_dir: Path,
         # pypass CR-recovery detections.  Per-image Gaia matches and v1 alignment detections stay.
         _nm = tbl.dtype.names
         _cr_like = np.zeros(len(cat_y_raw), bool)
-        if 'concentration' in _nm and 'dq_3x3' in _nm and not np.any((np.asarray(tbl['dq_3x3']) & 4096) != 0):
+        _cr_ign = 'cr_flag_ignored' in _nm and bool(np.any(tbl['cr_flag_ignored']))   # fitted with DQ 4096 ignored: like an image without CR flags
+        if 'concentration' in _nm and 'dq_3x3' in _nm and (_cr_ign or not np.any((np.asarray(tbl['dq_3x3']) & 4096) != 0)):
             _conc = np.asarray(tbl['concentration'], float)
             _dq1 = np.asarray(tbl['dq_1x1']) if 'dq_1x1' in _nm else np.zeros(len(_conc), int)
+            if _cr_ign: _dq1 = _dq1 & ~4096
             _cr_like = ((np.isfinite(_conc) & (_conc > _CR_SEED_CONC)) | (~np.isfinite(_conc) & (_dq1 == 0))) \
                        & ~(cat_qfit <= _CR_SEED_QFIT)
         if 'cr_recovered' in _nm:

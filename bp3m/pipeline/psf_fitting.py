@@ -1750,6 +1750,9 @@ def run_psf_fitting(
     _FIT_CACHE_EXCLUDE = {'conc_limit', 'n_jobs', 'backend'}
     _fit_cache_keys = {k: v for k, v in params.items() if k not in _FIT_CACHE_EXCLUDE}
     params_meta = {'lib_dir': str(lib_dir), **_fit_cache_keys}
+    # trial switch (audit review 142): the mask rule enters the cache key ONLY when it is not the default, so existing caches stay valid
+    from pypass.io import cr_flag_mode as _cr_flag_mode
+    if _cr_flag_mode() != 'mask': params_meta['cr_flag_mode'] = _cr_flag_mode()
     # Full params_meta written to disk also records conc_limit for reference,
     # but the cache comparison uses only _fit_cache_keys.
     params_meta_disk = {'lib_dir': str(lib_dir), **params}

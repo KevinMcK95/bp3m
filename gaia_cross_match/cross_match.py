@@ -1508,9 +1508,13 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
         _names = hst_cat.dtype.names
         if 'concentration' in _names and 'dq_3x3' in _names:
             _dq3 = np.asarray(hst_cat['dq_3x3'])
-            if not np.any((_dq3 & 4096) != 0):
+            # a catalogue fitted with DQ 4096 ignored (cr_flag_ignored, pypass BP3M_PYPASS_CR_FLAG=auto) is treated like an
+            # image without CR flags: the flag there marks stars, not cosmic rays
+            _cr_ign = 'cr_flag_ignored' in _names and bool(np.any(hst_cat['cr_flag_ignored']))
+            if _cr_ign or not np.any((_dq3 & 4096) != 0):
                 _conc = np.asarray(hst_cat['concentration'], float)
                 _dq1 = np.asarray(hst_cat['dq_1x1']) if 'dq_1x1' in _names else np.zeros(len(_conc), int)
+                if _cr_ign: _dq1 = _dq1 & ~4096
                 # ... AND a poor PSF fit: bright real stars can have their core clipped (NaN concentration)
                 # yet fit perfectly (pgc_039646 j8hozqkrq: 4 of 6 Gaia stars, qfit 0.02-0.05)
                 _qf = hst_cat['qfit'].astype(float)

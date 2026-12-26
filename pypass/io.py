@@ -844,6 +844,55 @@ CR_CONC_MAX = 1.0             # 1x1 concentration: stars ~0.995, CRs ~1.02 (shar
 # The looser (qfit<0.15) cut let ~70% of Leo I's recovered sources be cosmic rays.
 CR_MATCH_RADIUS_PX = 2.5      # a recovered source this close to an existing detection is a duplicate
 
+# TRIAL SWITCH, default off (audit review 142 item 3, 2026-12-26): BP3M_PYPASS_CR_FLAG=auto.  In an image where the
+# AstroDrizzle cosmic-ray flag is demonstrably wrong (a misregistered association flags the real stars: 47 Tuc
+# jdg302cxq, 98 % of the bright stars), DQ 4096 is ignored for the WHOLE image in the main fit -- the state of every
+# un-associated exposure, which has no 4096 pixel at all.  The recovery pass above cannot repair such an image (its
+# cuts reject ordinary bright stars whose core the fit clips).  Trigger from the pixels only: at least
+# CR_FLAG_OFF_MIN_STARS bright star-like peaks on the image and more than CR_FLAG_OFF_FRAC of them with DQ 4096 on
+# the peak pixel.  A catalogue made this way carries the column cr_flag_ignored (all True) and DQ_IGNORE = 4 | 4096.
+CR_FLAG_OFF_MIN_STARS = 200
+CR_FLAG_OFF_FRAC = 0.5
+
+
+def cr_flag_mode():
+    m = os.environ.get('BP3M_PYPASS_CR_FLAG', 'mask').strip().lower() or 'mask'
+    if m not in ('mask', 'auto'):
+        raise ValueError(f"BP3M_PYPASS_CR_FLAG={m!r}: use 'mask' (default) or 'auto'")
+    return m
+
+
+def bright_star_peaks(sci, dq):
+    """Bright star-like peaks of one chip and whether DQ 4096 sits on each peak pixel: (x, y, flagged).
+    Star test (fixed, audit review 134): local maximum in a 9 px box, > 2000 above the chip median, pixel < 50000,
+    4-neighbour mean > 0.25 peak, min 4-neighbour > 0.13 peak, min diagonal > 0.05 peak, min at 2 px > 0.008 peak
+    (cosmic rays are sharper), no DQ bit other than 4, 8, 4096, 8192 on the peak; 3 px at the chip edge excluded."""
+    from scipy.ndimage import maximum_filter
+    z = np.asarray(sci, dtype=np.float32); q = np.asarray(dq)
+    w = z - np.median(z)
+    def sh(a, b): return np.roll(np.roll(w, a, 0), b, 1)
+    n4 = (sh(1, 0) + sh(-1, 0) + sh(0, 1) + sh(0, -1)) / 4
+    mn4 = np.minimum.reduce([sh(1, 0), sh(-1, 0), sh(0, 1), sh(0, -1)])
+    mn8 = np.minimum.reduce([sh(1, 1), sh(1, -1), sh(-1, 1), sh(-1, -1)])
+    far = np.minimum.reduce([sh(2, 0), sh(-2, 0), sh(0, 2), sh(0, -2)])
+    ok = ((mn4 > .13 * w) & (mn8 > .05 * w) & (far > .008 * w) & (z == maximum_filter(z, 9)) & (w > 2000)
+          & (z < 50000) & (n4 > .25 * w) & ((q & ~12292) == 0))
+    ok[:3, :] = False; ok[-3:, :] = False; ok[:, :3] = False; ok[:, -3:] = False
+    yy, xx = np.nonzero(ok)
+    return xx, yy, (q[yy, xx] & 4096) > 0
+
+
+def cr_flag_untrusted(image_path, chips):
+    """(ignore, n_stars, n_flagged) over all chips of the image: ignore is True when the image has at least
+    CR_FLAG_OFF_MIN_STARS bright star-like peaks and more than CR_FLAG_OFF_FRAC of them carry DQ 4096."""
+    n = nf = 0
+    with fits.open(image_path) as h:
+        for sci_ext, dq_ext, _y in chips:
+            if dq_ext is None: continue
+            _x, _yy, fl = bright_star_peaks(h[sci_ext].data, h[dq_ext].data)
+            n += len(fl); nf += int(fl.sum())
+    return bool(n >= CR_FLAG_OFF_MIN_STARS and nf > CR_FLAG_OFF_FRAC * n), n, nf
+
 
 # Cameras whose FLC/FLT full-frame products have LTV1 = LTV2 = 0, so a nonzero LTV
 # can only mean a subarray readout.  (WFC3/IR FLTs carry LTV = -5 for the trimmed
@@ -1035,6 +1084,12 @@ def run_photometry_fits(
     residuals   = {}
     var_images  = {}
     _dq_arrays: dict = {}   # per-chip raw DQ planes for post-fit DQ stats
+    _cr_off = False         # trial switch BP3M_PYPASS_CR_FLAG=auto: DQ 4096 ignored for the whole image
+    if cr_flag_mode() == 'auto':
+        _cr_off, _n_bs, _n_bf = cr_flag_untrusted(image_path, chips)
+        print(f"  BP3M_PYPASS_CR_FLAG=auto: {_n_bf} of {_n_bs} bright star-like peaks carry DQ 4096 -> "
+              f"{'the flag is IGNORED for the whole image (cr_flag_ignored)' if _cr_off else 'the flag stays masked'}")
+    _dq_ign = int(DQ_IGNORE_BITS) | (4096 if _cr_off else 0)
     for sci_ext, dq_ext, y_offset in chips:
         with fits.open(image_path) as _hdul:
             _sci_hdr = _hdul[sci_ext].header
@@ -1111,7 +1166,7 @@ def run_photometry_fits(
             try:
                 with fits.open(image_path) as _dqh:
                     _dq_array = np.array(_dqh[dq_ext].data, dtype=np.int32)
-                mask = (_dq_array & ~np.int32(DQ_IGNORE_BITS)) != 0
+                mask = (_dq_array & ~np.int32(_dq_ign)) != 0
                 _dq_arrays[sci_ext] = _dq_array
             except Exception:
                 pass
@@ -1175,7 +1230,7 @@ def run_photometry_fits(
             records = result
 
         # --- CR-flag recovery pass (see CR_RECOVERY) ---
-        if CR_RECOVERY and _dq_array is not None and np.any((_dq_array & 4096) != 0):
+        if CR_RECOVERY and not _cr_off and _dq_array is not None and np.any((_dq_array & 4096) != 0):
             _crm = (_dq_array & 4096) != 0
             _mask2 = (_dq_array & ~np.int32(DQ_IGNORE_BITS | 4096)) != 0
             try:
@@ -1265,6 +1320,8 @@ def run_photometry_fits(
     # plane — for every chip, silently corrupting dq_1x1/2x2/3x3 on the first
     # chip of two-chip images.  Fit-time masks were always per-chip correct.)
     from .core import compute_dq_stats
+    if _cr_off:
+        for r in all_records: r._cr_flag_ignored = True
     for sci_ext, dq_ext_i, _y_off in chips:
         _chip_recs = [r for r in all_records
                       if getattr(r, '_chip_ext', sci_ext) == sci_ext]
@@ -1507,6 +1564,10 @@ def catalog_to_table(records, zero_point=0.0,
         t.meta['GDC_FILE'] = os.path.basename(str(gdc_path))
         t.meta['GDC_ID']   = gdc_file_id(str(gdc_path))
     t.meta['DQ_IGNORE'] = int(DQ_IGNORE_BITS)   # provenance of the detection/fit mask policy
+    if len(records) and all(bool(getattr(r, '_cr_flag_ignored', False)) for r in records):
+        # trial switch BP3M_PYPASS_CR_FLAG=auto fired for this image: the column exists ONLY in such catalogues
+        t['cr_flag_ignored'] = np.ones(len(records), dtype=bool)
+        t.meta['DQ_IGNORE'] = int(DQ_IGNORE_BITS) | 4096
     t.meta['SIGMA_FLOOR_X'] = sigma_floor_x
     t.meta['SIGMA_FLOOR_Y'] = sigma_floor_y
     t.meta['EPS_FLUX']      = eps_flux
