@@ -626,6 +626,16 @@ class BP3MSolver:
     star_in_image : dict  (unused; we rebuild this from data)
     """
 
+    # 12-26 (integration of the JWST branch): class-level defaults of the JWST link state, so a solver whose __init__ did
+    # not run (the test doubles of the suite, written before the links existed) solves as a run without links does:
+    # no pair, no group, no linked image.  __init__ and the set-up assign per-instance values as before.
+    _jwst_link = 'none'
+    _jwst_link_sigma_module_mas = None
+    _jwst_link_sigma_visit_mas = None
+    _link_pairs = ()
+    _link_groups = ()
+    _linked_images = frozenset()
+
     def __init__(self, images, stars_per_image, gaia_catalog,
                  star_id_to_idx, image_names, star_in_image,
                  poly_order=1, exclude_2p_from_alignment=False,
