@@ -102,3 +102,21 @@ def test_unmarked_images_are_matched_as_before(tmp_path, monkeypatch):
     name, n, err = CM._match_one((hst, pd.DataFrame({'source_id': [1]}), {'params_meta': pm}))
     assert err is None and n == 2 and len(calls) >= 1
     MF.clear()
+
+
+def test_a_restore_lifts_the_copy_under_another_key(tmp_path, monkeypatch):
+    # audit review 96 item 1 (its own sequence): mark -> run under another key (copy written) -> restore the original.
+    # Before: the copy was read as 'previously failed' and the image stayed failed under that key until forced.
+    d, hst, pm = _img(tmp_path); old = d / 'xmatch_status_0123456789abcdef.json'
+    old.write_text(json.dumps(dict(MARK, params={'other': 1}))); calls = []
+    monkeypatch.setattr(GCM, 'process_single_image', _psi_counting(calls))
+    CM._match_one((hst, pd.DataFrame({'source_id': [1]}), {'params_meta': pm}))
+    assert calls == [] and CM._xmatch_cache_status(d, pm)[0] == 'skip'              # while the mark stands: not run
+    old.write_text(json.dumps({'status': 'success', 'n_matched': 40, 'params': {'other': 1}}))     # restore
+    MF.invalidate()
+    act, why = CM._xmatch_cache_status(d, pm)
+    assert act == 'run' and 'mark' in why and 'lifted' in why, (act, why)
+    name, n, err = CM._match_one((hst, pd.DataFrame({'source_id': [1]}), {'params_meta': pm}))
+    st = json.loads((d / f'xmatch_status_{MF.key_for(pm)}.json').read_text())
+    assert err is None and n == 2 and len(calls) >= 1 and st['status'] == 'success' and 'mark_copied_from' not in st and 'marked_by' not in st
+    MF.clear()

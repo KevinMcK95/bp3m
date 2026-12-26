@@ -284,6 +284,9 @@ def _xmatch_cache_status(hst_root: Path, params_meta: dict
             return 'run', f'could not read {status_path.name}'
         if not _params_match(saved.get('params'), params_meta):
             return 'run', 'params changed'
+        from bp3m import marked as _mk                    # 12-25 (audit review 96 item 1)
+        if _mk.lifted_copy(hst_root, saved):
+            return 'run', f"its status was the copy of a mark ({saved.get('mark_copied_from')}) that has been lifted"
         st = saved.get('status', 'unknown')
         if st == 'success':
             if _mpath.exists():

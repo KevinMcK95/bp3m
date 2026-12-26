@@ -47,3 +47,14 @@ def refuse_success(img_dir, what: str) -> None:
     if rec is not None:
         raise RuntimeError(f"{what}: {Path(img_dir).name} is marked failed ({rec['marked_by']}; {rec['status_file']}); "
                            f"no success may be recorded for it. Only the restore tool lifts a mark.")
+
+
+def lifted_copy(img_dir, status: dict) -> bool:
+    """True when <status> is the COPY of a mark ('mark_copied_from') whose source no longer carries the mark (the restore
+    tool put the old status back, or the file is gone).  Such a status is no verdict on the image: it is matched again
+    (audit review 96 item 1: before, it was read as 'previously failed' and the image stayed failed under that key)."""
+    src = (status or {}).get('mark_copied_from')
+    if not src:
+        return False
+    st = _read(Path(img_dir) / str(src))
+    return not (st is not None and st.get('status') == 'failed' and st.get('marked_by') and not st.get('mark_copied_from'))

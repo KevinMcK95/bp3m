@@ -130,7 +130,7 @@ def use_recorded(run_config_path, stage: str = 'stage', required: bool = False) 
 def clear():
     for k in (ENV_PARAMS, ENV_RECORD, ENV_LEGACY):
         os.environ.pop(k, None)
-    _CACHE.clear(); _RECORD_CACHE.clear()
+    _CACHE.clear(); _RECORD_CACHE.clear(); _MARK_CACHE.clear(); _MARK_SAID.clear()
 
 
 def mode() -> "str | None":
@@ -211,10 +211,42 @@ def _refuse_unkeyed_on_dr4(what: str):
                          f"unkeyed DR3 {what} files; DR4 uses keyed files of its own key or a DR4 alignment's record")
 
 
+_MARK_CACHE = {}      # image folder -> mark record or None (cleared with the other caches)
+_MARK_SAID = set()
+
+
+def _marked(img_dir: Path):
+    """The mark of this image (bp3m.marked), cached per process until invalidate() / clear()."""
+    k = str(img_dir)
+    if k not in _MARK_CACHE:
+        from bp3m import marked as _mk
+        _MARK_CACHE[k] = _mk.marked_record(img_dir)[0]
+    return _MARK_CACHE[k]
+
+
+def marked_left_out(image_names, hst_root) -> dict:
+    """{base image: mark record} for the named images that are marked failed (for the alignment's run_config)."""
+    out = {}
+    for n in sorted({str(n)[:-3] if str(n).endswith(('_hi', '_lo')) else str(n) for n in image_names}):
+        r = _marked(Path(hst_root) / n)
+        if r is not None:
+            out[n] = r
+    return out
+
+
 def path(img_dir, what: str = 'matched') -> Path:
     """The file `what` (matched / transformation / status / source_quality) of this HST image under the process selection.
     A file that does not exist for the selection is returned as a non-existent path (callers test .exists() as before)."""
     img_dir = Path(img_dir)
+    # 12-25 (audit review 96 item 2): an image MARKED failed has unusable star positions whatever the key: no matched and
+    # no transformation file under ANY selection (also when this key holds an older 'success', which is not rewritten).
+    if what in ('matched', 'transformation'):
+        _mrec = _marked(img_dir)
+        if _mrec is not None:
+            if str(img_dir) not in _MARK_SAID:
+                _MARK_SAID.add(str(img_dir))
+                print(f"  {img_dir.name}: marked failed ({_mrec['marked_by']}; {_mrec['status_file']}): left out, whatever the key")
+            return img_dir / f'.no_{what}_marked_failed'
     m = mode()
     if m in (None, 'legacy'):
         _refuse_unkeyed_on_dr4(what)
@@ -360,7 +392,7 @@ def materialize(img_dir, params: "dict | None" = None) -> dict:
 
 
 def invalidate(img_dir=None):
-    _CACHE.clear()
+    _CACHE.clear(); _MARK_CACHE.clear()
 
 
 def drop_keyed_products(img_dir) -> int:
@@ -409,7 +441,8 @@ def record(image_names, hst_root) -> "dict | None":
         ff = recorded().get('field_files') or ff
     out = {'selection': m, 'params': params_common() if m == 'params' else recorded().get('params'),
            'run_key': (run_key(params_common()) if m == 'params' else recorded().get('run_key')),
-           'field_files': ff, 'images': imgs}
+           'field_files': ff, 'images': imgs,
+           'marked_left_out': marked_left_out(bases, hst_root)}       # 12-25 (audit review 96 item 2)
     return out
 
 
