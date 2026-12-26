@@ -92,7 +92,9 @@ def test_offsets_reach_the_consumers():
                                                            'bp3m/pipeline/cte_popfit_v2.py', 'bp3m/pipeline/photometric_zp.py',
                                                            'bp3m/pipeline/data_loader_master.py', 'bp3m/data_loader_flc.py',
                                                            'bp3m/pipeline/hst_catalog_crossmatch.py', 'bp3m/pipeline/run_alignment_cte.py')}
-    assert "df['y_chip'] = np.where(df['chip'] == 4" in src['bp3m/pipeline/residual_export.py']
+    # 12-26 (integration): the JWST branch wrapped the line in a telescope switch; the HST expression is unchanged
+    assert "np.where(df['chip'] == 4, df['y'] - (2051.0 if inst == 'WFC3' else 2048.0), df['y'])" in src['bp3m/pipeline/residual_export.py']
+    assert "df['y_chip'] = (df['y'] if jw else" in src['bp3m/pipeline/residual_export.py']
     assert "df['chip'] = physical_chip(" in src['bp3m/pipeline/header_frame.py']
     assert "'chip_phys' if 'chip_phys' in df.columns" in src['bp3m/pipeline/cte_popfit_v2.py']
     assert '"chip_phys":               _chip_phys' in src['bp3m/pipeline/data_loader_master.py']
