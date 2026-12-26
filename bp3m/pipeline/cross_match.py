@@ -82,6 +82,12 @@ def _write_xmatch_status(root: Path, status: str, params_meta: dict,
         from bp3m import match_trust as _mt                # 12-25 (trust wiring step 1): no success without its origin
         _mt.check_origin(origin, f'{Path(root).name} cross-match status')
     sp = _mf.keyed_target(root, params_meta)['status']
+    from bp3m import marked as _mkw                        # 12-25 (audit review 97): a 'match' mark of this key
+    _mm = _mkw.match_mark_of_status(sp)
+    if _mm is not None and status != 'success' and _mkw.status_is_match_mark(sp):
+        print(f"  {Path(root).name}: new attempt for this key did not succeed ({status}: {str(reason)[:120]}); "
+              f"its mark ({_mm['marked_by']}; {sp.name}) is kept as it is")
+        return
     _mf.guard_write(sp, 'cross-match status')
     _mf.mark_created(sp); _mf.invalidate()
     sp.write_text(json.dumps({
@@ -94,6 +100,7 @@ def _write_xmatch_status(root: Path, status: str, params_meta: dict,
         **({'marked_by': mark_copy['marked_by'], 'mark_copied_from': mark_copy['mark_copied_from']}
            if (mark_copy and status == 'failed') else {}),
         **({'origin': origin} if (origin is not None and status == 'success') else {}),
+        **({'superseded_mark': _mm} if (_mm is not None and status == 'success') else {}),
         'params':    params_meta,
         'timestamp': datetime.datetime.now().isoformat(timespec='seconds'),
         **_code_and_env(),                                 # 12-23 (audit T1): code + every BP3M_* switch in effect
@@ -533,6 +540,9 @@ def _match_one(args):
             _abr = _ab.judge_files(out, hst_dict['flc']) if _ok else None      # 12-24: absolute brightness gate
             if _ok and _ab.enforced(_abr):
                 _ok = False; _note['result'] = f"absolute brightness: {_abr['reason']}"
+            _nm = _mk.refuse_new_solution(_kt['status'], out.parent / 'transformation.csv') if _ok else None      # 12-25 (review 97)
+            if _nm:
+                _ok = False; _note['result'] = _nm; print(f"  {name}: {_nm}")
             if _ok:
                 _install_keyed(work, root_final, _kt)
                 _write_xmatch_status(root_final, 'success', params_meta, n_matched=_note['n_matched'], abs_brightness=_abr, origin=_mt.make_origin('seeded_retry', guess_from=[f'{name} (its own older solution)']))
@@ -639,6 +649,15 @@ def _match_one(args):
                 _lf.write(f"  match of {n} star(s) rejected: absolute brightness: {_abr['reason']}\n")
             _write_xmatch_status(root_final, 'failed', params_meta, abs_brightness=_abr,
                                  reason=f"absolute brightness: {_abr['reason']}")
+            _keep_log(work, root_final, _kt)
+            n = 0
+        elif file_updated and n > 0 and _mk.refuse_new_solution(_kt['status'], out.parent / 'transformation.csv'):
+            # 12-25 (audit review 97): a 'match' mark of this key stores the false shift; the same place is not taken again
+            _nm = _mk.refuse_new_solution(_kt['status'], out.parent / 'transformation.csv')
+            print(f"  {name}: {_nm}")
+            with open(root / 'processing_log.txt', 'a') as _lf:
+                _lf.write(f"  match of {n} star(s) rejected: {_nm}\n")
+            _write_xmatch_status(root_final, 'failed', params_meta, reason=_nm)
             _keep_log(work, root_final, _kt)
             n = 0
         elif file_updated and n > 0:

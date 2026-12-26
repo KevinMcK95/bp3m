@@ -121,6 +121,43 @@ def marked_failed(data_root, field_name: str, image_name: str, telescope: str = 
 _UNREADABLE = {}       # image -> unreadable status files seen by marked_failed (named in the consolidation log)
 
 
+def match_mark_refusal(fit_dir, data_root, field_name: str, image_name: str, telescope: str = 'HST'):
+    """Refusal record or None for a fit folder of an image that carries a 'match' mark (12-25, audit review 97: the MATCH of
+    one key was false, the exposure may be good).  The fit is judged by the match IT read (run_config 'match_files'):
+      - it read the marked key                      -> refused, kind 'match';
+      - it read another key (or the unkeyed files)  -> that match's own brightness verdict decides: only 'pass' keeps the
+        labels; 'reject' and 'not_judged' are refused, kind 'match_other_key' (an image known to attract a false match
+        gets no label from a match that cannot be judged).
+    None when the image has no 'match' mark."""
+    from bp3m import marked as _mk
+    img_root = Path(data_root) / field_name / telescope / 'mastDownload' / telescope / str(image_name)
+    mm = _mk.match_marks(img_root)
+    if not mm:
+        return None
+    try:
+        rec = ((json.loads((Path(fit_dir) / 'run_config.json').read_text()).get('match_files') or {}).get('images') or {}).get(str(image_name)) or {}
+    except Exception:
+        rec = {}
+    st_name = Path(rec['status']).name if rec.get('status') else None
+    for m in mm:
+        if st_name == m['status_file'] or (rec.get('key') and m['status_file'] == f"xmatch_status_{rec['key']}.json"):
+            return {'kind': 'match', 'status_file': m['status_file'], 'marked_by': m['marked_by'], 'reason': m['reason']}
+    from bp3m import match_files as _mfl               # no record: the unkeyed file of the oldest results names
+    matched = (Path(data_root) / rec['matched']) if rec.get('matched') else img_root / _mfl.LEGACY['matched']
+    flc = next((f for f in (img_root / f'{image_name}_flc.fits', img_root / f'{image_name}_flt.fits') if f.exists()), None)
+    try:
+        from bp3m import abs_brightness as _ab
+        v = _ab.judge_files(matched, flc)
+        verdict, why = str(v.get('verdict')), str(v.get('reason', ''))
+    except Exception as exc:
+        verdict, why = 'not_judged', f'{type(exc).__name__}: {exc}'
+    if verdict == 'pass':
+        return None
+    return {'kind': 'match_other_key', 'status_file': mm[0]['status_file'], 'marked_by': mm[0]['marked_by'], 'verdict': verdict,
+            'matched': str(matched.name), 'reason': f"the image has a 'match' mark ({mm[0]['status_file']}); the match this fit read "
+                                                    f"({matched.name}) has brightness verdict {verdict}: {why}"}
+
+
 def refusal_outdated(indv_dir, field_name: str, data_root) -> bool:
     """True when <indv_dir> holds a 'label_refused = moving_target' record that no longer holds: the image's verdict NOW
     (its own files) is 'pass' or it is no moving target, or the limit differs from the one the record was made with.
@@ -133,7 +170,7 @@ def refusal_outdated(indv_dir, field_name: str, data_root) -> bool:
     except Exception:
         return False
     if rec.get('label_refused') == 'marked_failed':       # 12-25: current only while the mark stands (a restore takes it back)
-        return marked_failed(data_root, field_name, d.name) is None
+        return marked_failed(data_root, field_name, d.name) is None and match_mark_refusal(d, data_root, field_name, d.name) is None
     if rec.get('label_refused') != 'moving_target':
         return False
     if (rec.get('moving_target') or {}).get('limit_px') != MT.LIMIT_PX:
@@ -174,6 +211,8 @@ def export_gdc_labels(output_dir, field_name: str, data_root, image_name: str,
     # 12-25 (Kevin decision 2; audit reviews 75 / 76): a moving-target exposure whose trail verdict is not 'pass'
     # ('fail' or 'unknown') gets NO label rows.  The record says why; consolidate_field judges the image again itself.
     _mk = marked_failed(data_root, field_name, image_name, telescope)      # 12-25 (audit reviews 92 / 93): marked failed -> no label
+    if _mk is None:
+        _mk = match_mark_refusal(out_dir, data_root, field_name, image_name, telescope)      # review 97: 'match' marks, per key
     if _mk is not None:
         for f in (LABEL_FILE, HDR_FILE):
             if (out_dir / f).exists():
@@ -559,6 +598,8 @@ def consolidate_field(field_name: str, data_root, indv_root=None, log=print, out
     mk_ref = {}
     for i in sorted(cur):
         _m = marked_failed(data_root, field_name, i)
+        if _m is None:
+            _m = match_mark_refusal(root / i, data_root, field_name, i)      # review 97: 'match' marks, judged per key
         if _m is not None:
             mk_ref[i] = _m
     for i in mk_ref:

@@ -10,7 +10,7 @@ T3 = importlib.util.module_from_spec(_sp); _sp.loader.exec_module(T3)
 from bp3m.pipeline import cross_match as CM
 from bp3m import match_files as MF
 
-MARK = dict(status='failed', n_matched=0, reason='moving-target exposure', marked_by='mark_action_mt2.py (12-25, Kevin decision 2)')
+MARK = dict(status='failed', n_matched=0, reason='moving-target exposure', marked_by='mark_action_mt2.py (12-25, Kevin decision 2)', moving_target={'verdict': 'fail'})
 
 
 def _matched(tmp_path, monkeypatch, name):

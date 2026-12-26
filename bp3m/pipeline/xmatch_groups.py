@@ -536,6 +536,12 @@ def _write_status(root: Path, base: dict, path: "Path | None" = None) -> None:
     except Exception as _e:
         base['code'] = {'errors': [f'{type(_e).__name__}: {_e}']}
     p = path if path is not None else root / 'xmatch_status.json'
+    from bp3m import marked as _mkw                        # 12-25 (audit review 97): a 'match' mark of this key
+    _mm = _mkw.match_mark_of_status(p)
+    if _mm is not None and base.get('status') != 'success' and _mkw.status_is_match_mark(p):
+        return                                             # a failed / bookkeeping write does not erase the mark
+    if _mm is not None and base.get('status') == 'success':
+        base['superseded_mark'] = _mm
     _mf().guard_write(p, 'cross-match status'); _mf().mark_created(p)
     p.write_text(json.dumps(_clean(base), indent=2, default=str)); _mf().invalidate()
 
@@ -752,6 +758,11 @@ def run_group_pass(folders: list, gaia_df: pd.DataFrame, match_kwargs: dict, par
                 _abr = brightness_gate(tmp, m.flc) if res == 'accepted' else None
                 if gate_rejects(_abr):
                     res = ''; note['result'] = f"absolute brightness: {_abr['reason']}"; note['abs_brightness'] = _abr
+                if res == 'accepted' and apply:          # 12-25 (audit review 97): not at the shift a 'match' mark stores
+                    from bp3m import marked as _mkg
+                    _nm = _mkg.refuse_new_solution(_keyed_for_write(m.root)['status'], tmp / 'transformation.csv')
+                    if _nm:
+                        res = ''; note['result'] = _nm
                 if res == 'accepted':
                     note['result'] = 'accepted'; note['n_after'] = int(n_new)
                     _og = (_mt.refined_origin(m.status, 'group_pass') if i.get('guess_from') is None else _mt.make_origin('group_pass', guess_from=i['guess_from']))

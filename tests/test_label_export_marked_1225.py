@@ -19,7 +19,7 @@ def _status(data, F, name, key, **kw):
 
 def _mark(data, F, name, key='0123456789abcdef'):
     return _status(data, F, name, key, status='failed', n_matched=0, reason='exposure with trailed stars (named list)',
-                   marked_by='mark_action_tr2.py (12-25, Kevin decision 3)', previous={'status': 'success', 'n_matched': 40})
+                   marked_by='mark_action_tr2.py (12-25, Kevin decision 3)', trailed_stars={'m_major_px': 3.1}, previous={'status': 'success', 'n_matched': 40})
 
 
 def test_a_marked_image_gets_no_label_under_any_results_name(tmp_path):
@@ -73,3 +73,48 @@ def test_the_per_image_export_refuses_a_marked_image_and_follows_a_restore(tmp_p
     assert RE.refusal_outdated(d, F, data) and d in RE.stale_exports(F, data)
     man = RE.consolidate_field(F, data, log=LOGOFF)
     assert name not in man['images'] and name in man['stale_or_missing_export']      # no rows until it is exported again
+
+
+# ── audit review 97: 'match' marks (the false MATCH of one key) ───────────────────────────────────────────────────
+MATCHMARK = dict(status='failed', n_matched=0, reason='absolute brightness: +9.97 mag', marked_by='mark_action.py (12-24, Kevin decision 3)',
+                 abs_brightness={'verdict': 'reject', 'value': 9.97})
+
+
+def _own_match(data, F, indv, name, key, verdict, monkeypatch_rec):
+    """The fit folder <indv>/<name> says it read key <key>; the brightness verdict of that key's matched file is <verdict>."""
+    img = data / F / 'HST' / 'mastDownload' / 'HST' / name
+    m = img / f'matched_gaia_{key}.csv'; m.write_text('gaia_source_id\n1\n')
+    (indv / name / 'run_config.json').write_text(json.dumps({'match_files': {'images': {name: {
+        'key': key, 'matched': str(m.relative_to(data)), 'status': str((img / f'xmatch_status_{key}.json').relative_to(data))}}}}))
+    monkeypatch_rec[str(m)] = verdict
+
+
+def test_match_mark_refuses_its_own_key_and_judges_other_keys_by_their_own_match(tmp_path, monkeypatch):
+    # j96h16miq's situation: the d4k key is marked (false match); an older results name read another key
+    data, F, indv = H._setup(tmp_path); verdicts = {}
+    from bp3m import abs_brightness as AB
+    monkeypatch.setattr(AB, 'judge_files', lambda m, flc, path=None: {'verdict': verdicts[str(m)], 'reason': 'test'})
+    old_good = data / F / 'BP3M_indv_results_q0_good'; old_bad = data / F / 'BP3M_indv_results_q0_bad'
+    import shutil; shutil.copytree(indv, old_good, copy_function=shutil.copy2); shutil.copytree(indv, old_bad, copy_function=shutil.copy2)
+    name = 'aaaa01aaq'; mk = 'eeee000011112222'
+    _status(data, F, name, mk, **MATCHMARK)
+    _own_match(data, F, indv, name, mk, 'reject', verdicts)                    # the fit that read the marked key itself
+    _own_match(data, F, old_good, name, '1111000011112222', 'pass', verdicts)  # another key, normal brightness
+    _own_match(data, F, old_bad, name, '2222000011112222', 'reject', verdicts) # another key, false too
+    assert RE.marked_failed(data, F, name) is None                             # no exposure mark: not refused everywhere
+    man = RE.consolidate_field(F, data, indv_root=indv, log=LOGOFF)
+    assert name not in man['images'] and man['marked_failed']['refused'][name]['kind'] == 'match'
+    man = RE.consolidate_field(F, data, indv_root=old_good, log=LOGOFF)
+    assert name in man['images'] and name in H._images(old_good / RE.FIELD_FILES['stage1'])       # the good old match keeps its labels
+    man = RE.consolidate_field(F, data, indv_root=old_bad, log=LOGOFF)
+    assert name not in man['images'] and man['marked_failed']['refused'][name]['kind'] == 'match_other_key' and man['marked_failed']['refused'][name]['verdict'] == 'reject'
+
+
+def test_match_mark_other_key_that_cannot_be_judged_is_refused_and_said(tmp_path, monkeypatch):
+    data, F, indv = H._setup(tmp_path); verdicts = {}; name = 'aaaa01aaq'
+    from bp3m import abs_brightness as AB
+    monkeypatch.setattr(AB, 'judge_files', lambda m, flc, path=None: {'verdict': verdicts[str(m)], 'reason': 'no columns'})
+    _status(data, F, name, 'eeee000011112222', **MATCHMARK)
+    _own_match(data, F, indv, name, '3333000011112222', 'not_judged', verdicts)
+    man = RE.consolidate_field(F, data, log=LOGOFF)
+    assert name not in man['images'] and man['marked_failed']['refused'][name]['verdict'] == 'not_judged'

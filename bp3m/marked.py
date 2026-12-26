@@ -1,15 +1,24 @@
-"""Images MARKED failed (12-25, audit review 95 item 1).
+"""Images MARKED failed (12-25, audit reviews 95 to 97).
 
 A mark is a keyed cross-match status file of the image (xmatch_status_<key>.json) with status 'failed' and a 'marked_by'
-entry, written by a marking tool after a decision (the spike matches of the brightness gate, moving-target exposures,
-exposures with trailed stars).  A marked image is not matched, not rematched, never a seed and gets no label, under ANY
-key, until the restore tool puts its old status file back.
+entry, written by a marking tool after a decision.  There are TWO KINDS (review 97):
 
-A run with another key writes a 'failed' status that COPIES the mark ('mark_copied_from' names the file it came from).
-A copy is not a mark by itself: it counts only while the file it names still carries the mark, so a restore lifts the
-copies too."""
+ 'exposure'  the exposure itself is unusable (moving target, trailed stars).  The image is not matched, not rematched,
+             never a seed, gets no label and is read by no stage, under ANY key, until the restore tool puts its old
+             status file back.  A run with another key writes a 'failed' status that COPIES the mark
+             ('mark_copied_from'); a copy counts only while the file it names still carries the mark.
+ 'match'     the MATCH of one key was false (the spike matches of the brightness gate); the exposure may be good.  The
+             verdict holds for that key's file only: that key is 'failed' (no reader, no label takes it).  The image MAY
+             be matched again by its own search, a retry or the group pass.  A new solution within NEAR_PX of the
+             marked shift (when the mark stores one: 'marked_shift') is refused; a failed new attempt does not erase
+             the mark; an accepted new solution keeps the old mark inside its status ('superseded_mark').
+
+The kind is explicit ('mark_kind') or derived from the record the marking tool wrote; an unknown kind is an ERROR."""
 import json
 from pathlib import Path
+
+KINDS = ('exposure', 'match')
+NEAR_PX = 5.0
 
 
 def _read(p):
@@ -20,30 +29,102 @@ def _read(p):
         return None
 
 
-def marked_record(img_dir) -> tuple:
-    """(record or None, [names of unreadable status files]).  record: status_file, marked_by, reason of the mark itself."""
-    d = Path(img_dir); unread = []; own = None
+def _is_mark(st) -> bool:
+    return bool(isinstance(st, dict) and st.get('status') == 'failed' and st.get('marked_by') and not st.get('mark_copied_from'))
+
+
+def kind_of(st: dict) -> str:
+    """'exposure' or 'match' of a mark; ValueError when it cannot be told (never guessed)."""
+    k = st.get('mark_kind')
+    if k is not None:
+        if k not in KINDS:
+            raise ValueError(f"mark kind {k!r}: must be one of {KINDS}")
+        return k
+    if isinstance(st.get('moving_target'), dict) or isinstance(st.get('trailed_stars'), dict):
+        return 'exposure'                      # mark_action_mt*.py / mark_action_tr*.py
+    if str(st.get('marked_by', '')).startswith('mark_action.py') and isinstance(st.get('abs_brightness'), dict):
+        return 'match'                         # the spike matches of the brightness gate (GATE296/mark_action.py)
+    raise ValueError(f"mark by {st.get('marked_by')!r}: its kind (exposure / match) is neither stated ('mark_kind') nor "
+                     f"told by a moving_target / trailed_stars / abs_brightness record; refusing to guess")
+
+
+def _rec(p: Path, st: dict) -> dict:
+    sh = st.get('marked_shift')
+    return {'status_file': p.name, 'kind': kind_of(st), 'marked_by': str(st['marked_by']), 'reason': str(st.get('reason', '')),
+            'shift': [float(sh[0]), float(sh[1])] if isinstance(sh, (list, tuple)) and len(sh) == 2 else None}
+
+
+def marks(img_dir) -> tuple:
+    """([records of every mark of the image], [names of unreadable status files])."""
+    d = Path(img_dir); out, unread = [], []
     for p in sorted(d.glob('xmatch_status_*.json')):
         st = _read(p)
         if st is None:
             unread.append(p.name); continue
-        if st.get('status') == 'failed' and st.get('marked_by') and not st.get('mark_copied_from') and own is None:
-            own = {'status_file': p.name, 'marked_by': str(st['marked_by']), 'reason': str(st.get('reason', ''))}
-    return own, unread
+        if _is_mark(st):
+            out.append(_rec(p, st))
+    return out, unread
+
+
+def exposure_mark(img_dir):
+    return next((r for r in marks(img_dir)[0] if r['kind'] == 'exposure'), None)
+
+
+def marked_record(img_dir) -> tuple:
+    """(the EXPOSURE mark of the image or None, [unreadable status files]): the mark that blocks the image under any key."""
+    m, unread = marks(img_dir)
+    return next((r for r in m if r['kind'] == 'exposure'), None), unread
 
 
 def is_marked(img_dir) -> bool:
-    return marked_record(img_dir)[0] is not None
+    """True for an exposure mark (the image is unusable under any key)."""
+    return exposure_mark(img_dir) is not None
+
+
+def match_marks(img_dir) -> list:
+    return [r for r in marks(img_dir)[0] if r['kind'] == 'match']
+
+
+def match_mark_of_status(status_path):
+    """The 'match' mark that belongs to THIS key's status file: the file is the mark itself, or a later success that
+    keeps it ('superseded_mark').  None otherwise."""
+    p = Path(status_path); st = _read(p) if p.exists() else None
+    if st is None:
+        return None
+    if _is_mark(st) and kind_of(st) == 'match':
+        return _rec(p, st)
+    sm = st.get('superseded_mark')
+    return dict(sm) if isinstance(sm, dict) and sm.get('kind') == 'match' else None
+
+
+def status_is_match_mark(status_path) -> bool:
+    p = Path(status_path); st = _read(p) if p.exists() else None
+    return bool(st is not None and _is_mark(st) and kind_of(st) == 'match')
+
+
+def refuse_new_solution(status_path, transformation_csv):
+    """Reason (text) when a new solution for this key lies within NEAR_PX of the shift a 'match' mark of this key stores;
+    None when there is no such mark, the mark stores no shift, or the new shift is elsewhere / cannot be read."""
+    m = match_mark_of_status(status_path)
+    if m is None or not m.get('shift'):
+        return None
+    from bp3m.pipeline.trust_table import shift_of
+    sx, sy = shift_of(transformation_csv)
+    d = ((sx - m['shift'][0]) ** 2 + (sy - m['shift'][1]) ** 2) ** 0.5
+    if d == d and d <= NEAR_PX:
+        return (f"new solution at shift ({sx:.1f}, {sy:.1f}) px lies {d:.1f} px from the marked shift "
+                f"({m['shift'][0]:.1f}, {m['shift'][1]:.1f}) of {m['status_file']} ({m['marked_by']}): refused")
+    return None
 
 
 def copy_fields(rec: dict) -> dict:
-    """Fields of the 'failed' status a run with another key writes for a marked image."""
+    """Fields of the 'failed' status a run with another key writes for an EXPOSURE-marked image."""
     return {'reason': f"marked failed ({rec['marked_by']}): {rec['reason']}", 'marked_by': rec['marked_by'],
             'mark_copied_from': rec['status_file']}
 
 
 def refuse_success(img_dir, what: str) -> None:
-    rec = marked_record(img_dir)[0]
+    rec = exposure_mark(img_dir)
     if rec is not None:
         raise RuntimeError(f"{what}: {Path(img_dir).name} is marked failed ({rec['marked_by']}; {rec['status_file']}); "
                            f"no success may be recorded for it. Only the restore tool lifts a mark.")
@@ -56,5 +137,4 @@ def lifted_copy(img_dir, status: dict) -> bool:
     src = (status or {}).get('mark_copied_from')
     if not src:
         return False
-    st = _read(Path(img_dir) / str(src))
-    return not (st is not None and st.get('status') == 'failed' and st.get('marked_by') and not st.get('mark_copied_from'))
+    return not _is_mark(_read(Path(img_dir) / str(src)))

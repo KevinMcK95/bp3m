@@ -101,6 +101,46 @@ def set_legacy(on: bool):
         os.environ.pop(ENV_LEGACY, None)
 
 
+ENV_ALLOW_MARKED = 'BP3M_ALLOW_MARKED_IN_RECORD'
+
+
+def marked_in_alignment(cfg: dict, field_dir) -> dict:
+    """{base image: why} for the images an alignment FITTED that are marked now (12-25, audit review 97 item 2): an
+    'exposure' mark under any key, or a 'match' mark on the very key the alignment recorded for the image."""
+    from bp3m import marked as _mk
+    hst = Path(field_dir) / 'HST' / 'mastDownload' / 'HST'
+    rec = (cfg.get('match_files') or {}).get('images') or {}
+    names = set(rec) | {str(n)[:-3] if str(n).endswith(('_hi', '_lo')) else str(n) for n in (cfg.get('image_names') or [])}
+    out = {}
+    for b in sorted(names):
+        ms, _ = _mk.marks(hst / b)
+        if not ms:
+            continue
+        ex = next((m for m in ms if m['kind'] == 'exposure'), None)
+        if ex is not None:
+            out[b] = f"exposure marked failed ({ex['marked_by']})"; continue
+        r = rec.get(b) or {}
+        used = Path(r['status']).name if r.get('status') else (f"xmatch_status_{r['key']}.json" if r.get('key') else None)
+        mm = next((m for m in ms if m['kind'] == 'match' and m['status_file'] == used), None)
+        if mm is not None:
+            out[b] = f"the match it read was marked false ({mm['marked_by']}; {mm['status_file']})"
+    return out
+
+
+def _check_marked_in_alignment(cfg: dict, p: Path, stage: str) -> None:
+    bad = marked_in_alignment(cfg, p.parent.parent)
+    if not bad:
+        return
+    lst = '; '.join(f'{k} [{v}]' for k, v in list(bad.items())[:20]) + (f' ... (+{len(bad) - 20} more)' if len(bad) > 20 else '')
+    if os.environ.get(ENV_ALLOW_MARKED) == '1':
+        print(f"  WARNING: {stage}: the alignment {p.parent.name} used {len(bad)} image(s) marked since; {ENV_ALLOW_MARKED}=1, so this "
+              f"stage goes on WITHOUT their detections while the alignment's solution still contains them: {lst}")
+        return
+    raise SystemExit(f"{stage}: the alignment {p.parent.name} used {len(bad)} image(s) marked since: {lst}. Its solution still "
+                     f"contains them, and this stage would silently lose their detections: rerun the alignment "
+                     f"(or set {ENV_ALLOW_MARKED}=1 to go on knowingly).")
+
+
 def use_recorded(run_config_path, stage: str = 'stage', required: bool = False) -> bool:
     """Select the files recorded by the alignment whose run_config.json is given.  A run_config without 'match_files'
     (before 11-29): the unkeyed names with a WARNING (required=True: SystemExit).  Returns True when a record is used."""
@@ -114,6 +154,7 @@ def use_recorded(run_config_path, stage: str = 'stage', required: bool = False) 
     if _rec_rel != _gr.current().name:
         raise SystemExit(f"{stage}: {p} is a Gaia {_rec_rel.upper()} alignment but this process uses Gaia "
                          f"{_gr.current().name.upper()}; its match files are never reused across releases")
+    _check_marked_in_alignment(cfg, p, stage)          # 12-25 (audit review 97 item 2)
     if not cfg.get('match_files'):
         if required:
             raise SystemExit(f'{stage}: {p} records no match_files')

@@ -17,7 +17,7 @@ from bp3m.pipeline import xmatch_groups as XG
 from bp3m import match_files as MF
 from bp3m import marked as MK
 
-MARK = dict(status='failed', n_matched=0, reason='exposure with trailed stars (named list)', marked_by='mark_action_tr2.py (12-25, Kevin decision 3)',
+MARK = dict(status='failed', n_matched=0, reason='exposure with trailed stars (named list)', marked_by='mark_action_tr2.py (12-25, Kevin decision 3)', trailed_stars={'m_major_px': 3.1},
             previous={'status': 'success', 'n_matched': 40})
 
 
