@@ -44,17 +44,31 @@ def test_get_available_psf_gdc_combos_synthetic(tmp_path):
     gdc_dir.mkdir(parents=True)
 
     # F606W has both; F814W has only PSF; F475W has only GDC
-    (psf_dir / "STDPSF_ACSWFC_F606W.fits").touch()
-    (psf_dir / "STDPSF_ACSWFC_F814W.fits").touch()
-    (psf_dir / "STDPSF_ACSWFC_F814W_SM4.fits").touch()   # variant — not counted separately
-    (gdc_dir / "STDGDC_ACSWFC_F606W.fits").touch()
-    (gdc_dir / "STDGDC_ACSWFC_F475W.fits").touch()
+    # 12-26 (integration): a library file below one FITS block (2880 bytes) counts as absent since the JWST branch
+    # ('an HTML error page saved under a .fits name'), so the fake files are one block long
+    for f in (psf_dir / "STDPSF_ACSWFC_F606W.fits", psf_dir / "STDPSF_ACSWFC_F814W.fits",
+              psf_dir / "STDPSF_ACSWFC_F814W_SM4.fits",          # variant — not counted separately
+              gdc_dir / "STDGDC_ACSWFC_F606W.fits", gdc_dir / "STDGDC_ACSWFC_F475W.fits"):
+        f.write_bytes(b' ' * 2880)
 
     result = get_available_psf_gdc_combos(tmp_path)
     assert 'ACS/WFC' in result
     assert 'F606W' in result['ACS/WFC']
     assert 'F814W' not in result['ACS/WFC']
     assert 'F475W' not in result['ACS/WFC']
+
+
+def test_psf_gdc_combos_file_below_one_fits_block_is_absent(tmp_path):
+    """12-26: the rule that came with the JWST branch, stated as a test: a table of fewer than 2880 bytes is not
+    availability, so its camera / filter is not offered (and its observations are dropped by the download step)."""
+    psf_dir = tmp_path / "STDPSFs" / "ACSWFC"; gdc_dir = tmp_path / "STDGDCs" / "ACSWFC"
+    psf_dir.mkdir(parents=True); gdc_dir.mkdir(parents=True)
+    (psf_dir / "STDPSF_ACSWFC_F606W.fits").write_bytes(b' ' * 2880)
+    (gdc_dir / "STDGDC_ACSWFC_F606W.fits").write_bytes(b' ' * 2880)
+    (psf_dir / "STDPSF_ACSWFC_F814W.fits").write_bytes(b' ' * 2880)
+    (gdc_dir / "STDGDC_ACSWFC_F814W.fits").write_bytes(b' ' * 2879)        # one byte short
+    result = get_available_psf_gdc_combos(tmp_path)
+    assert result.get('ACS/WFC') == {'F606W'}
 
 
 @pytest.mark.skipif(
