@@ -309,6 +309,9 @@ def _export_header_frame_and_record(out_dir, field_name, image_name, img_root, f
     tmp.write_text(json.dumps(rec, indent=1)); tmp.replace(out_dir / IMAGE_FILE)
 
 
+REMATCH_TOL_PX = 0.01      # a fitted detection and its catalogue row (x_gdc - bias) agree to rounding; audit review 169: 0.000 px in 17 images
+
+
 def _export_stage1(out_dir, field_name, image_name, img_root, flc, cat_p, pos_corr_model, pos_corr_table) -> int:
     from astropy.io import fits
     from scipy.spatial import cKDTree
@@ -337,11 +340,20 @@ def _export_stage1(out_dir, field_name, image_name, img_root, flc, cat_p, pos_co
     cat = cat[fin]; cat_xy = cat_xy[fin]
     if len(cat) == 0:
         return 0
-    tree = cKDTree(cat_xy)
     names = cat.dtype.names
     pcm, pc_hdr = None, None
     if pos_corr_model:
         pcm = _pos_corr(str(pos_corr_model)); pc_hdr = pcm.read_header(flc)
+    # 12-26 (audit review 169 item 6): the fit's positions are the CORRECTED ones (x_gdc - bias).  Until now the catalogue row
+    # of a detection was looked for among the UNCORRECTED x_gdc / y_gdc inside 0.75 px and a detection without a neighbour was
+    # left out silently: every star whose learned correction exceeds 0.75 px lost its label row (ACS, growing with time: 59 %
+    # of rows kept in 2025).  Compare like with like inside REMATCH_TOL_PX; a detection without a partner is an error.
+    cat_xy_fit = cat_xy
+    if pcm is not None:
+        b_all = pcm.bias(cat, pc_hdr)
+        if b_all is not None:
+            cat_xy_fit = cat_xy - np.column_stack([np.asarray(b_all[0], float), np.asarray(b_all[1], float)])
+    tree = cKDTree(cat_xy_fit)
     rows = []
     for k in keys:
         sub = k[:-5]
@@ -356,10 +368,13 @@ def _export_stage1(out_dir, field_name, image_name, img_root, flc, cat_p, pos_co
         uff = det[f'{sub}_use_for_fit'].astype(bool)
         ufa = det[f'{sub}_use_for_astrom'].astype(bool) if f'{sub}_use_for_astrom' in det.files else uff
         Xg, Yg = Xc + float(r['Xo_pivot']), Yc + float(r['Yo_pivot'])
-        d_, j_ = tree.query(np.column_stack([Xg, Yg]), distance_upper_bound=0.75)
+        d_, j_ = tree.query(np.column_stack([Xg, Yg]), distance_upper_bound=REMATCH_TOL_PX)
         keep = np.isfinite(d_)
-        if not keep.any():
-            continue
+        if not keep.all():
+            d_far = cKDTree(cat_xy_fit).query(np.column_stack([Xg, Yg])[~keep])[0] if len(cat_xy_fit) else np.array([np.inf])
+            raise RuntimeError(f'{image_name} ({sub}): {int((~keep).sum())} of {len(keep)} fitted detections have no catalogue row within '
+                               f'{REMATCH_TOL_PX} px of their position (nearest: median {float(np.median(d_far)):.3f} px, max {float(np.max(d_far)):.3f} px); '
+                               f'the catalogue or the position correction is not the one the fit read. No label file written.')
         s = sa.iloc[sidx]
         p5 = (np.isfinite(s.pmra.to_numpy()) & np.isfinite(s.pmdec.to_numpy())
               & np.isfinite(s.parallax.to_numpy()))
