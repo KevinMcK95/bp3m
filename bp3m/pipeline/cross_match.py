@@ -69,12 +69,14 @@ def _code_and_env() -> dict:
 def _write_xmatch_status(root: Path, status: str, params_meta: dict,
                           reason: str = '', n_matched: int = 0, abs_brightness: "dict | None" = None,
                           rejected_candidate: "dict | None" = None, origin: "dict | None" = None,
-                          search_refusals: "list | None" = None) -> None:
+                          search_refusals: "list | None" = None, mark_copy: "dict | None" = None) -> None:
     """Write xmatch_status_<key>.json recording the outcome of a cross-match attempt (11-29, decision 9: keyed by the full
     params incl. gdc_id; the legacy xmatch_status.json is never written)."""
     import datetime
     from bp3m import match_files as _mf
     if status == 'success':                                # 12-24 (Kevin's decision 3): no success without the brightness verdict
+        from bp3m import marked as _mk                     # 12-25 (audit review 95 item 1): never for a marked image
+        _mk.refuse_success(root, 'cross-match status')
         from bp3m import abs_brightness as _ab
         _ab.require_kept(abs_brightness, f'{Path(root).name} cross-match status')
         from bp3m import match_trust as _mt                # 12-25 (trust wiring step 1): no success without its origin
@@ -89,6 +91,8 @@ def _write_xmatch_status(root: Path, status: str, params_meta: dict,
         **({'abs_brightness': abs_brightness} if abs_brightness is not None else {}),
         **({'rejected_candidate': rejected_candidate} if rejected_candidate is not None else {}),
         **({'search_refusals': search_refusals} if search_refusals else {}),
+        **({'marked_by': mark_copy['marked_by'], 'mark_copied_from': mark_copy['mark_copied_from']}
+           if (mark_copy and status == 'failed') else {}),
         **({'origin': origin} if (origin is not None and status == 'success') else {}),
         'params':    params_meta,
         'timestamp': datetime.datetime.now().isoformat(timespec='seconds'),
@@ -461,6 +465,26 @@ def _match_one(args):
     # files, never over the legacy unkeyed files (the old xmatch_params.json sidecar is no longer touched)
     from bp3m import match_files as _mf
     _kt = _mf.keyed_target(root, params_meta)
+    # 12-25 (audit review 95 item 1): an image MARKED failed (any key) is not matched: no own search, no retry, no seed.
+    # Its mark stays; a run with another key records a 'failed' status that copies the mark.  Only the restore tool lifts it.
+    from bp3m import marked as _mk
+    _mrec, _munread = _mk.marked_record(root)
+    if _munread:
+        print(f"  WARNING {name}: unreadable status file(s) {' '.join(_munread)} (not read as a mark)")
+    if _mrec is not None:
+        _how = 'its mark is of this key'
+        if _kt['status'].name != _mrec['status_file']:
+            _cur = _mk._read(_kt['status']) if _kt['status'].exists() else None
+            if _cur is not None and _cur.get('status') == 'success':
+                _how = f"this key holds an earlier success ({_kt['status'].name}), left as it is"
+            elif _cur is not None and _cur.get('mark_copied_from') == _mrec['status_file']:
+                _how = 'the copy of its mark for this key exists'
+            else:
+                _c = _mk.copy_fields(_mrec)
+                _write_xmatch_status(root, 'failed', params_meta, reason=_c['reason'], mark_copy=_c)
+                _how = f"a failed status that copies the mark was written for this key ({_kt['status'].name})"
+        print(f"  {name}: marked failed ({_mrec['marked_by']}; {_mrec['status_file']}): NOT matched; {_how}")
+        return name, 0, None
     work = root / f".xmatch_work_{_kt['key']}"
     import shutil as _shw
     _shw.rmtree(work, ignore_errors=True); work.mkdir(parents=True, exist_ok=True)
@@ -520,7 +544,7 @@ def _match_one(args):
         from gaia_cross_match import cross_match as _gcm
         _refs = []                              # 12-25: the matcher's own refusals, one per search that had candidates refused
         def _note_refusal():
-            _r = getattr(_gcm, 'LAST_REFUSAL', {}).pop(name, None)
+            _r = getattr(_gcm, 'LAST_REFUSAL', {}).pop(_gcm.refusal_key(hst_dict['flc']), None)
             if _r:
                 _refs.append(dict(_r))
         process_single_image(hst_dict, gaia_df, discovery_max_offset=_off, **_psi_kw); _note_refusal()

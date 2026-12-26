@@ -111,14 +111,14 @@ def marked_failed(data_root, field_name: str, image_name: str, telescope: str = 
     name, whatever key that name was matched with.  Read from the image's own files at every call; an unreadable status
     file is skipped."""
     img_root = Path(data_root) / field_name / telescope / 'mastDownload' / telescope / str(image_name)
-    for p in sorted(img_root.glob('xmatch_status_*.json')):
-        try:
-            st = json.loads(p.read_text())
-        except Exception:
-            continue
-        if isinstance(st, dict) and st.get('status') == 'failed' and st.get('marked_by'):
-            return {'status_file': p.name, 'marked_by': str(st['marked_by']), 'reason': str(st.get('reason', ''))}
-    return None
+    from bp3m import marked as _mk
+    rec, unread = _mk.marked_record(img_root)          # one rule for the matching and the labels (audit review 95)
+    if unread:
+        _UNREADABLE[str(image_name)] = unread
+    return rec
+
+
+_UNREADABLE = {}       # image -> unreadable status files seen by marked_failed (named in the consolidation log)
 
 
 def refusal_outdated(indv_dir, field_name: str, data_root) -> bool:
@@ -563,6 +563,10 @@ def consolidate_field(field_name: str, data_root, indv_root=None, log=print, out
             mk_ref[i] = _m
     for i in mk_ref:
         cur.pop(i)
+    _ur = {i: _UNREADABLE[i] for i in sorted(cur) if i in _UNREADABLE}
+    if _ur:
+        log(f"  GDC export: WARNING unreadable cross-match status file(s) of {len(_ur)} image(s) of {field_name} (not read as a "
+            f"mark): " + '; '.join(f"{i} [{' '.join(v)}]" for i, v in _ur.items()))
     if mk_ref:
         log(f"  GDC export: {len(mk_ref)} image(s) of {field_name} are marked failed and get NO GDC label: "
             + '; '.join(f"{i} [{m['marked_by']}: {m['reason'][:80]}]" for i, m in mk_ref.items()))

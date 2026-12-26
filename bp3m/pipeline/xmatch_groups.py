@@ -563,6 +563,9 @@ def _accept(member, tmp: Path, n_new: int, params_meta: dict, note: dict, apply:
     verdict that allows a success (the caller asks brightness_gate first and does not call this on 'reject')."""
     import shutil
     from bp3m import abs_brightness as _ab
+    if apply:                                            # 12-25 (audit review 95 item 1): never for a marked image
+        from bp3m import marked as _mk
+        _mk.refuse_success(member.root, 'visit-group / drift install')
     _ab.require_kept(abs_brightness, f'{member.name} visit-group / drift install')
     dest = member.root if apply else (out_root / member.name)
     dest.mkdir(parents=True, exist_ok=True)
@@ -594,6 +597,14 @@ def run_group_pass(folders: list, gaia_df: pd.DataFrame, match_kwargs: dict, par
                    params_key: dict, n_processes: int = 4, force: bool = False, apply: bool = True,
                    out_root: Path | None = None, cache_path: Path | None = None, log=print) -> int:
     """Step 4c.  Returns the number of images whose cross-match changed (caller re-validates)."""
+    import shutil
+    # 12-25 (audit review 95 item 1): images MARKED failed (any key) never enter the group pass: not rematched, no seed, not
+    # in a master list.  (Their status change alone would otherwise make the visit 'changed' and get them placed again.)
+    from bp3m import marked as _mk
+    _marked = [Path(f['root']).name for f in folders if _mk.is_marked(f['root'])]
+    if _marked:
+        log(f"  visit-group completion: {len(_marked)} image(s) marked failed are left out (not rematched, no seed): {' '.join(_marked)}")
+        folders = [f for f in folders if Path(f['root']).name not in set(_marked)]
     import shutil
     groups = light_groups(folders, cache_path)
     if os.environ.get('BP3M_TEST_XMATCH_ORDER'):       # test tool (audit TW-2): order of the groups and of the images inside each

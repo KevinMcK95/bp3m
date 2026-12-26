@@ -19,7 +19,7 @@ WHY = 'residual sigma 1.54 px > 1.0 px — wrong solution rejected.'
 def _run(tmp_path, monkeypatch, refuse, wcsname=None, name='jfail'):
     MF.clear(); calls = []
     def psi(hst, gaia_df, discovery_max_offset=50, **kw):
-        nm = pathlib.Path(hst['flc']).name.replace('_flc.fits', '')
+        nm = GCM.refusal_key(hst['flc'])
         GCM.LAST_REFUSAL.pop(nm, None); calls.append(discovery_max_offset)
         if refuse:
             GCM.LAST_REFUSAL[nm] = {'search_px': discovery_max_offset, 'reason': WHY}
@@ -56,8 +56,16 @@ def test_matcher_records_its_refusal():
     # weak test (source reading): the real matcher writes LAST_REFUSAL where it prints the refusal, and clears it at the start
     import inspect
     src = inspect.getsource(GCM.process_single_image)
-    assert src.count('LAST_REFUSAL.pop(image_name, None)') == 1 and src.count('LAST_REFUSAL[image_name] = ') == 1
+    assert src.count("LAST_REFUSAL.pop(refusal_key(hst['flc']), None)") == 1 and src.count("LAST_REFUSAL[refusal_key(hst['flc'])] = ") == 1
     assert isinstance(GCM.LAST_REFUSAL, dict)
+
+
+def test_matcher_and_caller_use_one_key_also_for_flt_files():
+    # audit review 95: the caller used the folder name and the matcher the file name without '_flc.fits'; for an FLT
+    # exposure ('x_flt.fits') the two differed and the refusal was never found
+    import inspect
+    assert GCM.refusal_key('/a/b/ibxy01abq/ibxy01abq_flt.fits') == 'ibxy01abq' == GCM.refusal_key('/a/b/ibxy01abq/ibxy01abq_flc.fits')
+    assert "LAST_REFUSAL', {}).pop(_gcm.refusal_key(hst_dict['flc']), None)" in inspect.getsource(CM._match_one)
 
 
 def test_gaia_header_skips_the_very_wide_search_by_default(tmp_path, monkeypatch):
