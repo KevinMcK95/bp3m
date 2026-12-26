@@ -104,6 +104,23 @@ def moving_target_verdict(data_root, field_name: str, image_name: str, telescope
         return 'T', v
 
 
+def marked_failed(data_root, field_name: str, image_name: str, telescope: str = 'HST'):
+    """Record of an image that was MARKED failed, or None (12-25, audit reviews 92 / 93): any keyed cross-match status of
+    the image (xmatch_status_<key>.json) with status 'failed' and a 'marked_by' entry: the spike matches of the brightness
+    gate, the moving-target images, the exposures with trailed stars.  Such an image gets no GDC label under ANY results
+    name, whatever key that name was matched with.  Read from the image's own files at every call; an unreadable status
+    file is skipped."""
+    img_root = Path(data_root) / field_name / telescope / 'mastDownload' / telescope / str(image_name)
+    for p in sorted(img_root.glob('xmatch_status_*.json')):
+        try:
+            st = json.loads(p.read_text())
+        except Exception:
+            continue
+        if isinstance(st, dict) and st.get('status') == 'failed' and st.get('marked_by'):
+            return {'status_file': p.name, 'marked_by': str(st['marked_by']), 'reason': str(st.get('reason', ''))}
+    return None
+
+
 def refusal_outdated(indv_dir, field_name: str, data_root) -> bool:
     """True when <indv_dir> holds a 'label_refused = moving_target' record that no longer holds: the image's verdict NOW
     (its own files) is 'pass' or it is no moving target, or the limit differs from the one the record was made with.
@@ -115,6 +132,8 @@ def refusal_outdated(indv_dir, field_name: str, data_root) -> bool:
         rec = json.loads((d / IMAGE_FILE).read_text())
     except Exception:
         return False
+    if rec.get('label_refused') == 'marked_failed':       # 12-25: current only while the mark stands (a restore takes it back)
+        return marked_failed(data_root, field_name, d.name) is None
     if rec.get('label_refused') != 'moving_target':
         return False
     if (rec.get('moving_target') or {}).get('limit_px') != MT.LIMIT_PX:
@@ -154,6 +173,14 @@ def export_gdc_labels(output_dir, field_name: str, data_root, image_name: str,
         return 0
     # 12-25 (Kevin decision 2; audit reviews 75 / 76): a moving-target exposure whose trail verdict is not 'pass'
     # ('fail' or 'unknown') gets NO label rows.  The record says why; consolidate_field judges the image again itself.
+    _mk = marked_failed(data_root, field_name, image_name, telescope)      # 12-25 (audit reviews 92 / 93): marked failed -> no label
+    if _mk is not None:
+        for f in (LABEL_FILE, HDR_FILE):
+            if (out_dir / f).exists():
+                (out_dir / f).unlink()
+        (out_dir / IMAGE_FILE).write_text(json.dumps({'image': image_name, 'field': field_name, 'label_version': LABEL_VERSION, 'n_stage1': 0,
+                                                     'label_refused': 'marked_failed', 'marked_failed': _mk}, indent=1, default=_jsonable))
+        return 0
     _mtf, _mtv = moving_target_verdict(data_root, field_name, image_name, telescope)
     if _mtv is not None and _mtv['verdict'] != 'pass':
         for f in (LABEL_FILE, HDR_FILE):
@@ -527,6 +554,18 @@ def consolidate_field(field_name: str, data_root, indv_root=None, log=print, out
     if mt_noread:
         log(f"  GDC export: MTFLAG could not be read for {len(mt_noread)} image(s) of {field_name} (no exposure file on disk); "
             f"they are NOT judged as moving targets: {' '.join(mt_noread)}")
+    # 12-25 (audit reviews 92 / 93): images MARKED failed get no label under any results name; judged here, at every
+    # consolidation, from the image's own status files (an image consolidated before is judged again).
+    mk_ref = {}
+    for i in sorted(cur):
+        _m = marked_failed(data_root, field_name, i)
+        if _m is not None:
+            mk_ref[i] = _m
+    for i in mk_ref:
+        cur.pop(i)
+    if mk_ref:
+        log(f"  GDC export: {len(mk_ref)} image(s) of {field_name} are marked failed and get NO GDC label: "
+            + '; '.join(f"{i} [{m['marked_by']}: {m['reason'][:80]}]" for i, m in mk_ref.items()))
     out = Path(out_root) if out_root else root          # 12-18: outputs (and the previous manifest) may go elsewhere (tests)
     old_man = {}
     try:
@@ -577,6 +616,7 @@ def consolidate_field(field_name: str, data_root, indv_root=None, log=print, out
     man = {'field': field_name, 'label_version': LABEL_VERSION, 'built': time.strftime('%Y-%m-%d %H:%M:%S'),
            'images': cur, 'stale_or_missing_export': stale, 'mtflag': mtflag,
            'moving_target': {'refused': mt_ref, 'passed': mt_pass, 'mtflag_not_read': mt_noread},
+           'marked_failed': {'refused': mk_ref},
            'n_rows': {k: int(v) for k, v in tables.items()}, 'files': FIELD_FILES}
     tmp = out / (MANIFEST + '.tmp'); tmp.write_text(json.dumps(man, indent=1, default=_jsonable)); tmp.replace(out / MANIFEST)
     log(f"  GDC export consolidated: {field_name} {len(cur)} images ({len(redo)} re-read, {len(keep)} carried over"
