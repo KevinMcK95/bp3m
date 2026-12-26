@@ -453,8 +453,7 @@ def _export_stage1(out_dir, field_name, image_name, img_root, flc, cat_p, pos_co
     df['year'] = 2000.0 + (df['mjd'] - 51544.5) / 365.25
     df['phase_x'] = np.mod(df['x'], 1.0); df['phase_y'] = np.mod(df['y'], 1.0)
     # 11-29 (decision 10): y_chip on the PHYSICAL chip ('chip'; 'chip_ext' stays the FITS extension); JWST: one SCA per file
-    df['y_chip'] = (df['y'] if jw else
-                    np.where(df['chip'] == 4, df['y'] - (2051.0 if inst == 'WFC3' else 2048.0), df['y']))
+    df['y_chip'] = y_on_chip(df['y'], df['chip'], inst, jw)
     df['n_sat'] = df['n_sat'].fillna(0).astype(int)
     df['gdc_corr_model'] = str(pos_corr_model) if pos_corr_model else ''
     df['gdc_corr_dir'] = str(getattr(pcm, 'dir', '')) if pcm is not None else ''
@@ -586,6 +585,16 @@ def _stream_table(root, redo, key, sel, tmp):
                 p.to_csv(fh, index=False, header=first); first = False
             del p
     return n
+
+
+def y_on_chip(y, chip, inst, jwst=False):
+    """y on the PHYSICAL chip (11-29, decision 10).  HST: rows of chip 4 lose the catalogue's chip step (2051 px for WFC3,
+    2048 px otherwise); every other chip keeps y.  JWST: one SCA per file, y unchanged.  (12-26: the expression of the
+    label export as a function, so the test can check values, audit review 163 item 3.)"""
+    y = np.asarray(y, float)
+    if jwst:
+        return y
+    return np.where(np.asarray(chip) == 4, y - (2051.0 if inst == 'WFC3' else 2048.0), y)
 
 
 def consolidate_field(field_name: str, data_root, indv_root=None, log=print, out_root=None) -> dict:

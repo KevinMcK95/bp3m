@@ -92,9 +92,13 @@ def test_offsets_reach_the_consumers():
                                                            'bp3m/pipeline/cte_popfit_v2.py', 'bp3m/pipeline/photometric_zp.py',
                                                            'bp3m/pipeline/data_loader_master.py', 'bp3m/data_loader_flc.py',
                                                            'bp3m/pipeline/hst_catalog_crossmatch.py', 'bp3m/pipeline/run_alignment_cte.py')}
-    # 12-26 (integration): the JWST branch wrapped the line in a telescope switch; the HST expression is unchanged
-    assert "np.where(df['chip'] == 4, df['y'] - (2051.0 if inst == 'WFC3' else 2048.0), df['y'])" in src['bp3m/pipeline/residual_export.py']
-    assert "df['y_chip'] = (df['y'] if jw else" in src['bp3m/pipeline/residual_export.py']
+    # 12-26 (integration; audit review 163 item 3): VALUES of the label export's y_chip, not its source text
+    from bp3m.pipeline.residual_export import y_on_chip
+    yy, cc = np.array([100.0, 2100.0, 3000.0, 4000.0]), np.array([1, 4, 4, 2])
+    assert np.array_equal(y_on_chip(yy, cc, 'WFC3'), [100.0, 49.0, 949.0, 4000.0])
+    assert np.array_equal(y_on_chip(yy, cc, 'ACS'), [100.0, 52.0, 952.0, 4000.0])
+    assert np.array_equal(y_on_chip(yy, cc, 'NIRCAM', jwst=True), yy)
+    assert "df['y_chip'] = y_on_chip(df['y'], df['chip'], inst, jw)" in src['bp3m/pipeline/residual_export.py']
     assert "df['chip'] = physical_chip(" in src['bp3m/pipeline/header_frame.py']
     assert "'chip_phys' if 'chip_phys' in df.columns" in src['bp3m/pipeline/cte_popfit_v2.py']
     assert '"chip_phys":               _chip_phys' in src['bp3m/pipeline/data_loader_master.py']
