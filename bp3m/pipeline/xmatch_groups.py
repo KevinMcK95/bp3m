@@ -300,11 +300,17 @@ def classify(group: list, zp_ref: dict | None = None) -> dict:
     rms_bad = {}
     from gaia_cross_match.cross_match import audit_fixes_on
     if audit_fixes_on():
+        # 12-25 (audit test TW-2, GD1_stream visit ie2r06): every member is compared with the median of ALL its
+        # zero-point-sane siblings, as that set stood BEFORE this rule.  Before, a member that failed was taken out inside
+        # the loop, so the members judged after it saw another median than those judged before it: the class depended on
+        # the order of the group.
+        sane0 = dict(sane)
         for m in group:
-            o = [s.rms for s in group if s is not m and s.ok and sane[s.name] and np.isfinite(getattr(s, 'rms', np.nan))]
+            o = [s.rms for s in group if s is not m and s.ok and sane0[s.name] and np.isfinite(getattr(s, 'rms', np.nan))]
             r = getattr(m, 'rms', np.nan)
             rms_bad[m.name] = bool(m.ok and len(o) >= GROUP_RMS_MIN_OTHERS and np.isfinite(r)
                                    and r > GROUP_RMS_FACTOR * float(np.median(o)))
+        for m in group:
             if rms_bad[m.name]:
                 sane[m.name] = False   # never a consensus member / seed for its siblings
     info = {}
