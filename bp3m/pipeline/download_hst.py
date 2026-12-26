@@ -201,6 +201,9 @@ def get_available_psf_gdc_combos(lib_dir: str | Path) -> dict[str, set[str]]:
             if f.stat().st_size < 2880:
                 # an HTML error page saved under a .fits name (seen in a JWST library
                 # copy) must not count as availability
+                print(f"  WARNING: library table {f} is {f.stat().st_size} bytes (< 2880, not a FITS file): "
+                      f"treated as absent — {inst} {_normalise_filter(parts[-1]) if len(parts) >= 3 else '?'} "
+                      f"is not offered and its observations will not be used")
                 continue
             if len(parts) >= 3:
                 gdc_filters.add(_normalise_filter(parts[-1]))

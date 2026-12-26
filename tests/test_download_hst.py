@@ -58,7 +58,7 @@ def test_get_available_psf_gdc_combos_synthetic(tmp_path):
     assert 'F475W' not in result['ACS/WFC']
 
 
-def test_psf_gdc_combos_file_below_one_fits_block_is_absent(tmp_path):
+def test_psf_gdc_combos_file_below_one_fits_block_is_absent(tmp_path, capsys):
     """12-26: the rule that came with the JWST branch, stated as a test: a table of fewer than 2880 bytes is not
     availability, so its camera / filter is not offered (and its observations are dropped by the download step)."""
     psf_dir = tmp_path / "STDPSFs" / "ACSWFC"; gdc_dir = tmp_path / "STDGDCs" / "ACSWFC"
@@ -69,6 +69,8 @@ def test_psf_gdc_combos_file_below_one_fits_block_is_absent(tmp_path):
     (gdc_dir / "STDGDC_ACSWFC_F814W.fits").write_bytes(b' ' * 2879)        # one byte short
     result = get_available_psf_gdc_combos(tmp_path)
     assert result.get('ACS/WFC') == {'F606W'}
+    out = capsys.readouterr().out
+    assert 'STDGDC_ACSWFC_F814W.fits' in out and '2879 bytes' in out and 'F814W' in out      # the refused file is named
 
 
 @pytest.mark.skipif(
