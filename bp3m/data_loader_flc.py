@@ -1269,8 +1269,7 @@ def load_image_data_flc(data_root, field_name: str,
             max_workers=min(n_processes, len(_work)),
             mp_context=_ctx, initializer=_loader_pool_init,
             initargs=(gaia_float_to_int64, pos_err_floor, pos_corr_table, True, pos_corr_model,
-                      {k: os.environ.get(k) for k in ('BP3M_XMATCH_PARAMS', 'BP3M_XMATCH_PARAMS_FIELD', 'BP3M_MATCH_RECORD',
-                                                      'BP3M_LEGACY_MATCH_FILES')}))
+                      {k: os.environ.get(k) for k in __import__('bp3m.match_files', fromlist=['ENV_KEYS']).ENV_KEYS}))
         _results = _pool.map(_load_one_image, _work, chunksize=8)
     else:
         _pool = None
@@ -1381,9 +1380,16 @@ def load_image_data_flc(data_root, field_name: str,
     # The is_star tier (all > any > neither) naturally emerges from how populated
     # non_star_images is: is_star_all_images=True stars have no non_star_images.
     xm_path = __import__('bp3m.match_files', fromlist=['path']).field_path(field_path, "cross_match_catalog")   # 11-29: keyed by the run key
+    # 12-27 (job 1386zu): each matching step (one per image telescope) writes its own catalogue; rows name their images, so the
+    # catalogues of all image telescopes of the run are read together.  One telescope: the one file, as before.
+    _xm_paths = [p for p in __import__('bp3m.match_files', fromlist=['path']).field_paths(field_path, "cross_match_catalog") if p.exists()]
     xm = None
-    if xm_path.exists():
-        xm = pd.read_csv(xm_path, dtype={"gaia_source_id": str})
+    if _xm_paths:
+        xm_path = _xm_paths[0]
+        xm = (pd.read_csv(xm_path, dtype={"gaia_source_id": str}) if len(_xm_paths) == 1 else
+              pd.concat([pd.read_csv(p, dtype={"gaia_source_id": str}) for p in _xm_paths], ignore_index=True, sort=False))
+        if len(_xm_paths) > 1:
+            print(f"  Cross-match catalogues of {len(_xm_paths)} image telescopes read together: {[p.name for p in _xm_paths]}")
         has_star_cols = "is_star_any_image" in xm.columns
 
         def _parse_imglist(raw) -> set:

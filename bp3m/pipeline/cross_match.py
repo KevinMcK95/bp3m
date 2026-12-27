@@ -968,6 +968,37 @@ def skip_crossmatch_audit(output_dir, field_name, params_meta, restrict_to_obsid
     return out
 
 
+def telescope_params(telescope, *, hst_pix_floor=0.5, min_matches=3, zero_pm=False, max_mag_diff=3.0, scale_sweep=False,
+                     discovery_max_offset=50, use_resid_floor=True, prior_sigma_rot_deg=None, prior_sigma_scale=None,
+                     prior_sigma_skew=None, init_resid_max=5.0, pos_corr_model=None, verbose=True):
+    """12-27 (job 1386zu): the cross-match cache key (common params) of ONE telescope's matching step, with the changes the
+    JWST step makes to the run's arguments, in one place: (params_meta, sigma_rot_deg, sigma_scale, sigma_skew,
+    pos_corr_model, discovery_max_offset).  HST: xmatch_params of the arguments, unchanged.  Moved out of run_cross_match
+    so the run's key selection (bp3m_run._mf_select_run_key) builds the same set for every image telescope."""
+    _jw = str(telescope).upper() == 'JWST'
+    if _jw and pos_corr_model:
+        # the learned GDC correction is an HST model: the BP3M loaders never apply it to JWST positions, so the JWST
+        # cross-match neither applies it nor swaps in the tight solver plate priors it implies (2026-10-12)
+        if verbose:
+            print(f"  JWST: learned GDC correction {pos_corr_model} is HST-only — not applied; plate priors stay at the "
+                  f"no-model widths")
+        pos_corr_model = None
+    if _jw and discovery_max_offset > JWST_DISCOVERY_MAX_OFFSET:
+        if verbose:
+            print(f"  JWST: 4P offset search capped at +-{JWST_DISCOVERY_MAX_OFFSET} px (Gaia-tied FGS headers; was {discovery_max_offset})")
+        discovery_max_offset = JWST_DISCOVERY_MAX_OFFSET
+    params_meta, prior_sigma_rot_deg, prior_sigma_scale, prior_sigma_skew = xmatch_params(
+        hst_pix_floor=hst_pix_floor, min_matches=min_matches, zero_pm=zero_pm, max_mag_diff=max_mag_diff,
+        scale_sweep=scale_sweep, discovery_max_offset=discovery_max_offset, use_resid_floor=use_resid_floor,
+        prior_sigma_rot_deg=prior_sigma_rot_deg, prior_sigma_scale=prior_sigma_scale, prior_sigma_skew=prior_sigma_skew,
+        init_resid_max=init_resid_max, pos_corr_model=pos_corr_model, verbose=verbose)
+    if _jw:
+        # JWST-only matching version (HST keys unaffected).  1 = (2026-10-12) saturated-core anchors, spike / wing
+        # sources near saturated clusters dropped, AB - G gate, MIRI chance window, non-science frames skipped
+        params_meta['jwst_xmatch_version'] = JWST_XMATCH_VERSION
+    return params_meta, prior_sigma_rot_deg, prior_sigma_scale, prior_sigma_skew, pos_corr_model, discovery_max_offset
+
+
 def run_cross_match(
     output_dir: Path,
     field_name: str,
@@ -1095,29 +1126,21 @@ def run_cross_match(
     if _n_det:
         print(f"  Detached {_n_det} hard-linked cross-match output file(s) (shared with a field copy) before rewriting")
 
-    if telescope.upper() == 'JWST' and pos_corr_model:
-        # the learned GDC correction is an HST model: the BP3M loaders never apply it to JWST positions, so the JWST
-        # cross-match neither applies it nor swaps in the tight solver plate priors it implies (2026-10-12)
-        print(f"  JWST: learned GDC correction {pos_corr_model} is HST-only — not applied; plate priors stay at the "
-              f"no-model widths")
-        pos_corr_model = None
-    if telescope.upper() == 'JWST' and discovery_max_offset > JWST_DISCOVERY_MAX_OFFSET:
-        print(f"  JWST: 4P offset search capped at +-{JWST_DISCOVERY_MAX_OFFSET} px (Gaia-tied FGS headers; was {discovery_max_offset})")
-        discovery_max_offset = JWST_DISCOVERY_MAX_OFFSET
-    params_meta, prior_sigma_rot_deg, prior_sigma_scale, prior_sigma_skew = xmatch_params(
-        hst_pix_floor=hst_pix_floor, min_matches=min_matches, zero_pm=zero_pm, max_mag_diff=max_mag_diff,
+    # 12-27: the telescope's common params come from ONE place (telescope_params), which the run's key selection uses too
+    params_meta, prior_sigma_rot_deg, prior_sigma_scale, prior_sigma_skew, pos_corr_model, discovery_max_offset = telescope_params(
+        telescope, hst_pix_floor=hst_pix_floor, min_matches=min_matches, zero_pm=zero_pm, max_mag_diff=max_mag_diff,
         scale_sweep=scale_sweep, discovery_max_offset=discovery_max_offset, use_resid_floor=use_resid_floor,
         prior_sigma_rot_deg=prior_sigma_rot_deg, prior_sigma_scale=prior_sigma_scale, prior_sigma_skew=prior_sigma_skew,
         init_resid_max=init_resid_max, pos_corr_model=pos_corr_model)
-    if telescope.upper() == 'JWST':
-        # JWST-only matching version (HST keys unaffected).  1 = (2026-10-12) saturated-core anchors, spike / wing
-        # sources near saturated clusters dropped, AB - G gate, MIRI chance window, non-science frames skipped
-        params_meta['jwst_xmatch_version'] = JWST_XMATCH_VERSION
     # 11-29 (decision 9): this process reads / writes the files of THIS params set (keyed); the group pass and the
     # cross-image validation below follow the same selection
     from bp3m import match_files as _mfs
     if _mfs.mode() != 'params' or _mfs.params_common() != json.loads(json.dumps(params_meta, sort_keys=True, default=str)):
         _mfs.set_params(params_meta)
+    _bt = _mfs.params_by_telescope()      # 12-27: a per-telescope selection of the run stays in step with this step's set
+    if _bt is not None and _bt.get(telescope.upper()) != json.loads(json.dumps(params_meta, sort_keys=True, default=str)):
+        _bt[telescope.upper()] = params_meta
+        _mfs.set_params_by_telescope(_bt)
     _mfs.set_field_mode(_mfs.run_key(params_meta))
 
     # 12-05 fix 2 (DR4): the 2p propagation fill is computed ONCE from the whole field's q0_ref_ok rows (not per image subset)

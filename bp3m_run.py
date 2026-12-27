@@ -1115,16 +1115,24 @@ def _mf_select_run_key(args, stage):
     arguments: the same xmatch_params call run_cross_match makes.  Returns the run key and prints it with the stage.
     Called at the start of main() and again when the Gaia model is final (12-27, audit review 219)."""
     from bp3m import match_files as mf
-    from bp3m.pipeline.cross_match import xmatch_params
-    mf.set_params(xmatch_params(
-        hst_pix_floor=args.cross_match_pix_floor, min_matches=args.min_matches, max_mag_diff=args.max_mag_diff,
+    from bp3m.pipeline.cross_match import telescope_params
+    # 12-27 (job 1386zu): one parameter set PER IMAGE TELESCOPE (the JWST matching step keys its files with its own set).
+    # The process-wide set is the first telescope's; with more than one image telescope the per-telescope sets are selected
+    # too, so the files of every telescope are found whichever matching step ran last (or none, --skip_crossmatch).
+    _tels = [str(t).upper() for t in (getattr(args, 'image_telescopes', None) or ['HST'])]
+    _p = lambda _t: telescope_params(
+        _t, hst_pix_floor=args.cross_match_pix_floor, min_matches=args.min_matches, max_mag_diff=args.max_mag_diff,
         scale_sweep=args.scale_sweep, discovery_max_offset=args.discovery_max_offset,
         use_resid_floor=args.auto_resid_floor, prior_sigma_rot_deg=args.prior_sigma_rot_deg,
         prior_sigma_scale=args.prior_sigma_scale, prior_sigma_skew=args.prior_sigma_skew,
-        init_resid_max=args.xmatch_init_resid_max, pos_corr_model=args.pos_corr_model, verbose=False)[0])
+        init_resid_max=args.xmatch_init_resid_max, pos_corr_model=args.pos_corr_model, verbose=False)[0]
+    mf.set_params(_p(_tels[0]))
+    mf.set_params_by_telescope({_t: _p(_t) for _t in _tels} if len(_tels) > 1 else None)
     rk = mf.run_key(mf.params_common())
     mf.set_field_mode(rk)
-    print(f'  cross-match key (run; {stage}): {rk} (files matched_gaia_<image key>.csv; pos_corr_model {args.pos_corr_model})')
+    print(f'  cross-match key (run; {stage}): {rk} (files matched_gaia_<image key>.csv; pos_corr_model {args.pos_corr_model})'
+          + (f" | per image telescope: { {_t: mf.run_key(_q) for _t, _q in sorted(mf.params_by_telescope().items())} }"
+             if len(_tels) > 1 else ''))
     return rk
 
 
@@ -1141,6 +1149,22 @@ def _mf_resolve_run(output_dir, field, restrict, args):
     if restrict is not None:
         keep = set(restrict)
         folders = [f for f in folders if Path(f['root']).name in keep]
+    _bt = mf.params_by_telescope()
+    if _bt:
+        # 12-27 (job 1386zu): the last matching step leaves ITS set as the process-wide one: back to the first telescope's
+        # (the field-level choice below is made for it), and the images of the other telescopes are checked too
+        _t0 = str(args.telescope).upper()
+        if _t0 in _bt and mf.params_common() != _bt[_t0]:
+            mf.set_params(_bt[_t0])
+        for _t in [t for t in getattr(args, 'image_telescopes', []) if str(t).upper() != _t0]:
+            _fo = _find_image_folders(output_dir, field, telescope=_t,
+                                      im_type={'HST': args.hst_im_type, 'JWST': getattr(args, 'jwst_im_type', None)}[str(_t).upper()])
+            _mp = Path(output_dir) / field / str(_t).upper() / f"{field}_selected_obsids.json"     # the telescope's own selection
+            try:
+                _mo = __import__('json').loads(_mp.read_text()) if _mp.exists() else None
+            except Exception:
+                _mo = None
+            folders += [f for f in _fo if _mo is None or Path(f['root']).name in set(_mo)]
     kinds, none = {}, []
     for f in folders:
         r = mf.resolve(Path(f['root']))
@@ -3043,8 +3067,7 @@ def main():
                             max_workers=min(_n_proc, len(_batch)),
                             mp_context=_mp.get_context("forkserver"),
                             initializer=_indv_pool_init,
-                            initargs=({k: os.environ.get(k) for k in ('BP3M_XMATCH_PARAMS', 'BP3M_XMATCH_PARAMS_FIELD',
-                                                                      'BP3M_MATCH_RECORD', 'BP3M_LEGACY_MATCH_FILES',
+                            initargs=({k: os.environ.get(k) for k in (*__import__('bp3m.match_files', fromlist=['ENV_KEYS']).ENV_KEYS,
                                                                       'BP3M_RAMFIX', 'BP3M_FILE_HASH_CACHE')},
                                       dict(os.environ), _indv_modes_expect())) as _ex:     # 12-17 modes fix
                         # merge 12-26: an HST image (a unit of one) runs exactly as on d4k-1209 (_run_indv_one_rf); a JWST unit

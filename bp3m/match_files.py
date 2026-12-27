@@ -36,6 +36,8 @@ from pathlib import Path
 ENV_PARAMS = 'BP3M_XMATCH_PARAMS'
 ENV_RECORD = 'BP3M_MATCH_RECORD'
 ENV_LEGACY = 'BP3M_LEGACY_MATCH_FILES'
+ENV_BYTEL = ENV_PARAMS + '_BY_TEL'      # 12-27: {'HST': params, 'JWST': params} of a run with more than one image telescope
+ENV_KEYS = (ENV_PARAMS, ENV_PARAMS + '_FIELD', ENV_BYTEL, ENV_RECORD, ENV_LEGACY)     # the selection, for worker processes
 WHAT = ('matched', 'transformation', 'status', 'source_quality')
 LEGACY = {'matched': 'matched_gaia.csv', 'transformation': 'transformation.csv', 'status': 'xmatch_status.json',
           'source_quality': 'source_quality.csv'}
@@ -91,6 +93,37 @@ def set_params(params_common: "dict | None"):
         os.environ.pop(ENV_PARAMS, None)
     else:
         os.environ[ENV_PARAMS] = json.dumps(params_common, sort_keys=True, default=str)
+
+
+def set_params_by_telescope(by_tel: "dict | None"):
+    """12-27 (job 1386zu): the common cross-match params of EACH image telescope of the run ({'HST': ..., 'JWST': ...}; None:
+    clear).  The JWST matching step keys its files with its own set (cross_match.telescope_params), so one process-wide set
+    cannot find the files of both telescopes: resolve() takes the set of the image folder's telescope when it is given here."""
+    _CACHE.clear()
+    if not by_tel:
+        os.environ.pop(ENV_BYTEL, None)
+    else:
+        os.environ[ENV_BYTEL] = json.dumps({str(k).upper(): v for k, v in by_tel.items()}, sort_keys=True, default=str)
+
+
+def params_by_telescope() -> "dict | None":
+    v = os.environ.get(ENV_BYTEL)
+    return json.loads(v) if v else None
+
+
+def telescope_of_dir(img_dir) -> str:
+    """'JWST' for <field>/JWST/mastDownload/JWST/<image>, else 'HST' (the folder decides, never the image name)."""
+    return 'JWST' if Path(img_dir).parent.name.upper() == 'JWST' else 'HST'
+
+
+def params_for(img_dir) -> "dict | None":
+    """The common params this image's files are keyed with: its telescope's set when the run gave one, else the one set."""
+    bt = params_by_telescope()
+    if bt:
+        p = bt.get(telescope_of_dir(img_dir))
+        if p is not None:
+            return p
+    return params_common()
 
 
 def set_legacy(on: bool):
@@ -189,7 +222,7 @@ def use_recorded(run_config_path, stage: str = 'stage', required: bool = False) 
 
 
 def clear():
-    for k in (ENV_PARAMS, ENV_RECORD, ENV_LEGACY):
+    for k in (ENV_PARAMS, ENV_RECORD, ENV_LEGACY, ENV_BYTEL):
         os.environ.pop(k, None)
     _CACHE.clear(); _RECORD_CACHE.clear(); _MARK_CACHE.clear(); _MARK_SAID.clear()
 
@@ -257,7 +290,7 @@ def resolve(img_dir, params: "dict | None" = None) -> dict:
     """The files of this image for the run's key: {'key', 'kind' ('keyed' | 'legacy' | 'none'), 'status_rec' (the status
     json or None), WHAT -> Path}.  kind 'none': never matched for this key (the keyed paths, which do not exist)."""
     img_dir = Path(img_dir)
-    params = params if params is not None else params_common()
+    params = params if params is not None else params_for(img_dir)     # 12-27: the set of the folder's telescope
     ck = (str(img_dir), _canon(params))
     if ck in _CACHE:
         return _CACHE[ck]
@@ -373,6 +406,36 @@ def field_path(field_dir, base: str) -> Path:
             return field_dir / FIELD_LEGACY[base]
         return field_dir / field_name(base, rk or run_key(params_common()))
     return field_dir / FIELD_LEGACY[base]
+
+
+def field_paths(field_dir, base: str) -> list:
+    """12-27: the field-level product of EVERY image telescope of the run (each matching step writes its own, keyed by its own
+    run key; rows are per image, so a reader takes the union).  One telescope / recorded / legacy: [field_path(...)], except
+    a record that lists the files per telescope."""
+    field_dir = Path(field_dir)
+    m = mode()
+    if m == 'recorded':
+        bt = (recorded().get('field_files_by_telescope') or {})
+        fs = [v.get(base) for _, v in sorted(bt.items()) if v.get(base)]
+        if fs:
+            out = []
+            for f in fs:
+                f = Path(f)
+                f = f if f.is_absolute() else field_dir.parent / f
+                if not f.exists():
+                    raise SystemExit(f'recorded {base} file {f} (alignment {os.environ.get(ENV_RECORD)}) is missing')
+                if f not in out:
+                    out.append(f)
+            return out
+    bt = params_by_telescope()
+    if m == 'params' and bt and os.environ.get(ENV_PARAMS + '_FIELD') != 'legacy':
+        out = []
+        for _, p in sorted(bt.items()):
+            f = field_dir / field_name(base, run_key(p))
+            if f not in out:
+                out.append(f)
+        return out
+    return [field_path(field_dir, base)]
 
 
 def set_field_mode(kind_or_rk: "str | None"):
@@ -493,6 +556,24 @@ def drop_keyed_products(img_dir) -> int:
 
 
 # ── provenance ─────────────────────────────────────────────────────────────────────────────────────────────────────
+def _record_by_telescope(m, fd) -> dict:
+    """12-27: params, run key and field files per image telescope (only when the run gave a per-telescope selection)."""
+    if m == 'recorded':
+        r = recorded()
+        return {k: r[k] for k in ('params_by_telescope', 'run_key_by_telescope', 'field_files_by_telescope') if k in r}
+    bt = params_by_telescope()
+    if m != 'params' or not bt:
+        return {}
+    ffb = {}
+    for t, p in sorted(bt.items()):
+        ffb[t] = {}
+        for b in FIELD_LEGACY:
+            f = Path(fd) / field_name(b, run_key(p))
+            ffb[t][b] = str(f) if f.exists() else None
+    return {'params_by_telescope': bt, 'run_key_by_telescope': {t: run_key(p) for t, p in sorted(bt.items())},
+            'field_files_by_telescope': ffb}
+
+
 def record(image_names, hst_root) -> "dict | None":
     """run_config 'match_files' of the alignment: per base image the files it read (path, key, kind, sha256 of the
     matched file) + the field products and the selection.  None without a selection (tools outside the pipeline)."""
@@ -502,8 +583,14 @@ def record(image_names, hst_root) -> "dict | None":
     hst_root = Path(hst_root)
     bases = sorted({n[:-3] if str(n).endswith(('_hi', '_lo')) else str(n) for n in image_names})
     imgs = {}
+    _fd0 = hst_root.parent.parent.parent
     for b in bases:
         d = hst_root / b
+        if not d.is_dir():           # 12-27: an image of another telescope of the run lives under its own root
+            for _t in ('HST', 'JWST'):
+                if (_fd0 / _t / 'mastDownload' / _t / b).is_dir():
+                    d = _fd0 / _t / 'mastDownload' / _t / b
+                    break
         if m == 'recorded':
             rec = (recorded().get('images') or {}).get(b)
             if rec is not None:
@@ -526,6 +613,7 @@ def record(image_names, hst_root) -> "dict | None":
     out = {'selection': m, 'params': params_common() if m == 'params' else recorded().get('params'),
            'run_key': (run_key(params_common()) if m == 'params' else recorded().get('run_key')),
            'field_files': ff, 'images': imgs,
+           **_record_by_telescope(m, fd),
            'marked_left_out': marked_left_out(bases, hst_root)}       # 12-25 (audit review 96 item 2)
     return out
 
