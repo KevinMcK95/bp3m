@@ -3,14 +3,14 @@ their value IN EFFECT is recorded also when unset, and a stage that solves the a
 import pytest
 from bp3m import run_provenance as PV
 
-NAMES = ('BP3M_MATCH_TRUST', 'BP3M_ABS_BRIGHTNESS_GATE', 'BP3M_ABS_BRIGHTNESS_REF', 'BP3M_XMATCH_DRIFT', 'BP3M_PARAM_SETTLE',
+NAMES = ('BP3M_MATCH_TRUST', 'BP3M_ABS_BRIGHTNESS_GATE', 'BP3M_ABS_BRIGHTNESS_REF', 'BP3M_XMATCH_DRIFT', 'BP3M_XMATCH_PEAK_SEED', 'BP3M_PARAM_SETTLE',
          'BP3M_MIN_PHASE_B')
 
 
 def test_defaults_are_recorded_when_unset(capsys):
     out = PV.env_record({})
     assert out['effective_other'] == {'BP3M_MATCH_TRUST': 'record', 'BP3M_ABS_BRIGHTNESS_GATE': 'on', 'BP3M_ABS_BRIGHTNESS_REF': 'default',
-                                      'BP3M_XMATCH_DRIFT': '0', 'BP3M_PARAM_SETTLE': '0.05', 'BP3M_MIN_PHASE_B': '1'}      # 0.05: the default since 12-25 (was 'off'); gate 'on': the default since 12-25 (was 'record')
+                                      'BP3M_XMATCH_DRIFT': '0', 'BP3M_XMATCH_PEAK_SEED': 'off', 'BP3M_PARAM_SETTLE': '0.05', 'BP3M_MIN_PHASE_B': '1'}      # 0.05: the default since 12-25 (was 'off'); gate 'on': the default since 12-25 (was 'record')
     assert set(out['effective_other']) == set(NAMES) == set(PV.OTHER_EFFECTIVE)
 
 
@@ -21,7 +21,7 @@ def test_set_values_are_classified_not_unknown(capsys):
     assert out['unknown'] == {} and 'WARNING' not in capsys.readouterr().out
     assert out['match_and_stop'] == env
     assert out['effective_other'] == {'BP3M_MATCH_TRUST': 'record', 'BP3M_ABS_BRIGHTNESS_GATE': 'on', 'BP3M_ABS_BRIGHTNESS_REF': '/x/ref.csv',
-                                      'BP3M_XMATCH_DRIFT': '1', 'BP3M_PARAM_SETTLE': '0.05', 'BP3M_MIN_PHASE_B': '10'}
+                                      'BP3M_XMATCH_DRIFT': '1', 'BP3M_XMATCH_PEAK_SEED': 'off', 'BP3M_PARAM_SETTLE': '0.05', 'BP3M_MIN_PHASE_B': '10'}
     assert PV.env_record({'BP3M_PARAM_SETTLE': '0.050'})['effective_other']['BP3M_PARAM_SETTLE'] == '0.05'     # by value, not by spelling
     with pytest.raises(ValueError):
         PV.env_record({'BP3M_ABS_BRIGHTNESS_GATE': 'maybe'})

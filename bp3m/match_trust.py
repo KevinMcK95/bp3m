@@ -49,10 +49,10 @@ USABLE_AS_REFERENCE = ('trusted',)      # and only without the labels below
 WEAK_LABELS = ('position differs', 'differs from siblings', 'moving pointing', 'placed from sibling')
 
 
-ORIGIN_HOW = ('own_search', 'group_pass', 'seeded_retry', 'drift_search', 'way_back', 'unknown')
+ORIGIN_HOW = ('own_search', 'second_round', 'group_pass', 'seeded_retry', 'drift_search', 'way_back', 'unknown')
 
 
-def make_origin(how, search_px=None, guess_from=None, refined_by=None) -> dict:
+def make_origin(how, search_px=None, guess_from=None, refined_by=None, seed_px=None) -> dict:
     """The 'origin' record of an accepted match (12-25, trust wiring step 1).  how = 'own_search' (search_px = the width
     of the search that found it; required) or a placement from a guess ('group_pass', 'seeded_retry', 'drift_search',
     'way_back'; guess_from = the image(s) that gave the guess, sorted) or 'unknown'.  refined_by: a later pass that
@@ -64,6 +64,11 @@ def make_origin(how, search_px=None, guess_from=None, refined_by=None) -> dict:
         if search_px is None:
             raise ValueError('match origin: an own search must give its search width')
         o['search_px'] = int(search_px)
+    if how == 'second_round':     # 12-27 (audit review 189 item 3c): the second round of the widest search (BP3M_XMATCH_PEAK_SEED);
+        # one more look at the same window, so it counts as PLACED: it needs an independent check like a guess does
+        if search_px is None or seed_px is None:
+            raise ValueError('match origin: a second round must give its search width and its seed radius')
+        o['search_px'] = int(search_px); o['seed_px'] = float(seed_px)
     if guess_from is not None:
         o['guess_from'] = sorted(str(g) for g in guess_from)
     if refined_by is not None:

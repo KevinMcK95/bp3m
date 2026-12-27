@@ -142,6 +142,60 @@ def _detach_hardlinked_outputs(roots) -> int:
     return sum(detach_tree(d, recursive=False, keep_shared=keep) for d in dirs)
 
 
+PEAK_SEED_ENV = 'BP3M_XMATCH_PEAK_SEED'   # 12-27 (audit review 188 item 2): radius in px of the SECOND ROUND of the widest search; unset / 0 / off = no round
+
+
+def peak_seed_px() -> float:
+    """Seed radius (px) of the second round; 0 = off (default).  Read at call time."""
+    v = os.environ.get(PEAK_SEED_ENV, '').strip()
+    if v in ('', '0', 'off'):
+        return 0.0
+    try:
+        r = float(v)
+    except ValueError:
+        r = float('nan')
+    if not (0.5 <= r <= 20.0):
+        raise ValueError(f'{PEAK_SEED_ENV}={v!r}: a radius in px between 0.5 and 20, or unset / 0 / off')
+    return r
+
+
+def peak_seed_round_wanted(file_updated, very_wide_ran, px) -> bool:
+    """The second round runs only when the present search has failed in ALL its windows, the widest one included (so it was
+    allowed for this image), and the switch is on.  An image that succeeds today never enters it."""
+    return bool((not file_updated) and very_wide_ran and px > 0)
+
+
+PEAK_ROUND_TRIALS = 2      # the round is a second look at the same window: its look-elsewhere probability counts twice
+
+
+def round_fa_prob(fap_global, pk_px) -> float:
+    """The probability a result of the widest search is judged on: as computed for the first pass (pk_px None), times
+    PEAK_ROUND_TRIALS for a result of the second round (audit review 189 item 3b)."""
+    return float(fap_global) if pk_px is None else min(1.0, float(fap_global) * PEAK_ROUND_TRIALS)
+
+
+def rejected_candidate_name(key, what, pk_px) -> str:
+    """File name of a kept rejected candidate; the second round's has its own, so it never overwrites the first pass's."""
+    return f"rejected_candidate_{key}_{what}.csv" if pk_px is None else f"rejected_candidate_{key}_round2_{what}.csv"
+
+
+def better_rejected(first, second):
+    """Of the rejected candidates of the two passes, the one with the smaller judged probability; a tie keeps the first."""
+    if first is None or second is None:
+        return first if second is None else second
+    return second if float(second['fa_prob_judged']) < float(first['fa_prob_judged']) else first
+
+
+def drop_rejected_files(folder, rejcand) -> None:
+    """Remove the files of a kept rejected candidate (the round succeeded: the first pass's candidate is no longer open)."""
+    for _n in ((rejcand or {}).get('files') or {}).values():
+        if not str(_n).startswith('rejected_candidate_'):
+            raise ValueError(f'not a rejected-candidate file: {_n!r}')
+        _p = Path(folder) / str(_n)
+        if _p.exists():
+            _p.unlink()
+
+
 WIDE_DISCOVERY_OFFSET = 150   # px; second attempt for images that fail at discovery_max_offset
 MARGINAL_FA_PROB = 1e-6       # a first success less significant than this also gets the wide attempt
 # Third attempt (2026-10-06) for images whose header WCS is NOT Gaia-aligned: short (2.5 s) SMC/LMC
@@ -520,11 +574,11 @@ def _match_one(args):
             pos_corr_model=kwargs.get('pos_corr_model', None),
             field_fill=kwargs.get('field_fill', None),
         )
-        _off = kwargs.get('discovery_max_offset', 50); _rejcand = None
+        _off = kwargs.get('discovery_max_offset', 50); _rejcand = None; _peak_seed_used = None; _peak_first_rejected = None
         for _w in ('matched', 'transformation'):      # a kept candidate of an EARLIER attempt with this key is not this attempt's
-            _old = root_final / f"rejected_candidate_{_kt['key']}_{_w}.csv"
-            if _old.exists():
-                _old.unlink()
+            for _old in (root_final / rejected_candidate_name(_kt['key'], _w, None), root_final / rejected_candidate_name(_kt['key'], _w, 1.0)):
+                if _old.exists():
+                    _old.unlink()
         from bp3m.pipeline import xmatch_seed_retry as _sr
         from bp3m import abs_brightness as _ab
         from bp3m import match_trust as _mt
@@ -608,36 +662,56 @@ def _match_one(args):
             if _header_wcs_gaia_aligned(hst_dict['flc']):
                 print(f"WARNING: test switch BP3M_TEST_VWIDE_GAIA_HEADER=1: +-{VERY_WIDE_DISCOVERY_OFFSET} px attempt for {name} "
                       f"although its header says it is aligned to Gaia")
-            _pre3 = out.stat().st_mtime if out.exists() else None
-            process_single_image(hst_dict, gaia_df, discovery_max_offset=VERY_WIDE_DISCOVERY_OFFSET,
-                                 log_mode='a', **_psi_kw); _note_refusal()
-            _post3 = out.stat().st_mtime if out.exists() else None
-            if _post3 is not None and _post3 != _pre3:
-                # 12-24 (Kevin's decision 5): judged on the look-elsewhere probability of the +-1000 px search
-                # (gaia_cross_match.chance_significance_global); a result of this attempt without it is a code error
-                _t3 = pd.read_csv(root / 'transformation.csv').set_index('parameter')['value']
-                if 'chance_fa_prob_global' not in _t3.index:
-                    raise RuntimeError(f'{name}: very-wide attempt wrote no chance_fa_prob_global')
-                _fap3 = float(_t3['chance_fa_prob_global'])
-                _abr3 = _ab.judge_files(out, hst_dict['flc'])
-                _ok3, _why3, _by3 = very_wide_verdict(_fap3, _t3.get('chance_n_win'), _abr3)
-                if _ok3:
-                    file_updated = True
-                    _origin_px = VERY_WIDE_DISCOVERY_OFFSET
-                else:   # not decisive at this window size: discard.  12-24 evening: the candidate is KEPT beside the status
-                    # (rejected_candidate_<key>_*.csv; names no matched_gaia_* reader picks up) for bp3m.sibling_way_back
-                    import shutil as _sh3
-                    _rejcand = {'rejected_by': _by3, 'reason': _why3, 'n_counted': int(float(_t3['chance_n_win'])),
-                                'chance_fa_prob_global': _fap3, 'n_rows': int(len(pd.read_csv(str(out)))),
-                                'abs_brightness': _abr3, 'files': {}}
-                    for _f, _w in (('matched_gaia.csv', 'matched'), ('transformation.csv', 'transformation')):
-                        if (root / _f).exists():
-                            _dst = root_final / f"rejected_candidate_{_kt['key']}_{_w}.csv"
-                            _sh3.copy2(root / _f, str(_dst) + '.tmp'); os.replace(str(_dst) + '.tmp', _dst)
-                            _rejcand['files'][_w] = _dst.name
-                            (root / _f).unlink()
-                    with open(root / 'processing_log.txt', 'a') as _lf:
-                        _lf.write(f"  very-wide attempt rejected: {_why3}\n")
+            # 12-27 (audit review 188 item 2): the widest search, and with BP3M_XMATCH_PEAK_SEED=<px> a SECOND ROUND of it whose seed
+            # pairs are taken within <px> of the histogram's peak instead of 40 / 100 px.  The round runs only when the first
+            # found nothing that was accepted (peak_seed_round_wanted); both are judged by the same rule below.
+            for _pk_px in (None,) + ((peak_seed_px(),) if peak_seed_px() > 0 else ()):
+                if _pk_px is not None:
+                    if not peak_seed_round_wanted(file_updated, True, _pk_px):
+                        break
+                    print(f"  {name}: second round of the +-{VERY_WIDE_DISCOVERY_OFFSET} px search, seed pairs within {_pk_px:g} px of the peak")
+                _pre3 = out.stat().st_mtime if out.exists() else None
+                process_single_image(hst_dict, gaia_df, discovery_max_offset=VERY_WIDE_DISCOVERY_OFFSET,
+                                     log_mode='a', **_psi_kw, **({} if _pk_px is None else {'seed_radii': [_pk_px]})); _note_refusal()
+                _post3 = out.stat().st_mtime if out.exists() else None
+                if _post3 is not None and _post3 != _pre3:
+                    # 12-24 (Kevin's decision 5): judged on the look-elsewhere probability of the +-1000 px search
+                    # (gaia_cross_match.chance_significance_global); a result of this attempt without it is a code error
+                    _t3 = pd.read_csv(root / 'transformation.csv').set_index('parameter')['value']
+                    if 'chance_fa_prob_global' not in _t3.index:
+                        raise RuntimeError(f'{name}: very-wide attempt wrote no chance_fa_prob_global')
+                    _fap3 = float(_t3['chance_fa_prob_global'])
+                    _abr3 = _ab.judge_files(out, hst_dict['flc'])
+                    _ok3, _why3, _by3 = very_wide_verdict(round_fa_prob(_fap3, _pk_px), _t3.get('chance_n_win'), _abr3)
+                    if _ok3:
+                        file_updated = True
+                        _origin_px = VERY_WIDE_DISCOVERY_OFFSET; _peak_seed_used = _pk_px
+                        if _pk_px is not None:       # the first pass's rejected candidate is no longer open (review 189 item 3a)
+                            _peak_first_rejected = None if _rejcand is None else {k: v for k, v in _rejcand.items() if k != 'files'}
+                            drop_rejected_files(root_final, _rejcand); _rejcand = None
+                    else:   # not decisive at this window size: discard.  12-24 evening: the candidate is KEPT beside the status
+                        # (rejected_candidate_<key>_*.csv; names no matched_gaia_* reader picks up) for bp3m.sibling_way_back
+                        import shutil as _sh3
+                        _rc_new = {'rejected_by': _by3, 'reason': _why3, 'n_counted': int(float(_t3['chance_n_win'])),
+                                   'chance_fa_prob_global': _fap3, 'n_rows': int(len(pd.read_csv(str(out)))),
+                                   'abs_brightness': _abr3, 'files': {}}
+                        if _pk_px is not None or peak_seed_px() > 0:     # keys only with the switch on: a status without it is as before
+                            _rc_new['fa_prob_judged'] = round_fa_prob(_fap3, _pk_px); _rc_new['round'] = 1 if _pk_px is None else 2
+                        if _pk_px is not None:
+                            _rc_new['seed_px'] = float(_pk_px)
+                        for _f, _w in (('matched_gaia.csv', 'matched'), ('transformation.csv', 'transformation')):
+                            if (root / _f).exists():
+                                _dst = root_final / rejected_candidate_name(_kt['key'], _w, _pk_px)
+                                _sh3.copy2(root / _f, str(_dst) + '.tmp'); os.replace(str(_dst) + '.tmp', _dst)
+                                _rc_new['files'][_w] = _dst.name
+                                (root / _f).unlink()
+                        _rc_keep = better_rejected(_rejcand, _rc_new)      # both passes rejected: the better one is the status's, the other is named
+                        if _rejcand is not None and _rc_keep is not None:
+                            _rc_other = _rc_new if _rc_keep is _rejcand else _rejcand
+                            _rc_keep = dict(_rc_keep); _rc_keep['other_pass'] = _rc_other
+                        _rejcand = _rc_keep
+                        with open(root / 'processing_log.txt', 'a') as _lf:
+                            _lf.write(f"  very-wide attempt{'' if _pk_px is None else f' (second round, seed pairs within {_pk_px:g} px of the peak)'} rejected: {_why3}\n")
         n = len(pd.read_csv(str(out))) if file_updated else 0
         _abr = _ab.judge_files(out, hst_dict['flc']) if (file_updated and n > 0) else None   # 12-24: absolute brightness gate
         if _ab.enforced(_abr):
@@ -662,7 +736,11 @@ def _match_one(args):
             n = 0
         elif file_updated and n > 0:
             _install_keyed(work, root_final, _kt)
-            _write_xmatch_status(root_final, 'success', params_meta, n_matched=n, abs_brightness=_abr, origin=_mt.make_origin('own_search', search_px=_origin_px))
+            _write_xmatch_status(root_final, 'success', params_meta, n_matched=n, abs_brightness=_abr, origin=(_mt.make_origin('own_search', search_px=_origin_px) if _peak_seed_used is None else _mt.make_origin('second_round', search_px=_origin_px, seed_px=_peak_seed_used)))
+            if _peak_seed_used is not None:          # the success came from the second round: said in the status
+                _st = json.loads(_kt['status'].read_text()); _st['peak_seed_px'] = float(_peak_seed_used)
+                _st['peak_round'] = {'trials': PEAK_ROUND_TRIALS, 'first_pass_rejected': _peak_first_rejected}
+                _kt['status'].write_text(json.dumps(_st, indent=2, default=str))
         else:
             # No new output (process_single_image returned early or found no matches): a stale KEYED result of this key
             # (retry of a failed image) is removed so it is not mistaken for a success; nothing else is touched.
