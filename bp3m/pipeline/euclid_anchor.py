@@ -1059,6 +1059,8 @@ def run_class_table(field_dir, image_names, imgs) -> pd.DataFrame:
     L = labels[0] if labels else None
     base = lambda n: n[:-3] if n.endswith(('_hi', '_lo')) else n
     hst_in = {base(n) for n in image_names if not any(n.startswith(p + '_') for p in ('euclid', 'cfht', 'lsst', 'delve'))}
+    jw_root = field_dir / 'JWST' / 'mastDownload' / 'JWST'
+    hst_in = {n for n in hst_in if not (jw_root / n).is_dir()}         # 12-27: JWST images were listed as HST rows
     sel_p = hst_root.parent.parent / f'{field_dir.name}_selected_obsids.json'
     sel = set(map(str, json.loads(sel_p.read_text()))) if sel_p.exists() else set()
     rows = []

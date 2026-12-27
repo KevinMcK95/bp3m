@@ -309,6 +309,23 @@ def find_image_dir(root_or_field, base: str) -> Path:
     return field_dir / "HST" / "mastDownload" / "HST" / base
 
 
+def matched_ids_of_image(field_dir, base: str):
+    """Gaia ids (int64) in the run's match file of one image of any telescope.  ValueError: ids not stored as integers."""
+    from bp3m import match_files as _mf
+    return pd.read_csv(_mf.path(find_image_dir(field_dir, base), 'matched'), usecols=['gaia_source_id'],
+                       dtype={'gaia_source_id': np.int64})['gaia_source_id'].to_numpy()
+
+
+def image_log_tag(field_dir, base: str) -> dict:
+    """filter / instrument / detector of one image of any telescope from its primary header ({} when it cannot be read)."""
+    from astropy.io import fits
+    try:
+        h = fits.getheader(str(_image_file(find_image_dir(field_dir, base), base)), 0)
+        return {'filter': _get_filter(h), 'instrument': str(h.get('INSTRUME', '')).strip(), 'detector': str(h.get('DETECTOR', '')).strip()}
+    except Exception:
+        return {}
+
+
 def _telescope_of(instrument: str) -> str:
     return "JWST" if str(instrument).strip().upper() in _JWST_INSTRUMENTS else "HST"
 

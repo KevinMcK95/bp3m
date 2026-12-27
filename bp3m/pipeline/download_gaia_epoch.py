@@ -772,15 +772,15 @@ def collect_matched_source_ids(
     """Collect all unique Gaia source_ids that were cross-matched in any image.
 
     Reads all ``matched_gaia.csv`` files under
-    ``{output_dir}/HST/mastDownload/HST/*/``.
+    ``{output_dir}/<telescope>/mastDownload/<telescope>/*/``.
 
     Returns list of int64 source_ids.
     """
     output_dir = Path(output_dir)
-    hst_dir = output_dir / "HST" / "mastDownload" / "HST"
+    from bp3m.data_loader_flc import image_roots       # 12-27: matches of every telescope (was HST only)
     source_ids: set[int] = set()
 
-    for matched_csv in (__import__('bp3m.match_files', fromlist=['path']).path(d, "matched") for d in sorted(hst_dir.glob("*")) if d.is_dir()):   # 11-29
+    for matched_csv in (__import__('bp3m.match_files', fromlist=['path']).path(d, "matched") for r in image_roots(output_dir) for d in sorted(r.glob("*")) if d.is_dir()):   # 11-29
         if not matched_csv.exists():
             continue
         try:

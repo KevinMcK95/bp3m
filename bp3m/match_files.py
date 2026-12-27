@@ -137,6 +137,15 @@ def set_legacy(on: bool):
 ENV_ALLOW_MARKED = 'BP3M_ALLOW_MARKED_IN_RECORD'
 
 
+def _image_dir(hst_root, base: str) -> Path:
+    """Folder of an image named from the HST root: there when it exists, else under the telescope root that holds it (12-27)."""
+    root = Path(hst_root); d = root / base
+    if d.is_dir() or root.name != 'HST' or root.parent.name != 'mastDownload':
+        return d
+    from bp3m.data_loader_flc import find_image_dir
+    return find_image_dir(root, base)
+
+
 def marked_in_alignment(cfg: dict, field_dir) -> dict:
     """{base image: why} for the images an alignment FITTED that are marked now (12-25, audit review 97 item 2): an
     'exposure' mark under any key, or a 'match' mark on the very key the alignment recorded for the image."""
@@ -146,7 +155,8 @@ def marked_in_alignment(cfg: dict, field_dir) -> dict:
     names = set(rec) | {str(n)[:-3] if str(n).endswith(('_hi', '_lo')) else str(n) for n in (cfg.get('image_names') or [])}
     out = {}
     for b in sorted(names):
-        ms, _ = _mk.marks(hst / b)
+        d_b = _image_dir(hst, b)                 # 12-27: a JWST image's marks were never seen (HST folder only)
+        ms, _ = _mk.marks(d_b)
         if not ms:
             continue
         ex = next((m for m in ms if m['kind'] == 'exposure'), None)
@@ -163,8 +173,8 @@ def marked_in_alignment(cfg: dict, field_dir) -> dict:
             # 12-25 (audit review 104 item 4): the alignment records NO key for this image (alignments before 11-29), so the
             # mark cannot be compared with a key.  The unkeyed match it read is judged by brightness; anything but 'pass'
             # (reject, cannot be judged, error, no file) is a stop: silence here was silence where the evidence is worst.
-            mg = hst / b / LEGACY['matched']
-            flc = next((f for f in (hst / b / f'{b}_flc.fits', hst / b / f'{b}_flt.fits') if f.exists()), None)
+            mg = d_b / LEGACY['matched']
+            flc = next((f for f in (d_b / f'{b}_flc.fits', d_b / f'{b}_flt.fits') if f.exists()), None)
             try:
                 if not mg.exists():
                     verdict, why = 'no_file', f'{mg.name} is missing'
@@ -345,7 +355,7 @@ def marked_left_out(image_names, hst_root) -> dict:
     """{base image: mark record} for the named images that are marked failed (for the alignment's run_config)."""
     out = {}
     for n in sorted({str(n)[:-3] if str(n).endswith(('_hi', '_lo')) else str(n) for n in image_names}):
-        r = _marked(Path(hst_root) / n)
+        r = _marked(_image_dir(hst_root, n))
         if r is not None:
             out[n] = r
     return out
@@ -604,14 +614,8 @@ def record(image_names, hst_root) -> "dict | None":
     hst_root = Path(hst_root)
     bases = sorted({n[:-3] if str(n).endswith(('_hi', '_lo')) else str(n) for n in image_names})
     imgs = {}
-    _fd0 = hst_root.parent.parent.parent
     for b in bases:
-        d = hst_root / b
-        if not d.is_dir():           # 12-27: an image of another telescope of the run lives under its own root
-            for _t in ('HST', 'JWST'):
-                if (_fd0 / _t / 'mastDownload' / _t / b).is_dir():
-                    d = _fd0 / _t / 'mastDownload' / _t / b
-                    break
+        d = _image_dir(hst_root, b)  # 12-27: an image of another telescope of the run lives under its own root
         if m == 'recorded':
             rec = (recorded().get('images') or {}).get(b)
             if rec is not None:

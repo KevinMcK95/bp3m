@@ -3001,25 +3001,18 @@ def main():
                 """Gaia rows of one image: the parent's cut (preload), a cut of the table read once (lazy), or None (store / table)."""
                 if _lazy_raw is None:
                     return (_rf_rows or {}).get(_n)
-                import pandas as _pd_lz
-                from bp3m import match_files as _mf_lz
+                from bp3m.data_loader_flc import matched_ids_of_image as _ids_lz     # 12-27: the image's own telescope folder
                 try:
-                    _m = _pd_lz.read_csv(_mf_lz.path(output_dir / field / 'HST' / 'mastDownload' / 'HST' / _n, 'matched'),
-                                         usecols=['gaia_source_id'], dtype={'gaia_source_id': np.int64})
+                    _m = _ids_lz(output_dir / field, _n)
                 except ValueError:                 # old file with float ids: the worker reads the same table itself
                     print(f'  {_n}: matched ids are not integers -> its worker reads the whole Gaia table'); return None
-                return _lazy_raw[_lazy_raw['source_id'].isin(_m['gaia_source_id'])]
+                return _lazy_raw[_lazy_raw['source_id'].isin(_m)]
 
             def _tag_of(_n):
                 if _n in _imgs_all or not _lazy:
                     return _imgs_all.get(_n, {})
-                from astropy.io import fits as _fits_lz
-                from bp3m.data_loader_flc import _get_filter as _gf_lz
-                try:
-                    _h = _fits_lz.getheader(str(output_dir / field / 'HST' / 'mastDownload' / 'HST' / _n / f'{_n}_flc.fits'), 0)
-                    return {'filter': _gf_lz(_h), 'instrument': str(_h.get('INSTRUME', '')).strip(), 'detector': str(_h.get('DETECTOR', '')).strip()}
-                except Exception:
-                    return {}
+                from bp3m.data_loader_flc import image_log_tag as _tag_lz
+                return _tag_lz(output_dir / field, _n)
             _min_lz = max(int(args.bp3m_min_stars or 0), 0) if _lazy else None
 
             # JWST indv campaigns plot a sample of frames (--indv_jwst_plot_every); HST unchanged
