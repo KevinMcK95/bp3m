@@ -1736,7 +1736,7 @@ def _plot_diagnostics(cmp: pd.DataFrame, out_dir: Path) -> None:
         return
 
     gmag = cmp.get("gmag", pd.Series(np.nan, index=cmp.index))
-    nhst = cmp.get("n_hst_used", pd.Series(1, index=cmp.index))
+    nhst = cmp.get("n_images_used", cmp.get("n_hst_used", pd.Series(1, index=cmp.index)))      # 12-27 (review 235): any telescope
 
     # ── PM residuals vs G magnitude ───────────────────────────────────────────
     fig, axes = plt.subplots(2, 1, figsize=(8, 8), sharex=True)

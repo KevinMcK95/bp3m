@@ -1040,7 +1040,8 @@ def _posthoc_sigma_int_rot(bp3m_dir, output_pfr, mu, member_ids, rot_by_id):
         print(f"  sigma_int: source table is missing {sorted(need - set(src.columns))} — skipped")
         return None
     from bp3m.star_flags import of_table as _misfit_of
-    u = src[(src.n_hst_used > 0) & ~src.prior_fallback.astype(bool) & ~_misfit_of(src)]      # 12-23 (audit SH-1)
+    from bp3m.star_flags import n_detections_used as _n_used      # 12-27 (review 235): any telescope
+    u = src[(_n_used(src) > 0) & ~src.prior_fallback.astype(bool) & ~_misfit_of(src)]      # 12-23 (audit SH-1)
     m = u[u.Gaia_id.isin(member_ids)].copy()
     # Per-star PMs/errors from THIS solve's diffuse-prior posteriors (its alignment and
     # pos_err_floor), not the source run's -- same fix as run_pop_fit (2026-09-25).

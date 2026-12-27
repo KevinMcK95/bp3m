@@ -2535,7 +2535,8 @@ def _posthoc_sigma_int(bp3m_dir, output_pfr, mu):
         return
     ids = set(pf.loc[pf.is_member.astype(bool), 'Gaia_id'].astype(np.int64))
     from bp3m.star_flags import of_table as _misfit_of
-    u = src[(src.n_hst_used > 0) & ~src.prior_fallback.astype(bool) & ~_misfit_of(src)]      # 12-23 (audit SH-1)
+    from bp3m.star_flags import n_detections_used as _n_used      # 12-27 (review 235): any telescope
+    u = src[(_n_used(src) > 0) & ~src.prior_fallback.astype(bool) & ~_misfit_of(src)]      # 12-23 (audit SH-1)
     keep = set(u.Gaia_id.astype(np.int64)) & ids          # usability flags from the source run
     if 'gaia_only' in pf.columns:                         # src_1116_gonly: Gaia-only members (no detection; posterior = Gaia prior)
         keep |= set(pf.loc[pf.gaia_only.astype(bool), 'Gaia_id'].astype(np.int64)) & ids

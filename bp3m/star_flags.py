@@ -82,3 +82,13 @@ def support_of_table(t) -> np.ndarray:
     if SUPPORT_COLUMN in t.columns:
         return t[SUPPORT_COLUMN].astype(str).to_numpy()
     return np.array([fit_support(n) for n in t['n_stars_alignment']], dtype=object)
+
+
+def n_detections_used(table):
+    """12-27 (audit review 235 item 3): detections used over EVERY telescope, per star.  `n_images_used` when the table has it
+    (a run with a non-HST telescope: there `n_hst_used` is HST alone, and 'n_hst_used > 0' would drop stars seen only by
+    Euclid / JWST / ground); else `n_hst_used` (HST-only tables, and joint tables written before 12-27, where that column
+    is the total under its historical name)."""
+    if 'n_images_used' in table.columns:
+        return table['n_images_used']
+    return table['n_hst_used']

@@ -1366,7 +1366,8 @@ class BP3MSolver:
         loader's meta['telescope']; per-telescope columns in stellar_astrometry.csv and
         telescope-coloured result plots, user 2026-10-07)."""
         self.gaia_n_hst_used[star_idx] += 1
-        tel = str(self.images[img].get('telescope', 'HST')).upper()
+        _m = self.images[img]      # 12-27 (audit review 235 item 3): a store unit (Euclid / CFHT / LSST / DELVE) has no 'telescope';
+        tel = str(_m.get('ground_survey') or _m.get('telescope', 'HST')).upper()      # its name is 'ground_survey'. Before: counted as HST
         arr = self.gaia_n_used_by_tel.get(tel)
         if arr is None:
             arr = self.gaia_n_used_by_tel[tel] = np.zeros(len(self.gaia_n_hst_used), dtype=int)
