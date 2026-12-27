@@ -1617,6 +1617,20 @@ def refusal_key(flc) -> str:
     return b
 
 
+def valid_catalog_rows(hst_cat):
+    """(usable rows, rows dropped for a non-finite corrected position, rows dropped for a non-finite corrected covariance at a
+    finite position).  12-27 (audit review 208 item 3): a detection centred off the pixel grid can carry a corrected position
+    and a nan Jacobian, hence nan cov_*_gdc (legacy_bulge_01 jfhl85vmq row 91026, raw x = -0.92).  Its position covariance is
+    built from those columns for every step of the match, so the row is not usable and is dropped here, with the rows whose
+    corrected position is not finite (as before)."""
+    pos = np.isfinite(hst_cat['x_gdc'].astype(float)) & np.isfinite(hst_cat['y_gdc'].astype(float))
+    cov = np.ones(len(hst_cat), bool)
+    for _c in ('cov_xx_gdc', 'cov_yy_gdc', 'cov_xy_gdc'):
+        if _c in hst_cat.dtype.names:
+            cov &= np.isfinite(hst_cat[_c].astype(float))
+    return pos & cov, int((~pos).sum()), int((pos & ~cov).sum())
+
+
 def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_pm=False, max_mag_diff=3.0, scale_sweep=False, discovery_max_offset=50, use_resid_floor=True, sigma_rot_deg=None, sigma_scale=None, sigma_skew=None, init_resid_max=5.0, pos_corr_model=None,
                          guess_affine=None, guess_max_offset=10.0, log_mode="w", raise_errors=False, field_fill=None, resid_tight_px=None, seed_radii=None):
     """guess_affine: optional (M, t) predicting this image's HST-pixel -> Gaia-frame mapping
@@ -1751,10 +1765,12 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
             return
 
         _orig_row_idx = np.arange(len(hst_cat))
-        _valid = (np.isfinite(hst_cat['x_gdc'].astype(float)) &
-                  np.isfinite(hst_cat['y_gdc'].astype(float)))
+        _valid, _n_bad_pos, _n_bad_cov = valid_catalog_rows(hst_cat)
         if not _valid.all():
-            print(f'  Dropping {(~_valid).sum()} NaN/inf rows from HST catalog')
+            if _n_bad_pos:
+                print(f'  Dropping {_n_bad_pos} NaN/inf rows from HST catalog')
+            if _n_bad_cov:
+                print(f'  Dropping {_n_bad_cov} rows with a non-finite corrected covariance (cov_xx_gdc / cov_yy_gdc / cov_xy_gdc) at a finite position from HST catalog')
             hst_cat = hst_cat[_valid]
             _orig_row_idx = _orig_row_idx[_valid]
         # JWST saturated stars (2026-10-12, gaia_cross_match.jwst_saturation): DQ-SATURATED cluster centroids
