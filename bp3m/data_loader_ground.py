@@ -516,6 +516,9 @@ def build_ground_images(field_dir, store, matches: pd.DataFrame,
             sigma_skew=float(0.5 * np.hypot(sA + sD, sB + sC)
                              * 0 + max(sA, sB, sC, sD)),
             sigma_pointing=float(max(sdx, sdy)),
+            # 12-27 (audit review 192 item 4a): the Euclid quadrant width is a width ON THE SKY, as the exposure-group
+            # coupling's; other ground surveys keep the coordinate unit they were set up with
+            **({'sigma_pointing_on_sky': True} if str(L).lower().startswith('euclid') else {}),   # incl. tagged euclid_<tag>
             n_bulk_stars=post['n_stars'],
         )
         if _frame == 'focal_plane':

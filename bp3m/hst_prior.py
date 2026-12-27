@@ -17,6 +17,13 @@ Same-visit SIBLING coupling prior (11-27; default ON since 11-28 whenever the mo
 resolve_sibling(); --no_hst_sibling_prior opts out with a warning): BP3M_HST_SIBLING_PRIOR in the environment, resolved value
 in run_config.json ('hst_sibling_prior').  Implemented in every solve path: dense / sparse solver, pop fit, rotation pop fit,
 CTE joint solve and the CTE v2 frozen-frame response.
+
+CONDITION BEFORE PRODUCTION USE (12-27, audit review 194 item 2).  The coupling's pointing width is a width on the sky, but
+HST's own pointing prior (5000 mas) is in the RA COORDINATE, so a visit's common shift is tied as a common coordinate
+shift (one cos(dec) per group, solver._sibling_group_precision).  A true common SKY shift then leaves shift x (ratio of the
+members' cosines - 1) unexplained: 500 mas over a 10 arcsec dither at dec -72 costs 0.07 mas, over 100 arcsec 0.75 mas,
+against a width near 0.2 mas.  Before this prior is switched on in production, HST's own pointing prior must be stated on
+the sky as well (meta sigma_pointing_on_sky, as Euclid quadrants).  The solver prints the largest cosine ratio of a group.
 """
 from __future__ import annotations
 import json

@@ -86,7 +86,7 @@ def test_very_wide_acceptance_uses_the_global_probability():
     assert CM.LOOK_ELSEWHERE_MIN_OFFSET_PX == PX.VERY_WIDE_DISCOVERY_OFFSET == 1000
     src = inspect.getsource(PX)
     i = src.index('discovery_max_offset=VERY_WIDE_DISCOVERY_OFFSET'); blk = src[i:i + 1400]
-    assert 'very_wide_verdict(_fap3' in blk and 'rejected_candidate_' in src
+    assert 'very_wide_verdict(round_fa_prob(_fap3, _pk_px)' in blk and 'rejected_candidate_' in src
     assert "'chance_fa_prob_global' not in _t3.index" in blk and 'raise RuntimeError' in blk
     assert "_fap3 = float(_t3['chance_fa_prob_global'])" in blk and '_fap3 = _fap_of()' not in blk
     assert "'counts_le'" in inspect.getsource(CM.process_single_image)

@@ -756,7 +756,7 @@ def _save_offset_histogram(best, image_name, out_dir):
 def _run_4p_discovery(hst_d, gaia_f, params, max_mag_diff, scale_sweep=False, discovery_max_offset=50,
                       seed_quality_mask=None, debug_verbose=False,
                       sigma_rot_deg=None, sigma_scale=None,
-                      forced=None, selection='lowest_cost', mask_before_cap=False):
+                      forced=None, selection='lowest_cost', mask_before_cap=False, seed_radii=None):
     """mask_before_cap (12-05 fix 3, HST on DR4): the seed quality mask selects the rows BEFORE the 1000-row cap (DR4 bedin_1: 341
     of the 1000 slots went to non-ref_ok rows and discovery failed).
     selection: 'lowest_cost' (legacy rule; DELVE / CFHT / other callers) or 'evaluate' (HST,
@@ -766,6 +766,10 @@ def _run_4p_discovery(hst_d, gaia_f, params, max_mag_diff, scale_sweep=False, di
 
     hst_d  keys: x, y, mag, C, qfit, chi2
     gaia_f keys: x, y, C, mag, err, has_pms, xguess, yguess
+
+    seed_radii: radii (px) tried in turn for the seed pairs (nearest HST partner of each Gaia row after the histogram's shift).
+    None = the present [40, 100].  The second round of the widest search passes one small radius (audit review 188 item 2: with
+    1,000 Gaia rows the 40 px step adds tens of chance pairs to ~9 true ones and the 4-parameter fit is lost; trace 1385zj).
 
     Returns best-tier dict or None.
     """
@@ -852,7 +856,7 @@ def _run_4p_discovery(hst_d, gaia_f, params, max_mag_diff, scale_sweep=False, di
 
                 # Try 40px (tight prior) then 100px (header fallback)
                 valid_seed = False
-                for cur_rad in [40.0, 100.0]:
+                for cur_rad in ([40.0, 100.0] if seed_radii is None else [float(_r) for _r in seed_radii]):
                     tree_h_tier = KDTree(np.column_stack([hst_d['x'][h_idx_tier], hst_d['y'][h_idx_tier]]))
                     dists, h_idxs_tier = tree_h_tier.query(np.column_stack([xg_tier, yg_tier]), k=1, distance_upper_bound=cur_rad)
                     valid_idx = dists < cur_rad
@@ -1583,7 +1587,7 @@ def refusal_key(flc) -> str:
 
 
 def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_pm=False, max_mag_diff=3.0, scale_sweep=False, discovery_max_offset=50, use_resid_floor=True, sigma_rot_deg=None, sigma_scale=None, sigma_skew=None, init_resid_max=5.0, pos_corr_model=None,
-                         guess_affine=None, guess_max_offset=10.0, log_mode="w", raise_errors=False, field_fill=None, resid_tight_px=None):
+                         guess_affine=None, guess_max_offset=10.0, log_mode="w", raise_errors=False, field_fill=None, resid_tight_px=None, seed_radii=None):
     """guess_affine: optional (M, t) predicting this image's HST-pixel -> Gaia-frame mapping
     g = M (h - c) + t, c = (x_cen, y_cen) of its header frame (visit-group completion: own previous
     solution or the sibling-transferred header error).  The Gaia guess positions are then taken from
@@ -2008,7 +2012,7 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
                                       seed_quality_mask=_seed_mask,
                                       debug_verbose=True,
                                       sigma_rot_deg=sigma_rot_deg,
-                                      sigma_scale=sigma_scale, mask_before_cap=_fixes)
+                                      sigma_scale=sigma_scale, mask_before_cap=_fixes, seed_radii=seed_radii)
             if best is not None:
                 used_tier = _tier_name
                 _used_stars_only = _stars_only

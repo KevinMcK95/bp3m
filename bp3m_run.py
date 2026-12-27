@@ -1068,11 +1068,15 @@ def _run_indv_one(img_name, run_kw, indv_root, extra_cfg):
             # GDC/PSF label rows for the hst_dist_corr training (replaces the slow
             # extract_labels second pass); failures never fail the fit
             try:
-                from bp3m.pipeline.residual_export import export_gdc_labels, LABEL_FILE
+                from bp3m.pipeline.residual_export import export_gdc_labels, LABEL_FILE, stage1_error
                 _n = export_gdc_labels(out_dir, run_kw['field_name'], run_kw['output_dir'], img_name,
                                        pos_corr_model=run_kw.get('pos_corr_model'),
                                        pos_corr_table=run_kw.get('pos_corr_table'))
-                print(f"  Saved: {LABEL_FILE}  ({_n} rows)")
+                _e = stage1_error(out_dir)             # 12-26 (audit review 171 item 2a): never 'Saved' for a failed export
+                if _e:
+                    print(f"  WARNING: {LABEL_FILE} NOT saved for {img_name}: {_e}")
+                else:
+                    print(f"  Saved: {LABEL_FILE}  ({_n} rows)")
             except Exception:
                 print("  WARNING: GDC label export failed")
                 traceback.print_exc()

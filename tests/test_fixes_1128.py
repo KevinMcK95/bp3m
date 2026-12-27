@@ -403,7 +403,7 @@ def _pair_solver(n_chip=0, sigma_pair=None):
             nm = root + sfx
             th = np.radians(rot)
             s.image_names.append(nm)
-            s.images[nm] = dict(orig_rot_deg=rot, initial_scale_ratio=1.0, instrument='ACS', detector='WFC', filter='F606W')
+            s.images[nm] = dict(dec0=0.0, orig_rot_deg=rot, initial_scale_ratio=1.0, instrument='ACS', detector='WFC', filter='F606W')
             s._img_data[nm] = dict(r_prior=np.r_[np.cos(th), np.sin(th), -np.sin(th), np.cos(th), 0, 0, np.zeros(n_chip)],
                                    C_r_prior_inv=np.diag(tau))
     return s
