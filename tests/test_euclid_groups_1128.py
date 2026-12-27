@@ -41,7 +41,7 @@ def _add_euclid(s, rng, n_exp=(4, 3), tau_abcd=1e-2, tau_pt=50.0, sig=0.5):
         m_dev = np.r_[rng.normal(0, 2e-4, 4), rng.normal(0, 2, 2)]
         for q in range(nq):
             name = f'euclid_{1000 + e}_{q}'
-            meta = dict(orig_rot_deg=rot, initial_scale_ratio=1.0, hst_time_mjd=TSP.MJD0 + 365.25 * dt, instrument='EUCLID',
+            meta = dict(dec0=0.0, orig_rot_deg=rot, initial_scale_ratio=1.0, hst_time_mjd=TSP.MJD0 + 365.25 * dt, instrument='EUCLID',
                         detector='VIS', filter='VIS', ground_survey='euclid', expnum=1000 + e)
             rp = np.r_[cr, sn, -sn, cr, 0.0, 0.0, np.zeros(n_chip)]
             rt = rp + np.r_[m_dev + np.r_[rng.normal(0, 1e-5, 4), rng.normal(0, 0.5, 2)], np.zeros(n_chip)]
@@ -164,7 +164,7 @@ def test_prior_only_marginals_euclid_hierarchical():
                 nm = f'euclid_{e}_{q}'; rot = 10.0 + rng.uniform(-0.01, 0.01)
                 th = rot * DEG2RAD
                 s.image_names.append(nm)
-                s.images[nm] = dict(orig_rot_deg=rot, initial_scale_ratio=1.0, ground_survey='euclid', expnum=e,
+                s.images[nm] = dict(dec0=0.0, orig_rot_deg=rot, initial_scale_ratio=1.0, ground_survey='euclid', expnum=e,
                                     instrument='EUCLID', detector='VIS')
                 s._img_data[nm] = dict(r_prior=np.r_[np.cos(th), np.sin(th), -np.sin(th), np.cos(th), 0, 0],
                                        C_r_prior_inv=np.diag(np.r_[np.full(4, 1e-2 ** -2), np.full(2, 50.0 ** -2)]))

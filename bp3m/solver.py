@@ -92,6 +92,20 @@ def _concat_b(B_ed, B_em):
     return np.concatenate([B_ed, B_em], axis=2)
 
 
+POLE_GUARD_DEG = 89.9     # nearer the pole than this the RA coordinate is no measure of a sky shift: error, not a division
+
+
+def _pointing_cosdec(meta):
+    """cos(dec) of the image's FIXED header tangent point (meta['dec0']; never the per-iteration value).  12-27 (audit reviews
+    186, 187, 192 item 4): r[4] is the shift of the RA COORDINATE in mas (ra0_current -= r[4] / 3.6e6); a pointing width
+    stated ON THE SKY is sigma / cos(dec) in r[4].  r[5] (declination) needs nothing."""
+    dec = float(meta["dec0"])
+    if not abs(dec) <= POLE_GUARD_DEG:
+        raise ValueError(f"pointing width on the sky: tangent-point declination {dec!r} is within {90 - POLE_GUARD_DEG:.1f} deg "
+                         f"of a pole (or not a number); the RA coordinate shift is not usable there")
+    return float(np.cos(np.radians(dec)))
+
+
 def _make_image_prior(meta, poly_order=1,
                       sigma_rot_deg=None, sigma_scale=None,
                       sigma_skew=None, sigma_pointing=None,
@@ -105,7 +119,11 @@ def _make_image_prior(meta, poly_order=1,
       (per-instrument default from instrument_config).
     Prior:
       (a,b,c,d) — from header rotation/scale (strong prior)
-      (Δα0,Δδ0) — sigma = sigma_pointing mas (loose; ~100 ACS WFC pixels)
+      (Δα0,Δδ0) — sigma = sigma_pointing mas (loose; ~100 ACS WFC pixels).  UNIT: mas of the RA COORDINATE and of
+                   the declination, i.e. NOT a sky width in RA (on the sky: sigma x cos(dec)).  That is how the HST
+                   width (5000 mas) has always been applied and it is left so.  An image whose meta carries
+                   sigma_pointing_on_sky = True (Euclid quadrants, 12-27) states its width ON THE SKY: the RA
+                   coordinate then gets sigma / cos(dec0), the same unit as the group / sibling coupling widths.
       poly terms — zero mean; flat prior unless sigma_poly_px is given, in
                    which case each degree>=2 coefficient gets a Gaussian prior
                    allowing ~sigma_poly_px of displacement at the detector edge
@@ -148,7 +166,7 @@ def _make_image_prior(meta, poly_order=1,
     except np.linalg.LinAlgError:
         C_r_prior_inv[:4, :4] = np.diag(1.0 / np.diag(C_abcd + 1e-30 * np.eye(4)))
 
-    C_r_prior_inv[4, 4] = sigma_pointing ** -2  # Δα0
+    C_r_prior_inv[4, 4] = (sigma_pointing / _pointing_cosdec(meta)) ** -2 if meta.get("sigma_pointing_on_sky") else sigma_pointing ** -2  # Δα0 (coordinate)
     C_r_prior_inv[5, 5] = sigma_pointing ** -2  # Δδ0
     # Indices 6+ (poly terms): flat prior, or a weak Gaussian if requested.
     if sigma_poly_px is not None and n_r_poly > 6:
@@ -1577,12 +1595,13 @@ class BP3MSolver:
         return np.r_[np.arange(6), np.arange(n_poly, nr)].astype(int)
 
     def _sibling_param_map(self, meta, chip=True):
-        """G (K x K): coupled-parameter deviations (rot rad, scale, on-skew, off-skew, pointing x, y [mas][, chip x, y in
-        DETECTOR px]) -> r deviations, with the same header Jacobians as _make_image_prior."""
+        """G (K x K): coupled-parameter deviations (rot rad, scale, on-skew, off-skew, pointing x, y [mas ON THE SKY][, chip x,
+        y in DETECTOR px]) -> r deviations, with the same header Jacobians as _make_image_prior.  12-27: r[4] is the RA
+        COORDINATE shift, so a sky deviation maps with 1 / cos(dec0) (header tangent point; _pointing_cosdec)."""
         rot_rad = meta["orig_rot_deg"] * DEG2RAD; s = meta.get("initial_scale_ratio", 1.0); cr, sr = np.cos(rot_rad), np.sin(rot_rad)
         k = 6 + (self.N_CHIP if chip else 0); G = np.zeros((k, k))
         G[:4, :4] = [[-s*sr, cr, 1, 0], [s*cr, sr, 0, 1], [-s*cr, -sr, 0, 1], [-s*sr, cr, -1, 0]]
-        G[4, 4] = G[5, 5] = 1.0
+        G[4, 4] = 1.0 / _pointing_cosdec(meta); G[5, 5] = 1.0
         if self.N_CHIP and chip:
             G[6:8, 6:8] = [[s*cr, s*sr], [-s*sr, s*cr]]          # detector px -> pseudo px (header linear part)
         return G
@@ -1624,7 +1643,12 @@ class BP3MSolver:
         else:
             T = [np.linalg.inv(Pi[np.ix_(K, K)]) for Pi in P]                       # per-image prior covariance (r space)
             Tth = [g @ t @ g.T for g, t in zip(Gi, T)]                              # ... in parameter space
-            A = Tth[0] - np.diag(s2)                                                # visit-mean prior covariance
+            # visit-mean prior covariance.  12-27: an own prior stated in the RA COORDINATE (HST) is cos^2(dec0) x tau^2 on the
+            # sky, so members at different tangent points differ there; the mean takes the member with the SMALLEST RA
+            # pointing variance (every member then keeps exactly its own prior and its own part stays >= sigma_sib^2).
+            # Members equal to 1e-9 (same declination, or a prior stated on the sky): member 0, as before.
+            _p44 = np.array([t[4, 4] for t in Tth]); _i0 = int(np.argmin(_p44)) if _p44.min() < _p44[0] * (1 - 1e-9) else 0
+            A = Tth[_i0] - np.diag(s2)
             for nm, t in zip(names, Tth):
                 Si = t - A                                                          # = sigma_sib^2 (+ tiny member differences)
                 bad = [f"{pn}: sigma_sib^2 {s2[q]:.3g} >= tau^2 {t[q, q]:.3g}" for q, pn in enumerate(pnames) if not t[q, q] > s2[q]]

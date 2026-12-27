@@ -97,7 +97,7 @@ def _problem(seed, n_chip=0, cte=False, n_star=25, sig=0.5):
     for vis, rot, dt, k in spec:
         name = f'{vis}a{k}q{sfx}'
         th = rot * DEG2RAD; cr, sn = np.cos(th), np.sin(th)
-        meta = dict(orig_rot_deg=rot, initial_scale_ratio=1.0, hst_time_mjd=MJD0 + 365.25 * dt + k * 8.0 / 1440,
+        meta = dict(dec0=0.0, orig_rot_deg=rot, initial_scale_ratio=1.0, hst_time_mjd=MJD0 + 365.25 * dt + k * 8.0 / 1440,
                     instrument='ACS', detector='WFC', filter='F606W')
         rp = np.r_[cr, sn, -sn, cr, 0.0, 0.0, np.zeros(n_chip)]
         if vis not in shared:                                 # shared true deviation of the visit: rotation + pointing
@@ -466,7 +466,7 @@ def _visit(n, n_chip=2, pt=50.0):
     from bp3m.solver import _make_image_prior
     s = _Fake(); s.N_CHIP = n_chip; s.N_R = 6 + n_chip; s.poly_order = 1
     names = [f'jabc01a{k}q' for k in range(n)] + ['jabc09a0q']
-    metas = [dict(orig_rot_deg=30.0 + 1e-4 * k, initial_scale_ratio=1.0 + 1e-6 * k, hst_time_mjd=MJD0 + k * 4.0 / 1440,
+    metas = [dict(dec0=0.0, orig_rot_deg=30.0 + 1e-4 * k, initial_scale_ratio=1.0 + 1e-6 * k, hst_time_mjd=MJD0 + k * 4.0 / 1440,
                   instrument='ACS', detector='WFC', filter='F606W', sigma_rot_deg=0.03, sigma_scale=2e-5, sigma_skew=1e-5,
                   sigma_pointing=pt, sigma_chip_px=0.08) for k in range(n + 1)]
     s.image_names = names; s.images = dict(zip(names, metas)); s._img_data = {}
