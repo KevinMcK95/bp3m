@@ -192,6 +192,14 @@ def export_is_current(output_dir) -> bool:
         return False
 
 
+def stage1_error(output_dir):
+    """The stage-1 error text of an image's last label export (its record), or None: no error, or no record."""
+    try:
+        return json.loads((Path(output_dir) / IMAGE_FILE).read_text()).get('stage1_error') or None
+    except Exception:
+        return None
+
+
 def export_gdc_labels(output_dir, field_name: str, data_root, image_name: str,
                       telescope: str = 'HST', pos_corr_model=None, pos_corr_table=None) -> int:
     """Write the GDC label export of a single-image fit into <output_dir>; returns the Stage-1 row count.
@@ -233,6 +241,9 @@ def export_gdc_labels(output_dir, field_name: str, data_root, image_name: str,
                                         pos_corr_model, pos_corr_table), None
     except Exception as exc:
         n_rows, s1_err = 0, f'{type(exc).__name__}: {exc}'
+        # 12-26 (audit review 171 item 2): the fit does not fail for this, but the loss of a whole image is said, here and
+        # in the record (stage1_error) and in the field manifest (consolidate_field)
+        print(f"  WARNING: GDC label export of {image_name} ({field_name}): NO stage-1 label rows written: {s1_err}", flush=True)
     if n_rows == 0 and (out_dir / LABEL_FILE).exists():
         (out_dir / LABEL_FILE).unlink()               # never leave rows of an earlier export behind
     _export_header_frame_and_record(out_dir, field_name, image_name, img_root, flc, cat_p,
@@ -374,7 +385,9 @@ def _export_stage1(out_dir, field_name, image_name, img_root, flc, cat_p, pos_co
             d_far = cKDTree(cat_xy_fit).query(np.column_stack([Xg, Yg])[~keep])[0] if len(cat_xy_fit) else np.array([np.inf])
             raise RuntimeError(f'{image_name} ({sub}): {int((~keep).sum())} of {len(keep)} fitted detections have no catalogue row within '
                                f'{REMATCH_TOL_PX} px of their position (nearest: median {float(np.median(d_far)):.3f} px, max {float(np.max(d_far)):.3f} px); '
-                               f'the catalogue or the position correction is not the one the fit read. No label file written.')
+                               f'the catalogue or the position correction is not the one the fit read'
+                               + (f'; this fit names a position table (pos_corr_table {pos_corr_table}) whose shifts the export does not subtract'
+                                  if pos_corr_table else '') + '. No label file written.')
         s = sa.iloc[sidx]
         p5 = (np.isfinite(s.pmra.to_numpy()) & np.isfinite(s.pmdec.to_numpy())
               & np.isfinite(s.parallax.to_numpy()))
@@ -673,10 +686,19 @@ def consolidate_field(field_name: str, data_root, indv_root=None, log=print, out
         tmp = out / (fname + '.tmp.gz')
         df.to_csv(tmp, index=False); tmp.replace(out / fname)
         del df, parts
+    s1_bad = {}                       # 12-26 (audit review 171 item 2b): images whose stage-1 export stopped with an error
+    for i in sorted(cur):
+        _e = stage1_error(root / i)
+        if _e:
+            s1_bad[i] = _e
+    if s1_bad:
+        log(f"  GDC export: {len(s1_bad)} image(s) of {field_name} have NO stage-1 label rows because of a stage-1 error: "
+            f"{' '.join(list(s1_bad)[:30])}{' ...' if len(s1_bad) > 30 else ''} (first: {next(iter(s1_bad.values()))[:200]})")
     man = {'field': field_name, 'label_version': LABEL_VERSION, 'built': time.strftime('%Y-%m-%d %H:%M:%S'),
            'images': cur, 'stale_or_missing_export': stale, 'mtflag': mtflag,
            'moving_target': {'refused': mt_ref, 'passed': mt_pass, 'mtflag_not_read': mt_noread},
            'marked_failed': {'refused': mk_ref},
+           'stage1_error': s1_bad,
            'n_rows': {k: int(v) for k, v in tables.items()}, 'files': FIELD_FILES}
     tmp = out / (MANIFEST + '.tmp'); tmp.write_text(json.dumps(man, indent=1, default=_jsonable)); tmp.replace(out / MANIFEST)
     log(f"  GDC export consolidated: {field_name} {len(cur)} images ({len(redo)} re-read, {len(keep)} carried over"
