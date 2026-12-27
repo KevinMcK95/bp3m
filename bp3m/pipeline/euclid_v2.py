@@ -153,7 +153,9 @@ class Frame:
         self.ps = float(r.pixel_scale_mas) / np.sqrt(abs(r.a * r.d - r.b * r.c))
         self.ra0, self.dec0 = float(r.ra0_final), float(r.dec0_final)
         self.Xo, self.Yo = float(r.Xo_pivot), float(r.Yo_pivot)
-        self.s_pt = np.hypot(r.sigma_dra0_mas, r.sigma_ddec0_mas) / np.sqrt(2) / self.ps            # px
+        # sigma_dra0_mas is the error of the RA COORDINATE shift ((ra0_final - ra0) x 3.6e6), not of the shift on the sky: the
+        # sky value is x cos(dec).  Without it the pointing term was too large in RA by 1 / cos(dec) (audit review 186 item 2b).
+        self.s_pt = np.hypot(r.sigma_dra0_mas * np.cos(np.radians(self.dec0)), r.sigma_ddec0_mas) / np.sqrt(2) / self.ps   # px on the sky
         self.s_ab = float(np.nanmax([r.sigma_a, r.sigma_b, r.sigma_c, r.sigma_d]))
 
     def to_px(self, ra, dec, C_mas=None):
