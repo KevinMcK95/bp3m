@@ -41,6 +41,20 @@ def require_image_telescopes(imgs, wanted):
                            f'their cross-match files are missing or every image of them failed.  Not solved without them (no fallback).')
 
 
+def telescopes_of_image_names(names):
+    """12-27 (audit review 237 item 3): the image telescopes (HST / JWST) of a list of image names, e.g. a v1 run's images
+    (run_config records no telescope list).  JWST exposures are named jw<11 digits>_...; store units (euclid_ / cfht_ /
+    lsst_ / delve_) are not image telescopes and are left out; every other name is an HST exposure."""
+    import re as _re
+    out = set()
+    for n in names or []:
+        n = str(n)
+        if n.split('_')[0] in ('euclid', 'cfht', 'lsst', 'delve'):
+            continue
+        out.add('JWST' if _re.match(r'^jw\d{11}_', n) else 'HST')
+    return sorted(out)
+
+
 def run_alignment(  # noqa: C901
     output_dir: Path,
     field_name: str,

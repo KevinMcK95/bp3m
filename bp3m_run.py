@@ -1981,8 +1981,10 @@ def main():
             _m_tel = output_dir / field / _tel / f"{field}_selected_obsids.json"
             try:
                 _extra = _json.loads(_m_tel.read_text()) if _m_tel.exists() else []
-            except Exception:
-                _extra = []
+            except Exception as _e_sel:          # 12-27 (audit review 237 item 3): never silent: an unreadable file is not a missing one
+                print(f"  WARNING: selection file of {_tel} could not be read ({_m_tel}): {type(_e_sel).__name__}: {_e_sel}"); _extra = []
+            if not _m_tel.exists():
+                print(f"  WARNING: no selection file of {_tel} ({_m_tel}): no {_tel} image joins the working set")
             _bp3m_images = list(_bp3m_images) + [o for o in _extra if o not in set(_bp3m_images)]
     # An explicit --bp3m_images list must never resurrect a FAILED observation (2026-10-07: an And XVII
     # footprint subset carried four EXPTIME=0 'EXCESSIVE DOWNTIME' ACS exposures past the Step-2 filter and

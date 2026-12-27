@@ -19,3 +19,18 @@ def test_present_or_not_requested_passes():
 def test_hst_requested_and_absent_is_an_error_too():
     with pytest.raises(RuntimeError, match='HST'):
         require_image_telescopes({'j1': {'telescope': 'JWST'}}, ['HST', 'JWST'])
+
+
+def test_v1_image_names_give_the_telescopes_a_v2_must_load():
+    from bp3m.pipeline.run_alignment import telescopes_of_image_names
+    assert telescopes_of_image_names(['j8c051t9q_hi', 'icdc03m8q', 'jw01334001001_02101_00001_nrca1']) == ['HST', 'JWST']
+    assert telescopes_of_image_names(['j8c051t9q', 'euclid_2424_3']) == ['HST']          # store units are not image telescopes
+    assert telescopes_of_image_names(['jw01334001001_02101_00001__expo']) == ['JWST']
+    assert telescopes_of_image_names([]) == []
+
+
+def test_pop_fit_calls_the_check_on_the_v1_image_set():
+    import inspect
+    from bp3m.pipeline import run_pop_fit
+    src = inspect.getsource(run_pop_fit)
+    assert 'require_image_telescopes(imgs, telescopes_of_image_names(v1_image_names))' in src

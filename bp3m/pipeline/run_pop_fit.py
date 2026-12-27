@@ -2987,6 +2987,14 @@ def run_pop_fit(
             star_id_to_idx = {int(gid): i for i, gid in enumerate(gaia_catalog['Gaia_id'])}
 
             imgs = {n: imgs[n] for n in image_names}
+            # 12-27 (audit review 237 item 3; no-fallback rule): a v2 / pop fit inherits its v1's image telescopes; one of them with no
+            # image loaded now (e.g. the JWST match files gone) stops the run, as in the joint v1
+            from bp3m.pipeline.run_alignment import require_image_telescopes, telescopes_of_image_names
+            require_image_telescopes(imgs, telescopes_of_image_names(v1_image_names))
+            _v1_gone = sorted({(n[:-3] if n.endswith(('_hi', '_lo')) else n) for n in (v1_image_names or [])
+                               if n.split('_')[0] not in ('euclid', 'cfht', 'lsst', 'delve')} - set(image_names))
+            if _v1_gone:
+                print(f"  WARNING: pop fit: {len(_v1_gone)} image(s) of the v1 run are not loaded now (e.g. {_v1_gone[:3]})")
 
             # Split ACS chips (same as run_alignment.py)
             if v1_split_ccd:
