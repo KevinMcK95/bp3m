@@ -28,6 +28,19 @@ def _ensure_bp3m(bp3m_dir=None):
     pass  # bp3m is installed as a package; no sys.path manipulation needed
 
 
+def require_image_telescopes(imgs, wanted):
+    """12-27 (audit review 236 item 2; no-fallback rule): every image telescope the run was asked for (HST / JWST) has at
+    least one loaded image, or the run stops.  Before: a joint HST + JWST run without JWST match files solved HST alone
+    under the joint name.  wanted None = the caller does not say (unchanged)."""
+    if not wanted:
+        return
+    have = {str(m.get('telescope', 'HST')).upper() for m in imgs.values() if not m.get('ground_survey')}
+    miss = [t for t in wanted if str(t).upper() not in have]
+    if miss:
+        raise RuntimeError(f'requested image telescope(s) {miss} have no image among the {len(imgs)} loaded (telescopes loaded: {sorted(have)}): '
+                           f'their cross-match files are missing or every image of them failed.  Not solved without them (no fallback).')
+
+
 def run_alignment(  # noqa: C901
     output_dir: Path,
     field_name: str,
@@ -64,6 +77,7 @@ def run_alignment(  # noqa: C901
     euclid_prior_inflate: float = 10.0,
     euclid_tag=None,
     telescopes=None,                 # 11-24 ev16: '--telescopes' (bp3m.pipeline.telescopes); None = legacy
+    require_telescopes=None,         # 12-27 (review 236): image telescopes that must each have a loaded image (joint runs); None = not checked
     ground_extended_align: bool = False,
     prefit_clean_iters: int = 0,
     prefit_clean_sigma: float = 10.0,
@@ -278,6 +292,7 @@ def run_alignment(  # noqa: C901
 
         # Keep imgs in sync with filtered_spi (e.g. after --restrict_instdet)
         imgs = {n: imgs[n] for n in image_names}
+        require_image_telescopes(imgs, require_telescopes)
 
         # ── Split CCD if requested ────────────────────────────────────────────────
         if split_ccd:

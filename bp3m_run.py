@@ -3230,6 +3230,7 @@ def main():
                                    f"BP3M_results_{args.bp3m_results_suffix}")
                 print(f"  Joint-fit outputs -> {_joint_bp3m_dir}")
             run_alignment(
+                require_telescopes=(list(args.image_telescopes) if len(args.image_telescopes) > 1 else None),      # 12-27 (review 236): no HST-only solve under a joint name
                 output_dir=output_dir, field_name=field,
                 n_processes=args.n_processes,
                 n_iter=args.n_bp3m_iter,
