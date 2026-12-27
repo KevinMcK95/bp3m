@@ -885,6 +885,69 @@ def ensure_modes_cover(npz, copies, needed_ids, verbose=True) -> Path:
         return _ensure_modes_cover_locked(base, copies, needed_ids, verbose)
 
 
+_PENDING_COVER_IDS = None      # 12-27: ids Step 4g of bp3m_run hands on when the joint catalogue (cover_catalogue) makes the one call
+
+
+def defer_cover(ids):
+    """12-27 (audit review 232 item 1a): Step 4g of a JOINT run with another telescope's store does not extend the mode file itself;
+    it hands the matched HST ids on, and cover_catalogue makes ONE call with the union once the joint star catalogue is final."""
+    global _PENDING_COVER_IDS
+    _PENDING_COVER_IDS = np.unique(np.asarray(ids, np.int64))
+
+
+def cover_catalogue(gaia_catalog, copies, what='joint catalogue', verbose=True):
+    """12-27 (audit review 232 item 1; T2-HE stop of 1386zn: '56 Gaia sources with a PM are not in the mode file'): the field
+    modes must hold every Gaia star WITH A PM of the catalogue the solver is about to use.  Step 2b builds the mode file from the
+    HST header footprints (+ pad) and Step 4g adds the stars of the HST match tables; the Gaia stars that enter through another
+    telescope's store (Euclid units outside the HST footprints, re-admitted by ground_join) were in neither.  This makes them
+    present through the SAME function (ensure_modes_cover: original rows bit-identical, covariance of every added source checked
+    to < 1 % against all rows or nothing is written, never an overwrite) and makes the returned file the process's model.
+    No star is dropped and no Gaia astrometry is removed.  If the 1 % check refuses, the error stands: the answer is a base file
+    built on the union of the footprints, not a looser tolerance.  Returns the mode file in use, or None when the run's model has
+    no field modes.  `copies` must be the run's Gaia tables INCLUDING the other telescope's focal-plane list
+    (bp3m.pipeline.telescopes.gaia_tables)."""
+    global _PENDING_COVER_IDS
+    from dataclasses import replace
+    from .gaia_model import current, set_current
+    m = current()
+    if not (getattr(m, 'is_d4k', False) and getattr(m, 'modes', None)):
+        return None
+    ids = pd.to_numeric(gaia_catalog['Gaia_id'], errors='coerce').fillna(0).to_numpy(np.int64)
+    has_pm = np.isfinite(pd.to_numeric(gaia_catalog['pmra'], errors='coerce').to_numpy(float)) if 'pmra' in gaia_catalog.columns else np.zeros(len(ids), bool)
+    need = ids[has_pm & (ids > 0)]
+    if _PENDING_COVER_IDS is not None:
+        need = np.r_[need, _PENDING_COVER_IDS]; _PENDING_COVER_IDS = None
+    cur = Path(m.modes)
+    with np.load(cur, allow_pickle=False) as z:
+        have = z['source_id'].astype(np.int64)
+    new = ensure_modes_cover(cur, copies, need, verbose=verbose)
+    if Path(new).resolve() == cur.resolve():
+        if verbose:
+            print(f"  Gaia field modes ({what}): {cur.name} holds every d4k source with a PM of the catalogue "
+                  f"({len(np.unique(need))} ids asked; nothing written)", flush=True)
+        return cur
+    with np.load(new, allow_pickle=False) as z:
+        now = z['source_id'].astype(np.int64)
+    with np.load(_ext_base(cur), allow_pickle=False) as z:
+        orig = z['source_id'].astype(np.int64)
+    added = now[~np.isin(now, have)]
+    if verbose:                                  # review 232 item 1b: how far outside the original sources the added stars lie
+        T = pd.concat([pd.read_csv(p, usecols=['source_id', 'ra', 'dec'], dtype={'source_id': np.int64}) for p in copies],
+                      ignore_index=True).drop_duplicates('source_id').set_index('source_id')
+        a, o = T.reindex(added).dropna(), T.reindex(orig).dropna()
+        if len(a) and len(o):
+            c = np.cos(np.radians(float(o.dec.median())))
+            d = np.sqrt((((a.ra.to_numpy()[:, None] - o.ra.to_numpy()[None, :]) * c) ** 2
+                         + (a.dec.to_numpy()[:, None] - o.dec.to_numpy()[None, :]) ** 2)).min(axis=1) * 3600.0
+            dist = f'largest distance of an added star from the nearest original source {d.max():.1f} arcsec (median {np.median(d):.1f})'
+        else:
+            dist = 'distance of the added stars from the original sources: not available'
+        print(f"  Gaia field modes ({what}): {len(added)} d4k source(s) with a PM were not in {cur.name}; now {Path(new).name} "
+              f"({len(now)} sources, {len(orig)} original rows unchanged); {dist}", flush=True)
+    set_current(replace(m, modes=str(Path(new).resolve())))
+    return Path(new)
+
+
 def _ensure_modes_cover_locked(base, copies, needed_ids, verbose) -> Path:
     xs = _ext_files(base); cur = xs[-1][1] if xs else base
     if json.loads(Path(str(cur) + '.json').read_text()).get('sha256') != _sha(cur):

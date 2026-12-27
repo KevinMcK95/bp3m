@@ -360,6 +360,18 @@ def run_alignment(  # noqa: C901
                 extra_run_config = {}
             extra_run_config = {**extra_run_config, 'gaia_only_stars': _go_info}
 
+    # ── 12-27 (audit review 232 item 1): field modes for the Gaia stars another telescope brings in ──────────
+    # ground_join / join_ground_only re-admit Gaia stars seen only by the store's units (outside the HST footprints).  With d4k
+    # field modes they must be in the mode file like every other Gaia star with a PM, or the solver refuses the fit (1386zn).
+    # HST-only runs do not come here: their file is settled by Step 4g of bp3m_run from the HST match tables, as before.
+    from bp3m import gaia_d4k as _d4k_cov
+    if _ground or _d4k_cov._PENDING_COVER_IDS is not None:      # ids handed on by Step 4g are settled here even if no store loaded
+        from bp3m.gaia_model import current as _gm_cov
+        if getattr(_gm_cov(), 'is_d4k', False) and getattr(_gm_cov(), 'modes', None):
+            from bp3m.pipeline.telescopes import gaia_tables as _tel_tabs_cov
+            _d4k_cov.cover_catalogue(gaia_catalog, [str(p) for p in _tel_tabs_cov(data_root, field_name, gaia_csv)],
+                                     what='joint catalogue with ' + (', '.join(type(_s).__name__ for _s, _ in _ground) or 'no store loaded'))
+
     # ── Initialise solver ─────────────────────────────────────────────────────
     # Skew prior: with a learned GDC correction the ACS time-dependent skew is
     # removed and the Phase D width applies; without one the raw TDD (~1e-4) must

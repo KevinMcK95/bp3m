@@ -2542,7 +2542,15 @@ def main():
             if _m_g.exists():
                 _t_g = _pd_g.read_csv(_m_g, usecols=['gaia_source_id', 'has_gaia_pms'], dtype={'gaia_source_id': np.int64})
                 _need_g.append(_t_g.gaia_source_id[_t_g.has_gaia_pms.astype(bool)].to_numpy(np.int64))
-        if _need_g:
+        _joint_store_g = (bool(getattr(args, 'use_euclid', False) or getattr(args, 'use_cfht', False) or getattr(args, 'use_lsst', False))
+                          and not getattr(args, 'fit_indv_images_only', False))
+        if _need_g and _joint_store_g:
+            # 12-27 (audit review 232 item 1a): a joint run with another telescope's store makes ONE call, with the union of these
+            # ids and the Gaia stars the store brings in, when the joint catalogue is final (run_alignment -> gaia_d4k.cover_catalogue)
+            _d4k_g.defer_cover(np.concatenate(_need_g))
+            print(f'  Step 4g: {len(np.unique(np.concatenate(_need_g)))} matched HST Gaia ids handed on; the field modes are settled once, '
+                  f'with the joint catalogue (other telescope in the fit)')
+        elif _need_g:
             _cur_g = Path(_gm_cur_g().modes)
             _new_g = _d4k_g.ensure_modes_cover(_cur_g, [str(p) for p in _tel_tables_g(output_dir, field, [Path(p) for p in _gaia_override()])],
                                                np.concatenate(_need_g))
