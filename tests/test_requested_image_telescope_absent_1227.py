@@ -34,3 +34,10 @@ def test_pop_fit_calls_the_check_on_the_v1_image_set():
     from bp3m.pipeline import run_pop_fit
     src = inspect.getsource(run_pop_fit)
     assert 'require_image_telescopes(imgs, telescopes_of_image_names(v1_image_names))' in src
+
+
+def test_pop_fit_records_the_v1_images_not_loaded():
+    import inspect
+    from bp3m.pipeline import run_pop_fit
+    src = inspect.getsource(run_pop_fit)
+    assert "'v1_images_not_loaded': list(locals().get('_v1_gone') or [])" in src and "'n_v1_images_not_loaded'" in src

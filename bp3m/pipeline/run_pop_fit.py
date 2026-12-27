@@ -4895,6 +4895,8 @@ def run_pop_fit(
     from bp3m.solver import _SIGMA_ROT_DEG, _SIGMA_SCALE, _SIGMA_SKEW, _SIGMA_POINTING
     with open(output_pfr / 'run_config.json', 'w') as _f:
         json.dump({
+            # 12-27 (audit review 238 item 3): v1 images that were not loaded in this run (a printed line is lost)
+            'v1_images_not_loaded': list(locals().get('_v1_gone') or []), 'n_v1_images_not_loaded': len(locals().get('_v1_gone') or []),
             'poly_order': poly_order, 'n_r_per_image': solver.N_R,
             'n_images': len(image_names),
             'n_stars': solver.n_stars, 'image_names': image_names,
