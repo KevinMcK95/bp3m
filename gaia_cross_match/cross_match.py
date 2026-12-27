@@ -780,6 +780,20 @@ def _run_4p_discovery(hst_d, gaia_f, params, max_mag_diff, scale_sweep=False, di
     near = (np.abs(gaia_f['x'] - params['x_cen']) <= seed_margin) & \
            (np.abs(gaia_f['y'] - params['y_cen']) <= seed_margin)
     field_idx = np.where(near)[0]
+    # 12-27 (audit reviews 206, 207; trace 1385zm): a row with a non-finite position, covariance or magnitude is kept OUT of the seed
+    # pairs.  fit_4p_weighted sums over all pairs, so ONE such row made every parameter nan (legacy_bulge_01 jfhl85vmq: one catalogue
+    # row off the chip edge, raw x = -0.92, with a nan corrected-frame covariance): the image stopped with a TypeError, or, with a
+    # non-finite Gaia row, a true match was lost without a word.  With no such row nothing here changes anything.
+    _fin2 = lambda d, keys: np.logical_and.reduce([np.isfinite(np.asarray(d[k], float)).reshape(len(d['x']), -1).all(axis=1) for k in keys])
+    _h_ok = _fin2(hst_d, ('x', 'y', 'mag', 'C'))
+    _g_ok = _fin2(gaia_f, ('x', 'y', 'xguess', 'yguess', 'C', 'mag', 'err'))
+    _n_bad_h, _n_bad_g = int((~_h_ok).sum()), int((~_g_ok[field_idx]).sum())
+    if _n_bad_h or _n_bad_g:
+        print(f"  4P discovery: {_n_bad_h} HST and {_n_bad_g} Gaia rows with a non-finite position, covariance or magnitude are kept out of the seed pairs")
+        field_idx = field_idx[_g_ok[field_idx]]
+        if not _h_ok.any():
+            print('  4P discovery: no HST source with finite position, covariance and magnitude — skipping')
+            return None
     if mask_before_cap and seed_quality_mask is not None:
         field_idx = field_idx[np.asarray(seed_quality_mask, bool)[field_idx]]
     n_subset = 1000
@@ -792,6 +806,8 @@ def _run_4p_discovery(hst_d, gaia_f, params, max_mag_diff, scale_sweep=False, di
     # offsets alongside whatever new (possibly faint) candidates each tier
     # admits. forced = (h_indices_into_hst_d, g_indices_into_gaia_f).
     _fh, _fg = (None, None) if forced is None else forced
+    if (_n_bad_h or _n_bad_g) and _fg is not None and len(_fg):           # a forced anchor with a non-finite row on either side is no anchor
+        _fok = _h_ok[np.asarray(_fh)] & _g_ok[np.asarray(_fg)]; _fh, _fg = np.asarray(_fh)[_fok], np.asarray(_fg)[_fok]
     if _fg is not None and len(_fg):
         seed_idx = np.unique(np.concatenate([seed_idx, np.asarray(_fg)]))
 
@@ -799,16 +815,17 @@ def _run_4p_discovery(hst_d, gaia_f, params, max_mag_diff, scale_sweep=False, di
     yg_s = gaia_f['yguess'][seed_idx]
     Cg_s = gaia_f['C'][seed_idx]
 
-    tree_hst = KDTree(np.column_stack([hst_d['x'], hst_d['y']]))
-
     qfit_limits = [0.1, 0.2, 0.3, 0.5, 1.0, np.inf]
-    mag_limits = np.arange(hst_d['mag'].min() + 1.0, hst_d['mag'].max() + 0.5, 1.0)
+    _hm = hst_d['mag'] if not _n_bad_h else hst_d['mag'][_h_ok]            # the magnitude tiers span the finite rows
+    mag_limits = np.arange(_hm.min() + 1.0, _hm.max() + 0.5, 1.0)
     if len(mag_limits) == 0:
-        mag_limits = [hst_d['mag'].max()]
-    mag_limits[-1] = hst_d['mag'].max()
+        mag_limits = [_hm.max()]
+    mag_limits[-1] = _hm.max()
 
     discovered = []
     _dbg = {'valid_seed_fail': 0, 'dedup<3': 0, 'sigma_rej<3': 0, 'scale_rot_fail': 0}
+    if _n_bad_h or _n_bad_g:
+        _dbg['nonfinite_rows_out'] = _n_bad_h + _n_bad_g
     print(f"  Walking over {len(qfit_limits)*len(mag_limits)} tiers for 4P discovery...")
 
     for qlim in qfit_limits:
@@ -821,6 +838,8 @@ def _run_4p_discovery(hst_d, gaia_f, params, max_mag_diff, scale_sweep=False, di
                 h_mask = curr_q_mag_lims & (hst_d['qfit'] >= 0.0) & (hst_d['chi2'] < 10.0)
             if _fh is not None and len(_fh):
                 h_mask = h_mask.copy(); h_mask[np.asarray(_fh)] = True
+            if _n_bad_h:
+                h_mask = h_mask & _h_ok
             if np.sum(h_mask) < 3:
                 continue
             h_idx_tier = np.where(h_mask)[0]
@@ -900,6 +919,7 @@ def _run_4p_discovery(hst_d, gaia_f, params, max_mag_diff, scale_sweep=False, di
                 cur_M = np.eye(2)
 
                 # Iterative 4P fit with sigma rejection
+                _fit_nonfinite = False
                 for _ in range(5):
                     res_4p, _, C_params, _ = fit_4p_weighted(
                         xh_b[curr_keep], yh_b[curr_keep],
@@ -935,6 +955,15 @@ def _run_4p_discovery(hst_d, gaia_f, params, max_mag_diff, scale_sweep=False, di
 
                     ds_4p = np.sqrt(dx_v**2 + dy_v**2)
                     finite_dists = np.isfinite(ds_4p)
+                    if not (finite_dists & curr_keep).any():
+                        # 12-27 (audit review 206 item 2d): the fit came back non-finite although the non-finite rows are out (above).
+                        # np.nanpercentile of the empty set returns ONE nan and the unpacking below raised TypeError.  This tier fails
+                        # under its own name, ALWAYS with a printed line, and the walk goes on.
+                        _fit_nonfinite = True
+                        _dbg['fit_nonfinite'] = _dbg.get('fit_nonfinite', 0) + 1
+                        print(f"    fit_nonfinite q<{qlim} m<{mlim:.1f}: the 4-parameter fit of {int(curr_keep.sum())} seed pairs gave a non-finite result "
+                              f"(inputs finite); this tier is dropped and the search goes on")
+                        break
                     p16, p50 = np.nanpercentile(ds_4p[finite_dists & curr_keep], [16, 50])
                     thresh = min(max(p50 + 3*(p50-p16), 1), cur_rad)
                     if not np.isfinite(thresh):
@@ -953,6 +982,8 @@ def _run_4p_discovery(hst_d, gaia_f, params, max_mag_diff, scale_sweep=False, di
                     curr_keep[:] = good_v
                     zp = np.median(mag_diffs[curr_keep])
 
+                if _fit_nonfinite:
+                    continue
                 g_b_full_idx = g_b_full_idx[curr_keep]
                 h_b_idx = h_b_idx[curr_keep]
                 if np.sum(good_v) < 3:
