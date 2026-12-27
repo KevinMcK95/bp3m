@@ -248,7 +248,7 @@ def inherit_alignment_settings(bp3m_dir, stage='bp3m-cte', pos_err_floor=None, l
     pcm = c.get('pos_corr_model') or None
     pct = c.get('pos_corr_table') or None
     if 'pos_err_floor' in c:
-        rec = float(c['pos_err_floor'])
+        rec = __import__('bp3m.hst_noise', fromlist=['single_floor']).single_floor(c['pos_err_floor'], stage)   # 12-27: per-telescope record = clear stop
         if pos_err_floor is not None and abs(float(pos_err_floor) - rec) > 1e-12:
             raise SystemExit(f'{stage}: --pos_err_floor {pos_err_floor} differs from the {up} alignment\'s {rec}')
         floor = rec

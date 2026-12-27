@@ -980,7 +980,9 @@ def _indv_run_settings(gaia_csv, pos_corr_model, pos_err_floor, poly_order, fit_
     return {'gaia_csv_md5': _gaia_md5_of(gaia_csv),
             'pos_corr_model': (str(pos_corr_model) if pos_corr_model else None),
             'pos_corr_table': (str(pos_corr_table) if pos_corr_table else None),
-            'pos_err_floor': float(pos_err_floor),
+            # 12-27 (audit review 248 item 8): a joint run with more than one image telescope has a floor per telescope
+            'pos_err_floor': ({str(k).upper(): float(x) for k, x in pos_err_floor.items()} if isinstance(pos_err_floor, dict)
+                              else float(pos_err_floor)),
             'poly_order': int(poly_order),
             'fit_chip_offset': bool(fit_chip_offset),
             'split_ccd': bool(split_ccd),
@@ -1029,7 +1031,14 @@ def _indv_settings_mismatch(cfg, want):
         else:
             rec = cfg[k]
         if k == 'pos_err_floor':
-            same = rec is not None and abs(float(rec) - v) < 1e-12
+            if isinstance(rec, dict) or isinstance(v, dict):
+                # 12-27: each fit's floor against the joint fit's floor of ITS OWN telescope(s); one missing = not the same
+                from bp3m.hst_noise import floor_of_telescope as _fot
+                _tl = sorted(telescopes_of_image_names(cfg.get('image_names') or [])) or ['HST']
+                same = all(_fot(rec, _t) is not None and _fot(v, _t) is not None
+                           and abs(_fot(rec, _t) - _fot(v, _t)) < 1e-12 for _t in _tl)
+            else:
+                same = rec is not None and abs(float(rec) - v) < 1e-12
         elif k in ('fit_chip_offset', 'split_ccd', 'exclude_2p_from_alignment'):
             same = bool(rec) == v
         else:

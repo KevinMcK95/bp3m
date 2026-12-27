@@ -207,6 +207,17 @@ def single_floor(rec, stage):
     return float(rec)
 
 
+def floor_of_telescope(rec, telescope):
+    """12-27 (audit review 248 item 8): the floor of ONE image telescope from a floor given as one number (every telescope)
+    or per telescope; None when it is not given for that telescope (or not at all)."""
+    if rec is None:
+        return None
+    if isinstance(rec, dict):
+        v = {str(k).upper(): x for k, x in rec.items()}.get(str(telescope).upper())
+        return None if v is None else float(v)
+    return float(rec)
+
+
 def recorded_floor(cfg, stage, upstream, cli_value=None):
     """12-23 (audit S6): the position-error floor a later stage takes from the alignment it starts from.  An explicit value wins;
     otherwise the alignment's recorded pos_err_floor; if it recorded none, STOP.  No value is assumed: alignments from before
@@ -223,7 +234,11 @@ def recorded_floor(cfg, stage, upstream, cli_value=None):
 
 def uncovered_floor(pos_err_floor):
     v = os.environ.get(UNC_ENV)
-    return float(v) if v not in (None, '') else float(pos_err_floor or 0.0)
+    if v not in (None, ''):
+        return float(v)
+    if isinstance(pos_err_floor, dict):        # 12-27: a joint run's floor per image telescope (recorded as given)
+        return {str(k): float(x) for k, x in pos_err_floor.items()}
+    return float(pos_err_floor or 0.0)
 
 
 def uncovered_counts(images, stars_per_image):
