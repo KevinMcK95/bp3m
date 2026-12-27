@@ -228,7 +228,7 @@ def test_coupling_off_bitwise_old_solver():
     old = TSP._load_old.__wrapped__ if hasattr(TSP._load_old, '__wrapped__') else None
     import subprocess, tempfile, importlib.util
     src = subprocess.run(['git', '-C', ROOT, 'show', 'a4d8d6d:bp3m/solver.py'], check=True, capture_output=True, text=True).stdout
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:      # 12-27 (audit review 223 item 3): the import below leaves a __pycache__ beside the old source; on this disk its removal failed once in a full suite (Errno 39) before any assertion
         p = os.path.join(tmp, '_old_solver_a4d8d6d.py'); open(p, 'w').write(src)
         spec = importlib.util.spec_from_file_location('bp3m._old_solver_a4d8d6d', p)
         m = importlib.util.module_from_spec(spec); m.__package__ = 'bp3m'
