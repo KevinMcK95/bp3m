@@ -12,6 +12,8 @@ Marks, fixed before the change (they fail on 702541b):
      to the next tier (no exception, a later tier still gives the candidate);
   3. without a non-finite row the candidates are those of the code before: the digests recorded in test_xmatch_peak_seed_1226.py
      (code 62fedf7) are asked again here, and the new counters do not appear in the failure summary.
+  4. the catalogue loader drops a row with a non-finite corrected covariance at a finite position, and only it; the kept row
+     numbers are the catalogue's; process_single_image uses that rule before it builds the covariances and prints the count.
 Real fields (byte-identical match files with and without the change) are a job, not this file."""
 import contextlib
 import io
@@ -104,3 +106,38 @@ def test_3_the_new_counters_are_not_in_an_ordinary_failure_summary():
     h, g, p, true = P._case(0, 50)
     _, out = _run(h, g, p, true)
     assert 'fit_nonfinite' not in out and 'nonfinite_pairs' not in out and 'non-finite' not in out
+
+
+# ---- the loader (audit review 208 items 3, 5): the row is dropped before any step of the match sees it
+def _cat(n=12):
+    c = np.zeros(n, dtype=[(k, 'f8') for k in ('x_gdc', 'y_gdc', 'cov_xx_gdc', 'cov_yy_gdc', 'cov_xy_gdc', 'mag_gdc')])
+    c['x_gdc'] = np.arange(n) * 10.0; c['y_gdc'] = 5.0; c['cov_xx_gdc'] = c['cov_yy_gdc'] = 1e-3
+    return c
+
+
+def test_4_loader_all_finite_drops_nothing():
+    v, npos, ncov = cm.valid_catalog_rows(_cat())
+    assert v.all() and (npos, ncov) == (0, 0)
+
+
+@pytest.mark.parametrize('col', ['cov_xx_gdc', 'cov_yy_gdc', 'cov_xy_gdc'])
+@pytest.mark.parametrize('bad', [np.nan, np.inf])
+def test_4_loader_drops_a_row_with_a_nonfinite_corrected_covariance_and_only_that_row(col, bad):
+    c = _cat(); c[col][7] = bad
+    v, npos, ncov = cm.valid_catalog_rows(c)
+    assert (npos, ncov) == (0, 1) and not v[7] and v.sum() == len(c) - 1
+    assert np.array_equal(np.arange(len(c))[v], [0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11])      # the row numbers kept for the match file
+
+
+def test_4_loader_position_rows_are_counted_as_before_and_not_twice():
+    c = _cat(); c['x_gdc'][2] = np.nan; c['cov_xx_gdc'][2] = np.nan; c['cov_yy_gdc'][9] = np.nan
+    v, npos, ncov = cm.valid_catalog_rows(c)
+    assert (npos, ncov) == (1, 1) and not v[2] and not v[9] and v.sum() == 10
+
+
+def test_4_loader_is_what_process_single_image_uses_and_the_count_is_printed():
+    import inspect
+    src = inspect.getsource(cm.process_single_image)
+    assert src.count('valid_catalog_rows(hst_cat)') == 1 and "np.isfinite(hst_cat['x_gdc']" not in src
+    assert 'non-finite corrected covariance' in src and '_orig_row_idx = _orig_row_idx[_valid]' in src
+    i = src.index('valid_catalog_rows(hst_cat)'); assert i < src.index('C_pix_hst = np.zeros')      # before the covariance is built
