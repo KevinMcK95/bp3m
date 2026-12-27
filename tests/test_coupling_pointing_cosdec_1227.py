@@ -50,7 +50,7 @@ def test_group_precision_in_ra_scales_with_cos2():
                                      images={n: {'orig_rot_deg': 0.0, 'initial_scale_ratio': 1.0, 'dec0': dec, 'dec0_current': dec} for n in names},
                                      _img_data={n: {'C_r_prior_inv': np.zeros((nr, nr))} for n in names})
         stub._sib_coupled_idx = lambda chip=True: np.arange(6)
-        stub._sibling_param_map = lambda meta, chip=True: BP3MSolver._sibling_param_map(stub, meta, chip)
+        stub._sibling_param_map = lambda meta, chip=True, **k: BP3MSolver._sibling_param_map(stub, meta, chip, **k)
         stub._sibling_param_var = lambda w, chip=True: BP3MSolver._sibling_param_var(stub, w, chip)
         w = {'sigma_rot_deg': 1e-3, 'sigma_scale': 1e-5, 'sigma_skew': 1e-5, 'sigma_pointing_mas': 0.2, 'sigma_chip_px': [0.0, 0.0]}
         return np.asarray(BP3MSolver._sibling_group_precision(stub, [0, 1], w, chip=False))
@@ -106,7 +106,7 @@ def _group(decs, on_sky, pt, w_pt=0.2):
     stub = types.SimpleNamespace(N_R=nr, N_CHIP=0, image_names=names, _SIB_PARAM_NAMES=BP3MSolver._SIB_PARAM_NAMES, images=metas,
                                  _img_data={n: {'C_r_prior_inv': _make_image_prior(metas[n])[1]} for n in names})
     stub._sib_coupled_idx = lambda chip=True: np.arange(6)
-    stub._sibling_param_map = lambda meta, chip=True: BP3MSolver._sibling_param_map(stub, meta, chip)
+    stub._sibling_param_map = lambda meta, chip=True, **k: BP3MSolver._sibling_param_map(stub, meta, chip, **k)
     stub._sibling_param_var = lambda w, chip=True: BP3MSolver._sibling_param_var(stub, w, chip)
     w = {'sigma_rot_deg': 1e-3, 'sigma_scale': 1e-5, 'sigma_skew': 1e-5, 'sigma_pointing_mas': w_pt, 'sigma_chip_px': [0.0, 0.0]}
     D = np.asarray(BP3MSolver._sibling_group_precision(stub, list(range(len(names))), w, chip=False))
@@ -160,3 +160,48 @@ def test_e_near_the_pole_is_an_error_with_a_text(dec):
 
 def test_e_just_inside_the_guard_works():
     assert _G(POLE_GUARD_DEG)[4, 4] == pytest.approx(1.0 / np.cos(np.radians(POLE_GUARD_DEG)))
+
+
+# ---- audit review 193 items 2-4: an HST group (own prior in the coordinate) keeps its RA coupling for a normal dither
+@pytest.mark.parametrize('sep_arcsec', [1.0, 10.0, 60.0, 600.0])
+def test_193_hst_members_apart_keep_the_stated_ra_coupling(sep_arcsec, capsys):
+    """Two HST members (own prior 5000 mas in the COORDINATE) apart in declination at dec -72.
+
+    THE MARK WAS CHANGED AFTER A FAILURE (audit review 194 item 1, decision (i); 12-27).  First form (review 193 item 4): the
+    variance of the SKY difference of the two RA pointings = 2 sigma^2 within 2 %, at 1 arcsec and 10 arcmin.  At 10 arcmin
+    it gave 191.6 for 0.08 with the cure in.  Ground of the change, algebra and not a number looked for: one coordinate shift
+    is two different sky shifts at two declinations, so  var(sky difference) = 2 sigma^2 + (cos_a - cos_b)^2 x cov(r_a, r_b)
+    exactly, and the second term is the 5000 mas prior on the visit's COMMON coordinate shift; no form that keeps HST's prior
+    in the coordinate can remove it.  The mark now: coordinate difference x cos(group) has variance 2 sigma^2 to 1e-6 at 1,
+    10, 60 and 600 arcsec; declination exact; own priors exact (in _checks); the identity above to 1e-6; the sky value and
+    the geometric term are printed.  The code before the cure (e6928fc) fails this mark too (71 and 42,574 for 0.08)."""
+    decs = [-72.0, -72.0 - sep_arcsec / 3600.0]
+    v_ra, v_de = _checks(decs, on_sky=False, pt=5000.0)
+    D, C, G = _group(decs, False, 5000.0); nr = 6
+    c0, c1 = np.cos(np.radians(decs)); cg = np.cos(np.radians(np.mean(decs)))
+    v_co = cg ** 2 * (C[4, 4] + C[nr + 4, nr + 4] - 2 * C[4, nr + 4]); geo = (c0 - c1) ** 2 * C[4, nr + 4]
+    with capsys.disabled():
+        print(f'\n[HST group, dec -72, members {sep_arcsec:g} arcsec apart] coordinate difference x cos(group): {v_co:.8f} (2 sigma^2 = 0.08) | '
+              f'sky difference: {v_ra:.4f} | geometric term: {geo:.4f}')
+    assert v_co == pytest.approx(2 * 0.2 ** 2, rel=1e-6)
+    assert v_de == pytest.approx(2 * 0.2 ** 2, rel=1e-4)
+    assert v_ra == pytest.approx(v_co + geo, rel=1e-3)       # sky value = the coupling's 2 sigma^2 + the geometric term (C[4, nr+4] ~ the mean's variance)
+
+
+def test_193_group_mixing_sky_and_coordinate_priors_is_an_error():
+    nr = 6; names = ['a', 'b']; metas = {'a': _meta(-60.0, on_sky=True, pt=1.0), 'b': _meta(-60.0, on_sky=False, pt=1.0)}
+    stub = types.SimpleNamespace(N_R=nr, N_CHIP=0, image_names=names, _SIB_PARAM_NAMES=BP3MSolver._SIB_PARAM_NAMES, images=metas,
+                                 _img_data={n: {'C_r_prior_inv': _make_image_prior(metas[n])[1]} for n in names})
+    stub._sib_coupled_idx = lambda chip=True: np.arange(6)
+    stub._sibling_param_map = lambda meta, chip=True, **k: BP3MSolver._sibling_param_map(stub, meta, chip, **k)
+    stub._sibling_param_var = lambda w, chip=True: BP3MSolver._sibling_param_var(stub, w, chip)
+    w = {'sigma_rot_deg': 1e-3, 'sigma_scale': 1e-5, 'sigma_skew': 1e-5, 'sigma_pointing_mas': 0.2, 'sigma_chip_px': [0.0, 0.0]}
+    with pytest.raises(ValueError, match='mixes'):
+        BP3MSolver._sibling_group_precision(stub, [0, 1], w, chip=False)
+
+
+def test_194_condition_and_cosine_ratio_are_said():
+    import inspect
+    from bp3m import hst_prior as HP, solver as SV
+    assert 'CONDITION BEFORE PRODUCTION USE' in HP.__doc__ and 'sigma_pointing_on_sky' in HP.__doc__
+    assert 'largest ratio of cos(dec) among the members of a group' in inspect.getsource(SV.BP3MSolver._build_sibling_couplings)

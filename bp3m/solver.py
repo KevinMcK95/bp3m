@@ -1594,14 +1594,14 @@ class BP3MSolver:
             return np.arange(6)
         return np.r_[np.arange(6), np.arange(n_poly, nr)].astype(int)
 
-    def _sibling_param_map(self, meta, chip=True):
+    def _sibling_param_map(self, meta, chip=True, cosdec=None):
         """G (K x K): coupled-parameter deviations (rot rad, scale, on-skew, off-skew, pointing x, y [mas ON THE SKY][, chip x,
         y in DETECTOR px]) -> r deviations, with the same header Jacobians as _make_image_prior.  12-27: r[4] is the RA
         COORDINATE shift, so a sky deviation maps with 1 / cos(dec0) (header tangent point; _pointing_cosdec)."""
         rot_rad = meta["orig_rot_deg"] * DEG2RAD; s = meta.get("initial_scale_ratio", 1.0); cr, sr = np.cos(rot_rad), np.sin(rot_rad)
         k = 6 + (self.N_CHIP if chip else 0); G = np.zeros((k, k))
         G[:4, :4] = [[-s*sr, cr, 1, 0], [s*cr, sr, 0, 1], [-s*cr, -sr, 0, 1], [-s*sr, cr, -1, 0]]
-        G[4, 4] = 1.0 / _pointing_cosdec(meta); G[5, 5] = 1.0
+        G[4, 4] = 1.0 / (_pointing_cosdec(meta) if cosdec is None else float(cosdec)); G[5, 5] = 1.0
         if self.N_CHIP and chip:
             G[6:8, 6:8] = [[s*cr, s*sr], [-s*sr, s*cr]]          # detector px -> pseudo px (header linear part)
         return G
@@ -1627,7 +1627,22 @@ class BP3MSolver:
             if len(notK) and np.any(Pi[np.ix_(K, notK)] != 0):
                 raise ValueError(f"sibling prior: {nm}: the per-image prior couples the linear / pointing / chip terms to the "
                                  f"polynomial terms; the hierarchical sibling form needs them separate")
-        G = [self._sibling_param_map(self.images[nm], chip) for nm in names]
+        # 12-27 (audit review 193 item 3): members whose own pointing prior is in the RA COORDINATE (HST) share ONE cos(dec)
+        # in G, that of the group's mean header declination: their priors are then equal in the coupling's space, the
+        # visit mean is exact, each keeps its own prior, and the stated width is right on the sky to the ratio of the
+        # members' cosines (10 arcsec dither: 0.02 %; 0.2 deg at dec -72: 1 %).  Members whose prior is stated on the sky
+        # (sigma_pointing_on_sky: Euclid quadrants) keep their own cos(dec).  A group that mixes the two kinds: error.
+        _sky = [bool(self.images[nm].get("sigma_pointing_on_sky")) for nm in names]
+        if any(_sky) and not all(_sky):
+            raise ValueError(f"sibling prior: group {names} mixes images whose pointing prior is stated on the sky with images "
+                             f"whose prior is in the RA coordinate")
+        if all(_sky):
+            G = [self._sibling_param_map(self.images[nm], chip) for nm in names]
+        else:
+            _cg = _pointing_cosdec({"dec0": float(np.mean([float(self.images[nm]["dec0"]) for nm in names]))})
+            _cs = [_pointing_cosdec(self.images[nm]) for nm in names]              # largest ratio of the members' cosines,
+            self._sib_cos_ratio_max = max(getattr(self, "_sib_cos_ratio_max", 1.0), max(_cs) / min(_cs))   # reported at the build
+            G = [self._sibling_param_map(self.images[nm], chip, cosdec=_cg) for nm in names]
         Gi = [np.linalg.inv(g) for g in G]
         s2 = self._sibling_param_var(w, chip)
         pnames = self._SIB_PARAM_NAMES[:k]
@@ -1643,12 +1658,7 @@ class BP3MSolver:
         else:
             T = [np.linalg.inv(Pi[np.ix_(K, K)]) for Pi in P]                       # per-image prior covariance (r space)
             Tth = [g @ t @ g.T for g, t in zip(Gi, T)]                              # ... in parameter space
-            # visit-mean prior covariance.  12-27: an own prior stated in the RA COORDINATE (HST) is cos^2(dec0) x tau^2 on the
-            # sky, so members at different tangent points differ there; the mean takes the member with the SMALLEST RA
-            # pointing variance (every member then keeps exactly its own prior and its own part stays >= sigma_sib^2).
-            # Members equal to 1e-9 (same declination, or a prior stated on the sky): member 0, as before.
-            _p44 = np.array([t[4, 4] for t in Tth]); _i0 = int(np.argmin(_p44)) if _p44.min() < _p44[0] * (1 - 1e-9) else 0
-            A = Tth[_i0] - np.diag(s2)
+            A = Tth[0] - np.diag(s2)                                                # visit-mean prior covariance
             for nm, t in zip(names, Tth):
                 Si = t - A                                                          # = sigma_sib^2 (+ tiny member differences)
                 bad = [f"{pn}: sigma_sib^2 {s2[q]:.3g} >= tau^2 {t[q, q]:.3g}" for q, pn in enumerate(pnames) if not t[q, q] > s2[q]]
@@ -1789,6 +1799,8 @@ class BP3MSolver:
                 self._sib_groups.append((idx, self._sibling_group_precision(idx, mem[0][1])))
                 n_pair += len(mem) * (len(mem) - 1) // 2
         if self._sib_groups:
+            print(f"  Sibling prior: largest ratio of cos(dec) among the members of a group: {getattr(self, '_sib_cos_ratio_max', 1.0):.6f} "
+                  f"(a common SKY shift of the visit is tied as a common COORDINATE shift: wrong by shift x (ratio - 1))")
             print(f"  Sibling prior (calibrated, hst_prior_model; hierarchical): {len(self._sib_groups)} visit/orbit group(s), "
                   f"{sum(len(g[0]) for g in self._sib_groups)} images ({n_pair} pairs)")
         # 11-28 (decision 6): the hi/lo chip-pair coupling, same builder (n = 2).  A chip in both a sibling group and a pair

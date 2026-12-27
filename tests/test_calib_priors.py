@@ -15,7 +15,7 @@ MJD = lambda yr: 51544.5 + (yr - 2000.0) * 365.25
 
 
 def _meta(rot_deg=30.0, s=1.0, mjd=MJD(2015.0), inst='ACS', det='WFC', filt='F606W'):
-    return dict(orig_rot_deg=rot_deg, initial_scale_ratio=s, hst_time_mjd=mjd, instrument=inst, detector=det, filter=filt,
+    return dict(dec0=0.0, orig_rot_deg=rot_deg, initial_scale_ratio=s, hst_time_mjd=mjd, instrument=inst, detector=det, filter=filt,
                 sigma_rot_deg=0.03, sigma_scale=2e-5, sigma_skew=1e-5, sigma_pointing=5000.0)
 
 
