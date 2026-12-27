@@ -49,6 +49,14 @@ def stores_from_config(ground_surveys):
     return [(make_store(g['label'], g['root']), float(g['prior_inflate'])) for g in (ground_surveys or [])]
 
 
+def require_units(label, units, n_rows):
+    """12-27 (audit review 236 item 2): a requested store whose match rows build NO unit (every unit under the star minimum)
+    stops the run: it would be an HST-only solve under the joint name."""
+    if not len(units):
+        raise RuntimeError(f'use_{label}: {n_rows} match rows build 0 units of the store (every unit under the star minimum): the requested '
+                           f'store would not be in the solve.  Not solved without it (no fallback).')
+
+
 def join_ground(data_root, field_name, imgs, filtered_spi, gaia_catalog, stores,
                 pos_err_floor, pos_corr_table=None, pos_corr_model=None, exclude_extended=False):
     """stores: list of (store, prior_inflate).  See the module docstring.
@@ -97,8 +105,18 @@ def join_ground(data_root, field_name, imgs, filtered_spi, gaia_catalog, stores,
             if len(_m):
                 _cms[_st.label] = _m
             else:
-                print(f'  use_{_st.label}: no matched_{_st.label} tables found — run the '
-                      f'HST x {_st.label.upper()} cross-match (Step {_st.step}) first')
+                # 12-27 (audit review 236 item 2; no-fallback rule): a requested store with nothing to join STOPS the run.  Before:
+                # a printed line and an HST-only solve under the joint result name (arm S of 1386zq, --skip_crossmatch in a tree
+                # without the store's match files)
+                _hd = data_root / field_name / 'HST' / 'mastDownload' / 'HST'
+                _nt = sum(1 for _d in (_hd.iterdir() if _hd.is_dir() else []) if (_sel is None or _d.name in _sel) and (_d / f'matched_{_st.label}.csv').exists())
+                if _nt == 0:
+                    raise RuntimeError(f'use_{_st.label}: no matched_{_st.label} table in any image folder of this run: the HST x {_st.label.upper()} '
+                                       f'cross-match (Step {_st.step}) has not been run for this tree (with --skip_crossmatch its files must '
+                                       f'already be there).  Not solved without the requested store (no fallback).')
+                raise RuntimeError(f'use_{_st.label}: {_nt} matched_{_st.label} table(s) hold no match row usable in the solve (no star in common, or every '
+                                   f'row dropped): the requested store would join 0 units.  Not solved without it (no fallback); run without '
+                                   f'the store if that is meant.')
         _ground = [(st, inf) for st, inf in _ground if st.label in _cms]
         if _cms:
             import os as _os_v2
@@ -168,6 +186,7 @@ def join_ground(data_root, field_name, imgs, filtered_spi, gaia_catalog, stores,
             for _st, _inf in _ground:
                 _ci, _cs, _fc = build_ground_images(
                     data_root / field_name, _st, _cms[_st.label], prior_inflate=_inf)
+                require_units(_st.label, _ci, len(_cms[_st.label]))
                 cimgs.update(_ci); cstars.update(_cs)
                 if len(_fc):
                     _faint_cats.append(_fc[['Gaia_id', 'ra', 'dec']])
