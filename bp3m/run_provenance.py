@@ -51,6 +51,7 @@ MANAGED_ENV = frozenset((
     'BP3M_NO_GAIA_FIELD_MODES',     # 11-30: explicit opt-out of the required Gaia field modes (gaia_model.require_field_modes)
     # 11-29 (decision 9): the cross-match file selection (bp3m.match_files; recorded as run_config 'match_files')
     'BP3M_XMATCH_PARAMS', 'BP3M_XMATCH_PARAMS_FIELD', 'BP3M_MATCH_RECORD', 'BP3M_LEGACY_MATCH_FILES',
+    'BP3M_XMATCH_PARAMS_BY_TEL',    # 12-27: the same selection per image telescope (recorded as match_files params_by_telescope)
 ))
 STAGE_ENV = frozenset((
     'BP3M_MEMBER_COND_PLX', 'BP3M_MEMBER_MAX_RELL_RH', 'BP3M_MEMBER_RELL_KEY', 'BP3M_MEMBER_RELL_SHAPE',

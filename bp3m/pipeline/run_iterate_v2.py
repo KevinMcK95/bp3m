@@ -110,7 +110,7 @@ def inherit_pos_err_floor(v1_cfg: dict, requested):
     if rec is None:
         raise SystemExit("v2: the v1 run_config.json records no pos_err_floor, so the floor of the alignment this run builds "
                          "on is unknown. Re-run the v1 alignment (it records the floor), do not guess one here.")
-    rec = float(rec)
+    rec = __import__('bp3m.hst_noise', fromlist=['single_floor']).single_floor(rec, 'bp3m-v2')     # 12-27: per-telescope record = clear stop
     if requested is not None and abs(float(requested) - rec) > 1e-12:
         raise SystemExit(f"v2: --pos_err_floor {requested} differs from the v1 alignment's recorded {rec} px. v2 must use its "
                          f"v1's settings; re-run v1 with the floor you want.")

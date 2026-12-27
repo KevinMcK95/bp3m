@@ -386,7 +386,7 @@ def _load_all_detections(field_dir: Path,
         from bp3m import run_provenance as _prov
         _prov.check_upstream(_run_cfg, 'hst_catalog_crossmatch', bp3m_dir.name)
     _indv_ctx = indv_context(field_dir, _run_cfg)
-    _floor = float(_run_cfg.get('pos_err_floor') or 0.0)
+    _floor = __import__('bp3m.hst_noise', fromlist=['single_floor']).single_floor(_run_cfg.get('pos_err_floor'), 'hst_catalog_crossmatch') or 0.0   # 12-27
     # 11-28: the source alignment's HST noise model (and prior / sibling settings) -- an environment value that differs is
     # a hard error.  With a noise model, the per-detection covariances of the projected positions are the model's (as in
     # the alignment's loader, bp3m.hst_noise.covariance; pos_err_floor is then its extra floor), not catalogue + floor.

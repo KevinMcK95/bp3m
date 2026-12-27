@@ -192,6 +192,21 @@ def set_uncovered_floor(px):
     return float(px)
 
 
+def single_floor(rec, stage):
+    """12-27 (job 1386zv): ONE position-error floor from a recorded value.  A joint run with more than one image telescope
+    records {'HST': px, 'JWST': px} (each in its detector's own pixels); a stage that applies one floor to every image cannot
+    use that and STOPS (it crashed with a TypeError before).  A record with one telescope gives that telescope's floor."""
+    if rec is None:
+        return None
+    if isinstance(rec, dict):
+        if len(rec) == 1:
+            return float(next(iter(rec.values())))
+        raise SystemExit(f"{stage}: the alignment records a position-error floor per image telescope ({rec}); this stage applies "
+                         f"one floor to every image and does not yet carry one per image telescope.  Not run with one of them "
+                         f"for all images.")
+    return float(rec)
+
+
 def recorded_floor(cfg, stage, upstream, cli_value=None):
     """12-23 (audit S6): the position-error floor a later stage takes from the alignment it starts from.  An explicit value wins;
     otherwise the alignment's recorded pos_err_floor; if it recorded none, STOP.  No value is assumed: alignments from before
@@ -200,7 +215,7 @@ def recorded_floor(cfg, stage, upstream, cli_value=None):
     if cli_value is not None:
         return float(cli_value)
     if cfg and 'pos_err_floor' in cfg and cfg['pos_err_floor'] is not None:
-        return float(cfg['pos_err_floor'])
+        return single_floor(cfg['pos_err_floor'], stage)
     raise SystemExit(f"{stage}: the {upstream} run_config records no pos_err_floor and none was given.  Give --pos_err_floor "
                      f"explicitly (alignments older than the record used 0.05 px by default; today's default is "
                      f"{DEFAULT_FLOOR_PX} px); no value is assumed.")
