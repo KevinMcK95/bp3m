@@ -1118,7 +1118,8 @@ def _apply_indv_init(solver, image_names, data_root, field_name, indv_results_na
         matched = _mfw.path(img_dir, 'matched')
         sidecar = _mfw.path(img_dir, 'status')
         if not matched.exists():
-            _fb('no matched_gaia.csv', len(subs)); continue
+            # 12-27 (audit review 252 item 5): a frame without a Gaia star has no match file and no solution of its own to start from
+            _fb('no match file (frame placed by its siblings)' if _mfw.prealign_path(img_dir).exists() else 'no matched_gaia.csv', len(subs)); continue
         try:
             _cfg = _json.load(open(d_indv / 'run_config.json'))
         except Exception:

@@ -2,8 +2,13 @@
 files and numbers, so every test runs with BP3M_GAIA_RELEASE=dr3 unless it sets the release itself (the DR4 tests do;
 BP3M_TEST_GAIA_RELEASE=dr4 runs the whole suite on DR4)."""
 import os
+import sys
 
 import pytest
+
+# 12-27: test files that import helpers of another test file can run alone (they relied on a path line of whichever file came first)
+if os.path.dirname(os.path.abspath(__file__)) not in sys.path:
+    sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 
 @pytest.fixture(autouse=True)
