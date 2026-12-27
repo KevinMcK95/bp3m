@@ -406,7 +406,9 @@ def main():
         stop_after_gaia_residuals    = args.stop_after_gaia_residuals,
     )
 
+    from bp3m.pipeline.run_alignment import telescopes_of_image_names
     bp3m_kwargs = dict(
+        require_telescopes=telescopes_of_image_names(_v1_cfg.get('image_names')),      # 12-27 (audit review 241)
         output_dir           = output_dir,
         field_name           = field,
         n_iter               = args.n_iter,

@@ -41,3 +41,14 @@ def test_pop_fit_records_the_v1_images_not_loaded():
     from bp3m.pipeline import run_pop_fit
     src = inspect.getsource(run_pop_fit)
     assert "'v1_images_not_loaded': list(locals().get('_v1_gone') or [])" in src and "'n_v1_images_not_loaded'" in src
+
+
+def test_v2_alignment_requires_the_v1_image_telescopes():
+    """12-27 (audit review 241; found while preparing the HST + JWST test): the v2 alignment (bp3m-v2: run_iterate_v2 ->
+    run_alignment_v2, images from the master catalogue) had no check against its v1's images at all."""
+    import inspect
+    from bp3m.pipeline import run_alignment_v2 as v2, run_iterate_v2 as it
+    sig = inspect.signature(v2.run_alignment_v2)
+    assert 'require_telescopes' in sig.parameters and sig.parameters['require_telescopes'].default is None
+    assert 'require_image_telescopes(imgs, require_telescopes)' in inspect.getsource(v2.run_alignment_v2)
+    assert "require_telescopes=telescopes_of_image_names(_v1_cfg.get('image_names'))" in inspect.getsource(it)

@@ -670,6 +670,7 @@ def _save_full_catalog_residuals(output_bp3m, solver, image_names, r_hat,
 def run_alignment_v2(
     output_dir: Path,
     field_name: str,
+    require_telescopes=None,         # 12-27 (audit review 241): image telescopes of the v1 run that must each have a loaded image; None = not checked
     n_iter: int = 20,
     n_samples: int = 1000,
     mcmc_posteriors: bool = False,
@@ -811,6 +812,8 @@ def run_alignment_v2(
 
     imgs = {n: images[n] for n in image_names if n in images}
     filtered_spi = {n: stars_per_image[n] for n in image_names}
+    from .run_alignment import require_image_telescopes      # 12-27: no v2 on fewer telescopes than its v1 (no fallback)
+    require_image_telescopes(imgs, require_telescopes)
 
     print(f"  Stars: {len(gaia_catalog)} "
           f"({int((~hst_only_mask).sum())} Gaia + {int(hst_only_mask.sum())} HST-only)"
