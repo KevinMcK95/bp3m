@@ -143,6 +143,14 @@ def _detach_hardlinked_outputs(roots) -> int:
 
 
 PEAK_SEED_ENV = 'BP3M_XMATCH_PEAK_SEED'   # 12-27 (audit review 188 item 2): radius in px of the SECOND ROUND of the widest search; unset / 0 / off = no round
+# What to know before using it (audit review 190 items 2, 3):
+#  * Reach: with ~1,000 Gaia rows and 9 true pairs the round keeps the place up to a header roll error of 0.03 deg and mostly
+#    not at 0.06 deg (the 1 px offset histogram loses the peak first; the seed radius does not change this).  Measured roll
+#    errors: ACS largest 0.026 deg; WFC3/UVIS a few per cent of images beyond 0.03 deg, which the round does not reach.
+#  * The switch is NOT part of the match key: a run with it on and one with it off write under the same key.  Whoever
+#    compares two runs reads it from the status ('peak_seed_px', origin 'second_round') or from the provenance record.
+#  * A failed image with a cached status is not tried again merely because the switch is turned on (the cache decides).
+#  * No production run with the switch on before its wrong-acceptance count (scratch) is in.
 
 
 def peak_seed_px() -> float:
