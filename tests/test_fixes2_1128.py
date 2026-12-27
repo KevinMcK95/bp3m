@@ -139,8 +139,12 @@ def test_xmatch_params_same_as_run_cross_match_key():
     """run_cross_match builds its cache key through xmatch_params (one code path): the source says so."""
     src = open(os.path.join(ROOT, 'bp3m/pipeline/cross_match.py')).read()
     i = src.index('def run_cross_match(')
-    assert 'params_meta, prior_sigma_rot_deg, prior_sigma_scale, prior_sigma_skew = xmatch_params(' in src[i:]
-    assert "'xmatch_algo_version':  XMATCH_ALGO_VERSION" not in src[i:]
+    # 12-27 (d7ce68b): run_cross_match reaches xmatch_params through telescope_params (the per-telescope set, one place);
+    # the assertion follows the call one level down.  Same claim: one code path, no second copy of the key in run_cross_match.
+    j = src.index('def telescope_params(')
+    assert j < i and 'params_meta, prior_sigma_rot_deg, prior_sigma_scale, prior_sigma_skew = xmatch_params(' in src[j:i]
+    assert 'discovery_max_offset = telescope_params(' in src[i:] and ' = xmatch_params(' not in src[i:]
+    assert "'xmatch_algo_version':  XMATCH_ALGO_VERSION" not in src[j:]
 
 
 def test_v2_suffix_for_check_runs():
