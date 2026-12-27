@@ -303,6 +303,7 @@ def _export_header_frame_and_record(out_dir, field_name, image_name, img_root, f
     geom_j = {k: (v if k == 'M' else _jsonable(v)) for k, v in geom.items()}
     rec = {'field': field_name, 'image': image_name, 'label_version': LABEL_VERSION,
            'n_stage1_rows': int(n_stage1), 'n_hdr_rows': int(n_hdr), 'stage1_error': stage1_error, 'hdr_error': hdr_err,
+           'stage1_match': STAGE1_MATCH if stage1_error is None else None,
            'header_frame': geom_j, 'h0': h0, 'h1': h1d, 'sci_ext': {str(k): v for k, v in sci.items()},
            'jitter': {k: _jsonable(v) for k, v in _jitter_columns(img_root).items()},
            'jitter_present': (img_root / 'jitter_summary.json').exists(),
@@ -321,6 +322,11 @@ def _export_header_frame_and_record(out_dir, field_name, image_name, img_root, f
 
 
 REMATCH_TOL_PX = 0.01      # a fitted detection and its catalogue row (x_gdc - bias) agree to rounding; audit review 169: 0.000 px in 17 images
+# 12-26 (audit review 175 item 2): the image record's 'stage1_match' names the rule by which the stage-1 rows found their
+# catalogue rows.  Written only by a stage-1 export that ended without an error; exports made before 366bd5c have no such key
+# (ACS rows were lost there, R381).  A key of its own and NOT a higher LABEL_VERSION: a higher version would make the first
+# run on any field re-export every image of it (export_is_current).
+STAGE1_MATCH = 'bias-0.01'
 
 
 def _export_stage1(out_dir, field_name, image_name, img_root, flc, cat_p, pos_corr_model, pos_corr_table) -> int:
@@ -694,11 +700,20 @@ def consolidate_field(field_name: str, data_root, indv_root=None, log=print, out
     if s1_bad:
         log(f"  GDC export: {len(s1_bad)} image(s) of {field_name} have NO stage-1 label rows because of a stage-1 error: "
             f"{' '.join(list(s1_bad)[:30])}{' ...' if len(s1_bad) > 30 else ''} (first: {next(iter(s1_bad.values()))[:200]})")
+    s1_match = {}                     # 12-26 (audit review 175 item 2b): per image, ONLY the images whose record has the key
+    for i in sorted(cur):
+        try:
+            _v = json.loads((root / i / IMAGE_FILE).read_text()).get('stage1_match')
+        except Exception:
+            _v = None
+        if _v:
+            s1_match[i] = _v
     man = {'field': field_name, 'label_version': LABEL_VERSION, 'built': time.strftime('%Y-%m-%d %H:%M:%S'),
            'images': cur, 'stale_or_missing_export': stale, 'mtflag': mtflag,
            'moving_target': {'refused': mt_ref, 'passed': mt_pass, 'mtflag_not_read': mt_noread},
            'marked_failed': {'refused': mk_ref},
            'stage1_error': s1_bad,
+           'stage1_match': s1_match,
            'n_rows': {k: int(v) for k, v in tables.items()}, 'files': FIELD_FILES}
     tmp = out / (MANIFEST + '.tmp'); tmp.write_text(json.dumps(man, indent=1, default=_jsonable)); tmp.replace(out / MANIFEST)
     log(f"  GDC export consolidated: {field_name} {len(cur)} images ({len(redo)} re-read, {len(keep)} carried over"
