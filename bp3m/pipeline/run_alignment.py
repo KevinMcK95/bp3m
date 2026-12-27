@@ -1080,7 +1080,8 @@ def _apply_indv_init(solver, image_names, data_root, field_name, indv_results_na
     if not indv_root.is_dir():
         raise SystemExit(f"--use_indv_outputs: indv folder {indv_root} does not exist (--indv_results_name {indv_results_name!r})")
     print(f"  use_indv_outputs: warm start from {indv_root}")
-    hst_root  = Path(data_root) / field_name / 'HST' / 'mastDownload' / 'HST'
+    from bp3m.data_loader_flc import find_image_dir     # 12-27: each image's folder under its OWN telescope (JWST images always started cold)
+    field_dir = Path(data_root) / field_name
     _unverified: dict = {}
     _sol_gid = np.zeros(solver.n_stars, dtype=np.int64)
     for _g, _i in solver.star_id_to_idx.items():
@@ -1113,8 +1114,9 @@ def _apply_indv_init(solver, image_names, data_root, field_name, indv_results_na
         if not all(f.exists() for f in req):
             _fb('no indv outputs', len(subs)); continue
         from bp3m import match_files as _mfw            # 11-29 (decision 9): the run's keyed / recorded files
-        matched = _mfw.path(hst_root / base, 'matched')
-        sidecar = _mfw.path(hst_root / base, 'status')
+        img_dir = find_image_dir(field_dir, base)
+        matched = _mfw.path(img_dir, 'matched')
+        sidecar = _mfw.path(img_dir, 'status')
         if not matched.exists():
             _fb('no matched_gaia.csv', len(subs)); continue
         try:
