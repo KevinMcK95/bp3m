@@ -191,9 +191,10 @@ def run(output_dir, field, min_link=5, apply_gaia_bridge=False):
     field_dir = Path(output_dir).expanduser().resolve() / field
     d = load_detections(field_dir)
     old = {}
-    zp_old = __import__('bp3m.match_files', fromlist=['field_path']).field_path(field_dir, 'magnitude_zp_offsets')   # 11-29
-    if zp_old.exists():
-        o = pd.read_csv(zp_old); old = dict(zip(o.image, o.cross_image_zp))
+    # 11-29: keyed / recorded; 12-27: the file of every image telescope of the run
+    o, _zp_old = __import__('bp3m.match_files', fromlist=['field_path']).read_field_csv(field_dir, 'magnitude_zp_offsets')
+    if o is not None:
+        old = dict(zip(o.image, o.cross_image_zp))
     zts, mags, bridges = [], [], []
     for band, db in d.groupby('band'):
         zt, st = solve_band(db, min_link)

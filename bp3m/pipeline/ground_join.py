@@ -494,13 +494,11 @@ def join_ground(data_root, field_name, imgs, filtered_spi, gaia_catalog, stores,
                             _hm = _sub.groupby('star_id').mag_norm.median()
                             gaia_catalog[f'hst_{_L}_mag'] = \
                                 gaia_catalog.Gaia_id.map(_hm)
-                            _ccat = __import__('bp3m.match_files', fromlist=['path']).field_path(
-                                data_root / field_name, 'cross_match_catalog')       # 11-29: keyed / recorded
-                            if _ccat.exists():
-                                _cc = _pd_c.read_csv(
-                                    _ccat, usecols=['gaia_source_id',
-                                                    'filter_camera',
-                                                    'mag_norm_wmean'])
+                            # 11-29: keyed / recorded; 12-27: the catalogue of every image telescope of the run
+                            _cc, _ccat = __import__('bp3m.match_files', fromlist=['path']).read_field_csv(
+                                data_root / field_name, 'cross_match_catalog',
+                                usecols=['gaia_source_id', 'filter_camera', 'mag_norm_wmean'])
+                            if _cc is not None:
                                 # DELVE-only rows carry no Gaia id (NaN): drop them before the int cast
                                 _cc = _cc[(_cc.filter_camera == _dom_fc)
                                           & _cc.mag_norm_wmean.notna()

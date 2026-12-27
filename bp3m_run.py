@@ -1110,6 +1110,20 @@ def _run_indv_one_rf(img_name, run_kw, indv_root, extra_cfg, gaia_rows=None, min
         _dlf._GAIA_RAW_OVERRIDE = None; _dlf._INDV_MIN_STARS = None
 
 
+def _selection_of(output_dir, field, telescope):
+    """<field>/<TEL>/<field>_selected_obsids.json of an image telescope, or None when there is none.  12-27 (audit review 244
+    A3): a file that cannot be read is PRINTED (then None = every image folder of the telescope is taken), not swallowed."""
+    _mp = Path(output_dir) / field / str(telescope).upper() / f"{field}_selected_obsids.json"
+    if not _mp.exists():
+        return None
+    try:
+        return __import__('json').loads(_mp.read_text())
+    except Exception as _e:
+        print(f"  WARNING: selection file {_mp} cannot be read ({type(_e).__name__}: {_e}): every {str(telescope).upper()} image "
+              f"folder of the field is taken")
+        return None
+
+
 def _mf_select_run_key(args, stage):
     """Select the run's keyed cross-match files (bp3m.match_files) from the CURRENT Gaia model and the run's matching
     arguments: the same xmatch_params call run_cross_match makes.  Returns the run key and prints it with the stage.
@@ -1159,11 +1173,7 @@ def _mf_resolve_run(output_dir, field, restrict, args):
         for _t in [t for t in getattr(args, 'image_telescopes', []) if str(t).upper() != _t0]:
             _fo = _find_image_folders(output_dir, field, telescope=_t,
                                       im_type={'HST': args.hst_im_type, 'JWST': getattr(args, 'jwst_im_type', None)}[str(_t).upper()])
-            _mp = Path(output_dir) / field / str(_t).upper() / f"{field}_selected_obsids.json"     # the telescope's own selection
-            try:
-                _mo = __import__('json').loads(_mp.read_text()) if _mp.exists() else None
-            except Exception:
-                _mo = None
+            _mo = _selection_of(output_dir, field, _t)      # the telescope's own selection (None: every image folder)
             folders += [f for f in _fo if _mo is None or Path(f['root']).name in set(_mo)]
     kinds, none = {}, []
     for f in folders:
@@ -2427,7 +2437,7 @@ def main():
         # --force_validate.
         import pandas as _pd_tmp
         from bp3m.pipeline.cross_match import _validate_catalog_if_needed
-        _cat_path = __import__('bp3m.match_files', fromlist=['path']).field_path(Path(output_dir) / field, 'cross_match_catalog')   # 11-29: keyed
+        _cat_path = __import__('bp3m.match_files', fromlist=['path']).field_path_single(Path(output_dir) / field, 'cross_match_catalog', 'DELVE re-validation')   # 11-29: keyed; 12-27: one telescope's file or stop
         _needs_delve_validate = not _cat_path.exists()
         if not _needs_delve_validate:
             _hdr = _pd_tmp.read_csv(_cat_path, nrows=0)

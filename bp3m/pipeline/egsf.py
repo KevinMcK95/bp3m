@@ -2100,7 +2100,7 @@ def run_egsf(
             __import__('json').loads((output_dir / bp3m_results_subdir / 'run_config.json').read_text()), 'egsf', bp3m_results_subdir)
         __import__('bp3m.match_files', fromlist=['use_recorded']).use_recorded(
             output_dir / bp3m_results_subdir / 'run_config.json', 'egsf')
-    cc_path = __import__('bp3m.match_files', fromlist=['path']).field_path(output_dir, 'cross_match_catalog')   # 11-29: keyed / recorded
+    cc_path = __import__('bp3m.match_files', fromlist=['path']).field_path_single(output_dir, 'cross_match_catalog', 'egsf')   # 11-29: keyed / recorded; 12-27: one telescope's file or stop
     gaia_set = _build_gaia_matched_set(cc_path)
     n_gaia_total = sum(len(v) for v in gaia_set.values())
     print(f"  {len(gaia_set)} images with Gaia-matched sources  ({n_gaia_total} source-detections)")

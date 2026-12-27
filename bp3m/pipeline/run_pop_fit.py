@@ -2087,10 +2087,11 @@ def _plot_member_selection_panels(
 
     # HST photometry from the validator catalogue, keyed by Gaia_id
     hst_mags: dict[str, np.ndarray] = {}
-    cmc_path = __import__('bp3m.match_files', fromlist=['path']).field_path(Path(field_dir), 'cross_match_catalog')   # 11-29
-    if cmc_path.exists():
+    # 11-29: keyed / recorded; 12-27: the catalogue of every image telescope of the run
+    _mf_cmc = __import__('bp3m.match_files', fromlist=['path'])
+    if any(p.exists() for p in _mf_cmc.field_paths(Path(field_dir), 'cross_match_catalog')):
         try:
-            _cat  = pd.read_csv(cmc_path, dtype={'gaia_source_id': np.int64})
+            _cat  = _mf_cmc.read_field_csv(Path(field_dir), 'cross_match_catalog', dtype={'gaia_source_id': np.int64})[0]
             _wide = (_cat.pivot_table(index='gaia_source_id',
                                       columns='filter_camera',
                                       values='mag_norm_wmean', aggfunc='first'))

@@ -438,6 +438,27 @@ def field_paths(field_dir, base: str) -> list:
     return [field_path(field_dir, base)]
 
 
+def read_field_csv(field_dir, base: str, **read_csv_kw):
+    """12-27 (audit review 244 A3): (table or None, [files read]) of the field-level product of EVERY image telescope of the
+    run, rows together (rows name their image / filter_camera).  One telescope: the one file.  For readers of the product."""
+    import pandas as pd
+    paths = [p for p in field_paths(field_dir, base) if p.exists()]
+    if not paths:
+        return None, []
+    dfs = [pd.read_csv(p, **read_csv_kw) for p in paths]
+    return (dfs[0] if len(dfs) == 1 else pd.concat(dfs, ignore_index=True, sort=False)), paths
+
+
+def field_path_single(field_dir, base: str, who: str) -> Path:
+    """12-27 (audit review 244 A3): for a step that handles ONE file of the product: that file; with files of more than one
+    image telescope the step STOPS (never the first telescope's file alone)."""
+    ex = [p for p in field_paths(field_dir, base) if p.exists()]
+    if len(ex) > 1:
+        raise RuntimeError(f"{who}: this step reads ONE {base} file, and the run has {len(ex)} image telescopes with one each "
+                           f"({[p.name for p in ex]}): not run on the first telescope's file alone")
+    return ex[0] if ex else field_path(field_dir, base)
+
+
 def set_field_mode(kind_or_rk: "str | None"):
     """'legacy' (every image resolved to its legacy files: the legacy field products are adopted) or the run key."""
     if kind_or_rk is None:

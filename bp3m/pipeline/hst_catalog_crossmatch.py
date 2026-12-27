@@ -1038,8 +1038,9 @@ def _infer_poly_order(n_r: int) -> int:
 def _load_zp_offsets(field_dir: Path, with_path: bool = False):
     """Load the run's magnitude_zp_offsets file if present (keyed by the run key, or the one recorded by the alignment;
     11-29).  with_path=True -> (df or None, path)."""
-    path = __import__('bp3m.match_files', fromlist=['path']).field_path(field_dir, 'magnitude_zp_offsets')      # 11-29: keyed by the run key
-    df = pd.read_csv(path) if path.exists() else None
+    # 11-29: keyed by the run key; 12-27: the file of every image telescope of the run (rows are per image)
+    df, _paths = __import__('bp3m.match_files', fromlist=['path']).read_field_csv(field_dir, 'magnitude_zp_offsets')
+    path = _paths[0] if len(_paths) == 1 else Path(field_dir) / ('+'.join(p.name for p in _paths) or '.no_magnitude_zp_offsets')
     return (df, path) if with_path else df
 
 
