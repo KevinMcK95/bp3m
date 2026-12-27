@@ -1110,6 +1110,24 @@ def _run_indv_one_rf(img_name, run_kw, indv_root, extra_cfg, gaia_rows=None, min
         _dlf._GAIA_RAW_OVERRIDE = None; _dlf._INDV_MIN_STARS = None
 
 
+def _mf_select_run_key(args, stage):
+    """Select the run's keyed cross-match files (bp3m.match_files) from the CURRENT Gaia model and the run's matching
+    arguments: the same xmatch_params call run_cross_match makes.  Returns the run key and prints it with the stage.
+    Called at the start of main() and again when the Gaia model is final (12-27, audit review 219)."""
+    from bp3m import match_files as mf
+    from bp3m.pipeline.cross_match import xmatch_params
+    mf.set_params(xmatch_params(
+        hst_pix_floor=args.cross_match_pix_floor, min_matches=args.min_matches, max_mag_diff=args.max_mag_diff,
+        scale_sweep=args.scale_sweep, discovery_max_offset=args.discovery_max_offset,
+        use_resid_floor=args.auto_resid_floor, prior_sigma_rot_deg=args.prior_sigma_rot_deg,
+        prior_sigma_scale=args.prior_sigma_scale, prior_sigma_skew=args.prior_sigma_skew,
+        init_resid_max=args.xmatch_init_resid_max, pos_corr_model=args.pos_corr_model, verbose=False)[0])
+    rk = mf.run_key(mf.params_common())
+    mf.set_field_mode(rk)
+    print(f'  cross-match key (run; {stage}): {rk} (files matched_gaia_<image key>.csv; pos_corr_model {args.pos_corr_model})')
+    return rk
+
+
 def _mf_resolve_run(output_dir, field, restrict, args):
     """11-29 (decision 9): after Step 4 (or with --skip_crossmatch), every image of the run must have cross-match files of
     the run's key: keyed matched_gaia_<key>.csv, or an unkeyed matched_gaia.csv adopted because its xmatch_status.json records
@@ -1421,16 +1439,7 @@ def main():
         print('  WARNING --legacy_match_files: the unkeyed matched_gaia.csv / transformation.csv are read whatever params '
               'they were made with (audit recorded in run_config)')
     else:
-        from bp3m.pipeline.cross_match import xmatch_params as _xm_params0
-        _mf_sel.set_params(_xm_params0(
-            hst_pix_floor=args.cross_match_pix_floor, min_matches=args.min_matches, max_mag_diff=args.max_mag_diff,
-            scale_sweep=args.scale_sweep, discovery_max_offset=args.discovery_max_offset,
-            use_resid_floor=args.auto_resid_floor, prior_sigma_rot_deg=args.prior_sigma_rot_deg,
-            prior_sigma_scale=args.prior_sigma_scale, prior_sigma_skew=args.prior_sigma_skew,
-            init_resid_max=args.xmatch_init_resid_max, pos_corr_model=args.pos_corr_model, verbose=False)[0])
-        _mf_sel.set_field_mode(_mf_sel.run_key(_mf_sel.params_common()))
-        print(f'  cross-match key (run): {_mf_sel.run_key(_mf_sel.params_common())} '
-              f'(files matched_gaia_<image key>.csv; pos_corr_model {args.pos_corr_model})')
+        _mf_select_run_key(args, 'start; set again after Step 2b, when the Gaia model is final')
     if getattr(args, 'gaia_uwu_mag', False):
         from bp3m.astro_utils import set_gaia_uwu_mag
         set_gaia_uwu_mag(True)
@@ -2171,6 +2180,12 @@ def main():
     print(f'  Gaia field modes requirement: {_gm_require_modes("bp3m_run")}')     # 11-30 (user): hard error if missing
     # 12-17 modes fix: a forkserver started before this point (Step 1 in-run Gaia store tile builds) holds the environment of
     # that moment, without the field-modes model; stop it so every later pool (cross-match, loader, indv) starts from now on.
+    # 12-27 (audit review 219): the cross-match key holds the Gaia model's floor (none -> modes above), so the key selected at
+    # the start is not the run's key on d4k with field modes.  run_cross_match selects it again itself; a --skip_crossmatch run
+    # does not get there and looked under the early key (every image 'none': a hard stop).  Select it again here, before any
+    # pool of Step 3 / 4 starts (workers inherit the environment).  Unchanged model (DR3, no modes): the same bytes.
+    if not getattr(args, 'legacy_match_files', False):
+        _mf_select_run_key(args, 'final Gaia model, Step 2b')
     from bp3m.forkserver_env import restart_if_running as _fs_restart
     _fs_restart('the Gaia model was final (Step 2b)')
 
