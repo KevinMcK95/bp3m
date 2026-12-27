@@ -18,7 +18,7 @@ import pytest
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-BASE = 'b2f84d6'              # d4k-1209 head before the refactor
+BASE = '702541b'              # d4k-1209 head WITHOUT the refactor (12-27: was b2f84d6; moved past the coupling unit fix e6928fc / 702541b, which changes the Euclid meta and group prior on purpose)
 DRIVER = HERE / 'ground_caps_regress_1209.py'
 sys.path.insert(0, str(HERE))
 import ground_caps_regress_1209 as D           # noqa: E402
