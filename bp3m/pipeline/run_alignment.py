@@ -91,6 +91,7 @@ def run_alignment(  # noqa: C901
     euclid_prior_inflate: float = 10.0,
     euclid_tag=None,
     telescopes=None,                 # 11-24 ev16: '--telescopes' (bp3m.pipeline.telescopes); None = legacy
+    image_telescopes=None,           # 12-27 (INT-B): the run's image telescopes; only their folders are read; None = every folder that exists
     require_telescopes=None,         # 12-27 (review 236): image telescopes that must each have a loaded image (joint runs); None = not checked
     ground_extended_align: bool = False,
     prefit_clean_iters: int = 0,
@@ -238,7 +239,7 @@ def run_alignment(  # noqa: C901
         # ── Load data ─────────────────────────────────────────────────────────────
         print(f"\n  Loading FLC pipeline data for '{field_name}'...")
         imgs, stars_per_image, gaia_catalog = load_image_data_flc(
-            data_root, field_name, pos_err_floor=pos_err_floor,
+            data_root, field_name, pos_err_floor=pos_err_floor, telescopes=image_telescopes,
             restrict_images=set(images) if images is not None else None,
             gaia_csv=gaia_csv, use_delve=use_delve,
             delve_use_for_align=delve_use_for_align,

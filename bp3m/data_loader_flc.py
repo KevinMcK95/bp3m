@@ -296,6 +296,23 @@ def image_roots(field_dir) -> list:
             if (field_dir / t / "mastDownload" / t).is_dir()]
 
 
+def run_image_roots(field_dir, telescopes=None, restrict_images=None) -> list:
+    """12-27 (INT-B, audit review 153): the image roots of the run's telescopes.  A folder of another telescope is named and not
+    read (an HST run without a selection list would have loaded the field's JWST images); an image asked for by name that lies
+    only there is an error.  telescopes None = every folder that exists (callers that take their images from a v1 run)."""
+    roots = image_roots(field_dir)
+    if telescopes is None:
+        return roots
+    want = {str(t).upper() for t in telescopes}
+    use = [r for r in roots if r.name in want]
+    for r in (r for r in roots if r.name not in want):
+        asked = sorted(n for n in (restrict_images or ()) if (r / n).is_dir() and not any((u / n).is_dir() for u in use))
+        if asked:
+            raise RuntimeError(f"{len(asked)} requested image(s) are {r.name} images and the run's image telescopes are {sorted(want)}: {asked[:5]}")
+        print(f"  Image folder of {r.name} not read: the run's image telescopes are {sorted(want)}")
+    return use
+
+
 def find_image_dir(root_or_field, base: str) -> Path:
     """Directory of image *base* in a field.  *root_or_field* is either the field
     directory or one telescope root ({field}/{TEL}/mastDownload/{TEL}); every
@@ -1070,9 +1087,13 @@ def load_image_data_flc(data_root, field_name: str,
                         pos_corr_table: "str | Path | None" = None,
                         n_processes: int = 1,
                         pos_corr_model: "str | None" = None,
-                        write_summary: bool = True):
+                        write_summary: bool = True,
+                        telescopes: "list[str] | None" = None):
     """
     Load BP3M inputs from the new FLC-based pipeline layout.
+
+    telescopes : the run's image telescopes ('HST', 'JWST'); only their image
+        folders are read.  None = every telescope folder of the field.
 
     write_summary : the field-level HST/image_transformation_summaries.csv is
         written only when this is True and the load is not restricted to an
@@ -1107,8 +1128,7 @@ def load_image_data_flc(data_root, field_name: str,
     data_root  = Path(data_root)
     field_path = data_root / field_name
     # one root per telescope: {field}/HST/mastDownload/HST, {field}/JWST/mastDownload/JWST
-    image_roots = [field_path / t / "mastDownload" / t for t in ("HST", "JWST")
-                   if (field_path / t / "mastDownload" / t).exists()]
+    image_roots = run_image_roots(field_path, telescopes, restrict_images)
     hst_root   = field_path / "HST" / "mastDownload" / "HST"
     gaia_dir   = field_path / _gaia_subdir()
 

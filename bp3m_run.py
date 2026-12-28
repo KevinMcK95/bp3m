@@ -2612,7 +2612,7 @@ def main():
                 import bp3m.data_loader_flc as _dlf_rf
                 _dlf_rf._KEEP_GAIA_RAW = os.environ.get('BP3M_RAMFIX') == '1'   # 12-16 ramfix
                 _imgs_all, _spi_all, _gaia_all = load_image_data_flc(
-                    output_dir, field, pos_err_floor=_pos_err_floor_by_tel,
+                    output_dir, field, pos_err_floor=_pos_err_floor_by_tel, telescopes=list(args.image_telescopes),
                     gaia_csv=gaia_csv_path,
                     # merge 12-26: parallel load (d4k-jwst-1213) only when the field has JWST images; HST-only runs load as on d4k-1209 -- needs decision
                     **({'n_processes': args.n_processes} if isinstance(_pos_err_floor_by_tel, dict) else {}))
@@ -2881,7 +2881,7 @@ def main():
                 import bp3m.data_loader_flc as _dlf_rf
                 _dlf_rf._KEEP_GAIA_RAW = os.environ.get('BP3M_RAMFIX') == '1'   # 12-16 ramfix
                 _imgs_all, _spi_all, _gaia_all = load_image_data_flc(
-                    output_dir, field, pos_err_floor=_pos_err_floor_by_tel,
+                    output_dir, field, pos_err_floor=_pos_err_floor_by_tel, telescopes=list(args.image_telescopes),
                     gaia_csv=gaia_csv_path, restrict_images=set(_indv_names),
                     # merge 12-26: parallel load (d4k-jwst-1213) only when the field has JWST images; HST-only runs load as on d4k-1209 -- needs decision
                     **({'n_processes': args.n_processes} if isinstance(_pos_err_floor_by_tel, dict) else {}))
@@ -3227,6 +3227,7 @@ def main():
             run_alignment(
                 require_telescopes=(list(args.image_telescopes) if len(args.image_telescopes) > 1 else None),      # 12-27 (review 236): no HST-only solve under a joint name
                 output_dir=output_dir, field_name=field,
+                image_telescopes=list(args.image_telescopes),      # 12-27 (INT-B): only these telescopes' image folders are read
                 n_processes=args.n_processes,
                 n_iter=args.n_bp3m_iter,
                 n_samples=args.n_samples,
