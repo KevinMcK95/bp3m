@@ -148,8 +148,7 @@ def find_processed_images(target, data_dir, telescopes=('HST', 'JWST')):
             continue
         _sfx = '_cal' if tel == 'JWST' else '_flc'
         for root, dirs, files in os.walk(tel_root):
-            if tel != 'JWST':
-                dirs.sort()                  # 12-23: images in name order, not directory-listing order (merge 12-26: JWST walk as on d4k-jwst-1213, needs decision)
+            dirs.sort()                      # images in name order, not directory-listing order (HST 12-23, JWST 12-28)
             name = os.path.basename(root)
             if f'{name}{_sfx}_catalog.fits' in files and os.path.exists(_img_file(root, 'matched')):
                 data = load_image_data(root, name)

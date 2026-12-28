@@ -75,6 +75,8 @@ The main science output is `{output_dir}/{field}/BP3M_results/stellar_astrometry
 | `delta_dec_bp3m` | BP3M position offset from Gaia in Dec [mas] |
 | `n_hst_used` | HST detections used (alignment + astrometry). In joint tables written before 2026-12-27 (no `n_images_used` column) this is the total over all telescopes |
 | `n_images_used` | Detections used over all telescopes; written only when a telescope other than HST is in the solve |
+| `n_jwst_used` | JWST detections used; written only when JWST is in the solve |
+| `n_<store label>_used` | Detections used of one per-exposure store; the label carries the store's tag, for example `n_euclid_<tag>_used`. Look the column up by its prefix, not by a fixed name |
 | `n_hst_alignment` | Detections used for the alignment, over all telescopes of the solve ("hst" is historical) |
 | `n_det_chi2` | Detections in `chi2_hst`, over all telescopes of the solve ("hst" is historical) |
 | `chi2_hst_red` | Reduced chi2 of the imaging detections of all telescopes of the solve — should be ~1 for well-fit stars |
