@@ -70,6 +70,10 @@ def _get_image_metadata(field_dir: Path, bp3m_results_subdir: str = 'BP3M_result
     xform = pd.read_csv(xform_path)
     # image_name is like 'j9gz01orq_hi' or 'j9gz01orq_lo' — strip _hi/_lo suffix
     obs_ids_used = {name.rsplit('_', 1)[0] for name in xform['image_name']}
+    from bp3m.pipeline.run_alignment import telescopes_of_image_names
+    n_jwst = sum(telescopes_of_image_names([n]) == ['JWST'] for n in xform['image_name'].astype(str))
+    if n_jwst:                       # 12-27 (audit review 251): was silent
+        print(f"  eGSF uses HST exposures only: {n_jwst} JWST image(s) of the alignment are left out")
 
     hst_dir = field_dir / 'HST' / 'mastDownload' / 'HST'
     rows = []

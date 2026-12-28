@@ -110,8 +110,10 @@ def run_seeded(hst_dict: dict, gaia_df, psi_kw: dict, work: Path, name: str):
     process_single_image(hst_dict, gaia_df, discovery_max_offset=int(np.ceil(GUESS_MAX_OFFSET)),
                          guess_affine=guess, guess_max_offset=GUESS_MAX_OFFSET, resid_tight_px=TIGHT_ERR_PX, **psi_kw)
     out, tp = work / 'matched_gaia.csv', work / 'transformation.csv'
+    from gaia_cross_match import cross_match as _gcm
+    _why = _gcm.LAST_REFUSAL.pop(_gcm.refusal_key(hst_dict['flc']), None)      # 12-27: which gate (as the ordinary search records it)
     if not (out.exists() and tp.exists()):
-        note['result'] = 'rejected by the production gates (see processing_log_xmatch)'
+        note['result'] = 'rejected by the production gates' + (f": {_why['reason']}" if _why else ' (see processing_log_xmatch)')
         return False, note
     new = ss.read_transformation(tp)
     c = np.array([params['x_cen'], params['y_cen']])
