@@ -1111,17 +1111,10 @@ def _run_indv_one_rf(img_name, run_kw, indv_root, extra_cfg, gaia_rows=None, min
 
 
 def _selection_of(output_dir, field, telescope):
-    """<field>/<TEL>/<field>_selected_obsids.json of an image telescope, or None when there is none.  12-27 (audit review 244
-    A3): a file that cannot be read is PRINTED (then None = every image folder of the telescope is taken), not swallowed."""
-    _mp = Path(output_dir) / field / str(telescope).upper() / f"{field}_selected_obsids.json"
-    if not _mp.exists():
-        return None
-    try:
-        return __import__('json').loads(_mp.read_text())
-    except Exception as _e:
-        print(f"  WARNING: selection file {_mp} cannot be read ({type(_e).__name__}: {_e}): every {str(telescope).upper()} image "
-              f"folder of the field is taken")
-        return None
+    """The selected observations of an image telescope, or None when there is no list; an unreadable one is an error
+    (12-27, INT-C; bp3m.image_lists)."""
+    from bp3m import image_lists
+    return image_lists.selected(Path(output_dir) / field, telescope)
 
 
 def _mf_select_run_key(args, stage):
@@ -1934,12 +1927,8 @@ def main():
     _hst_dir = output_dir / field / args.telescope.upper()
     _manifest = _hst_dir / f"{field}_selected_obsids.json"
     _failed_manifest = _hst_dir / f"{field}_failed_obsids.json"
-    _selected_obsids: list[str] | None = None
-    if _manifest.exists():
-        try:
-            _selected_obsids = _json.loads(_manifest.read_text())
-        except Exception:
-            pass
+    from bp3m import image_lists as _il                 # 12-27 (INT-A / INT-C): an unreadable list stops the run
+    _selected_obsids: list[str] | None = _il.selected(output_dir / field, args.telescope)
     # If the failed manifest doesn't exist yet (e.g. step 2 was skipped on this
     # run and the failed-obs check has never been written), scan on-disk FLC
     # files now so downstream steps never accidentally process bad images.
@@ -1960,27 +1949,19 @@ def main():
             _failed_manifest.write_text(_json.dumps(dict(sorted(_scanned_failed.items())), indent=2))   # 12-25: sorted (audit review 83)
 
     if _failed_manifest.exists():
-        try:
-            _failed = _json.loads(_failed_manifest.read_text())
-            if _failed:
-                print(f"\nNOTE: {len(_failed)} image(s) are failed observations and will be "
-                      f"skipped in all pipeline steps:")
-                for _oid, _reason in sorted(_failed.items()):
-                    print(f"  {_oid}: {_reason}")
-        except Exception:
-            pass
+        _failed = _il.failed(output_dir / field, [args.telescope])
+        if _failed:
+            print(f"\nNOTE: {len(_failed)} image(s) are failed observations and will be "
+                  f"skipped in all pipeline steps:")
+            for _oid, _reason in sorted(_failed.items()):
+                print(f"  {_oid}: {_reason}")
 
     # --include_proprietary: add valid local FLCs that the MAST selection does not list
     # (hand-downloaded / exclusive-access data), user 2026-10-01.
     if getattr(args, 'include_proprietary', False):
         from bp3m.pipeline.download_hst import _check_exptime as _cet2
         _mast_root2 = _hst_dir / "mastDownload" / args.telescope.upper()
-        _failed_set = set()
-        if _failed_manifest.exists():
-            try:
-                _failed_set = set(_json.loads(_failed_manifest.read_text()))
-            except Exception:
-                pass
+        _failed_set = set(_il.failed(output_dir / field, [args.telescope]))
         _sel = list(_selected_obsids or [])
         _added = []
         for _d in sorted(_mast_root2.glob('*')) if _mast_root2.exists() else []:
@@ -2013,10 +1994,7 @@ def main():
         # joint runs: the working set is the union of every telescope's Step-2 manifest
         for _tel in args.image_telescopes[1:]:
             _m_tel = output_dir / field / _tel / f"{field}_selected_obsids.json"
-            try:
-                _extra = _json.loads(_m_tel.read_text()) if _m_tel.exists() else []
-            except Exception as _e_sel:          # 12-27 (audit review 237 item 3): never silent: an unreadable file is not a missing one
-                print(f"  WARNING: selection file of {_tel} could not be read ({_m_tel}): {type(_e_sel).__name__}: {_e_sel}"); _extra = []
+            _extra = _il.selected(output_dir / field, _tel) or []      # an unreadable list stops the run (INT-C)
             if not _m_tel.exists():
                 print(f"  WARNING: no selection file of {_tel} ({_m_tel}): no {_tel} image joins the working set")
             _bp3m_images = list(_bp3m_images) + [o for o in _extra if o not in set(_bp3m_images)]
@@ -2024,14 +2002,7 @@ def main():
     # footprint subset carried four EXPTIME=0 'EXCESSIVE DOWNTIME' ACS exposures past the Step-2 filter and
     # pypass fitted them).  Drop anything listed in any telescope's failed-observation manifest.
     if args.bp3m_images is not None and _bp3m_images:
-        _failed_all: dict = {}
-        for _tel in args.image_telescopes:
-            _fm = output_dir / field / _tel / f"{field}_failed_obsids.json"
-            try:
-                _fj = _json.loads(_fm.read_text()) if _fm.exists() else {}
-                _failed_all.update(_fj if isinstance(_fj, dict) else {o: 'failed' for o in _fj})
-            except Exception:
-                pass
+        _failed_all: dict = _il.failed(output_dir / field, args.image_telescopes)      # unreadable = error (INT-A)
         _drop = [o for o in _bp3m_images if o in _failed_all]
         if _drop:
             print(f"\nWARNING: --bp3m_images lists {len(_drop)} failed observation(s); dropped from the working set:")
@@ -2230,11 +2201,7 @@ def main():
     # first telescope uses the resolved working set; any further telescope its own
     # Step-2 manifest.
     def _manifest_obsids(_tel: str):
-        _m = output_dir / field / _tel / f"{field}_selected_obsids.json"
-        try:
-            return _json.loads(_m.read_text()) if _m.exists() else None
-        except Exception:
-            return None
+        return _il.selected(output_dir / field, _tel)
 
     if not args.skip_psf:
         from bp3m.pipeline.psf_fitting import run_psf_fitting

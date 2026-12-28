@@ -28,6 +28,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from bp3m import image_lists
+
 PREALIGN_VERSION = 1
 MIN_MATCH = 15
 MAX_RMS_PX = 0.15
@@ -128,11 +130,9 @@ def run_visit_prealign(field_dir, v1_dir=None, force=False) -> int:
     folders = []
     for _tel in ('HST', 'JWST'):
         _f = _find_image_folders(field_dir.parent, F, telescope=_tel)
-        try:
-            sel = set(json.loads((field_dir / _tel / f'{F}_selected_obsids.json').read_text()))
-            _f = [f for f in _f if Path(f['root']).name in sel]
-        except Exception:
-            pass
+        sel = image_lists.selected(field_dir, _tel)                # 12-27: unreadable = error; missing = every folder, as before
+        if sel is not None:
+            _f = [f for f in _f if Path(f['root']).name in set(sel)]
         folders += _f
     v1 = pd.read_csv(v1_dir / 'image_transformations.csv') if (v1_dir / 'image_transformations.csv').exists() else pd.DataFrame()
     C1 = np.load(v1_dir / 'C_r.npy') if (v1_dir / 'C_r.npy').exists() else None
@@ -334,11 +334,9 @@ def run_epoch_anchor(field_dir, v2_dir=None) -> int:
     folders = []
     for _tel in ('HST', 'JWST'):
         _f = _find_image_folders(field_dir.parent, F, telescope=_tel)
-        try:
-            sel = set(json.loads((field_dir / _tel / f'{F}_selected_obsids.json').read_text()))
-            _f = [f for f in _f if Path(f['root']).name in sel]
-        except Exception:
-            pass
+        sel = image_lists.selected(field_dir, _tel)                # 12-27: unreadable = error; missing = every folder, as before
+        if sel is not None:
+            _f = [f for f in _f if Path(f['root']).name in set(sel)]
         folders += _f
     mem, suspect = {}, set()
     for f in folders:

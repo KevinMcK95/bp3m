@@ -70,12 +70,13 @@ def test_no_reader_takes_the_first_telescopes_file_silently():
     assert "field_path_single(Path(output_dir) / field, 'cross_match_catalog'" in run
 
 
-def test_unreadable_selection_file_is_printed(tmp_path, capsys):
+def test_unreadable_selection_file_is_an_error(tmp_path):
+    # 12-27 (INT-C, audit review 153): was 'printed, then every image folder is taken'; now the run stops
     import bp3m_run
     d = tmp_path / 'F' / 'JWST'; d.mkdir(parents=True)
     (d / 'F_selected_obsids.json').write_text('{not json')
-    assert bp3m_run._selection_of(tmp_path, 'F', 'JWST') is None
-    assert 'F_selected_obsids.json' in capsys.readouterr().out
+    with pytest.raises(RuntimeError, match='F_selected_obsids.json'):
+        bp3m_run._selection_of(tmp_path, 'F', 'JWST')
     (d / 'F_selected_obsids.json').write_text(json.dumps(['jw1']))
     assert bp3m_run._selection_of(tmp_path, 'F', 'JWST') == ['jw1']
     assert bp3m_run._selection_of(tmp_path, 'F', 'HST') is None

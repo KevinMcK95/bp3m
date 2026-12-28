@@ -75,15 +75,10 @@ def join_ground(data_root, field_name, imgs, filtered_spi, gaia_catalog, stores,
         # only the images of THIS run: the current MAST selection (incl. Gaia-failed images that the
         # ground fallback may admit) plus whatever is loaded; stale directories of earlier selections are
         # ignored (gaia-model 2026-10-08, carried into the ground layer at the euclid-integration merge 11-12)
-        _sel = None
-        try:
-            import json as _json_c
-            _sel_p = data_root / field_name / 'HST' / f'{field_name}_selected_obsids.json'
-            if _sel_p.exists():
-                _sel = set(map(str, _json_c.loads(_sel_p.read_text())))
-                _sel |= {n[:-3] if n.endswith(('_hi', '_lo')) else n for n in imgs}
-        except Exception:
-            _sel = None
+        from bp3m import image_lists
+        _sel = image_lists.selected(data_root / field_name, 'HST')         # 12-27: unreadable = error (was: every folder)
+        if _sel is not None:
+            _sel = set(map(str, _sel)) | {n[:-3] if n.endswith(('_hi', '_lo')) else n for n in imgs}
         _cms = {}
         for _st, _ in _ground:
             _m = collect_ground_matches(data_root / field_name, _st.label, images=_sel)
