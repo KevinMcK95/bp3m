@@ -120,6 +120,14 @@ There are two sets of PM columns in `stellar_astrometry.csv`:
 
 For population statistics (mean PM, velocity dispersion), neither set is strictly correct on its own. The most rigorous approach is to draw joint samples from the alignment posterior and propagate to your science quantity — see `notebooks/06_alignment_posterior.ipynb` for a worked example.
 
+### HST images taken through a polariser
+
+They are not processed (since 2026-12-28): no distortion table exists for a science filter with a polariser, and the plate scale
+is off by 0.7 to 0.8 per cent. An exposure whose header names a `POL...` element in `FILTER1` or `FILTER2` is left out of the
+selection, listed in `<field>_failed_obsids.json` when it is already on disk, and not loaded by the fit (`NOT LOADED, polariser`).
+The cross-match step has no check of its own: it relies on the image lists. A v1 result made before that date with such an image
+cannot be extended by v2; it needs a new v1.
+
 ### Cross-telescope systematics
 
 Combining astrometry between two telescopes (HST and Gaia) with different passbands, pixel scales, and epochs can introduce complicated systematic errors that affect the final proper motion catalogue. Common sources of systematics include:
