@@ -316,11 +316,11 @@ def ensure_model_copy(raw, model: str, rel: "str | Release | None" = None) -> Pa
     if model == 'tpb':
         from .gaia_zp import build_copy_tpb
         c2 = build_copy_tpb(raw)
-        assert Path(c2) == c, (c2, c)
+        assert os.path.abspath(c2) == os.path.abspath(c), (c2, c)       # 12-27: the builders answer with absolute paths
     elif is_d4k_tag(model):
         from . import gaia_d4k as _d4k
         c2 = _d4k.build_copy(raw, verbose=False)
-        assert Path(c2) == c, (c2, c)
+        assert os.path.abspath(c2) == os.path.abspath(c), (c2, c)       # 12-27: the builders answer with absolute paths
     return c
 
 
