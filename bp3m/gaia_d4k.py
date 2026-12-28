@@ -895,6 +895,11 @@ def defer_cover(ids):
     _PENDING_COVER_IDS = np.unique(np.asarray(ids, np.int64))
 
 
+def modes_on(m) -> bool:
+    """True when the model is d4k WITH field modes.  Off is recorded as the word 'none' (GaiaModel.modes), not as an empty value."""
+    return bool(getattr(m, 'is_d4k', False)) and getattr(m, 'modes', None) not in (None, '', 'none')
+
+
 def cover_catalogue(gaia_catalog, copies, what='joint catalogue', verbose=True):
     """12-27 (audit review 232 item 1; T2-HE stop of 1386zn: '56 Gaia sources with a PM are not in the mode file'): the field
     modes must hold every Gaia star WITH A PM of the catalogue the solver is about to use.  Step 2b builds the mode file from the
@@ -910,7 +915,7 @@ def cover_catalogue(gaia_catalog, copies, what='joint catalogue', verbose=True):
     from dataclasses import replace
     from .gaia_model import current, set_current
     m = current()
-    if not (getattr(m, 'is_d4k', False) and getattr(m, 'modes', None)):
+    if not modes_on(m):
         return None
     ids = pd.to_numeric(gaia_catalog['Gaia_id'], errors='coerce').fillna(0).to_numpy(np.int64)
     has_pm = np.isfinite(pd.to_numeric(gaia_catalog['pmra'], errors='coerce').to_numpy(float)) if 'pmra' in gaia_catalog.columns else np.zeros(len(ids), bool)

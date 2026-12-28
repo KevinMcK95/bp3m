@@ -407,7 +407,7 @@ def run_alignment(  # noqa: C901
     from bp3m import gaia_d4k as _d4k_cov
     if _ground or _d4k_cov._PENDING_COVER_IDS is not None:      # ids handed on by Step 4g are settled here even if no store loaded
         from bp3m.gaia_model import current as _gm_cov
-        if getattr(_gm_cov(), 'is_d4k', False) and getattr(_gm_cov(), 'modes', None):
+        if _d4k_cov.modes_on(_gm_cov()):
             from bp3m.pipeline.telescopes import gaia_tables as _tel_tabs_cov
             _d4k_cov.cover_catalogue(gaia_catalog, [str(p) for p in _tel_tabs_cov(data_root, field_name, gaia_csv)],
                                      what='joint catalogue with ' + (', '.join(type(_s).__name__ for _s, _ in _ground) or 'no store loaded'))
