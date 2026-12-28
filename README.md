@@ -73,8 +73,11 @@ The main science output is `{output_dir}/{field}/BP3M_results/stellar_astrometry
 | `corr_pmdec_plx` | Correlation between pmdec and parallax |
 | `delta_racosdec_bp3m` | BP3M position offset from Gaia in RA×cos(Dec) [mas] |
 | `delta_dec_bp3m` | BP3M position offset from Gaia in Dec [mas] |
-| `n_hst_used` | Total HST detections used (alignment + astrometry) |
-| `chi2_hst_red` | Reduced HST chi2 — should be ~1 for well-fit stars |
+| `n_hst_used` | HST detections used (alignment + astrometry). In joint tables written before 2026-12-27 (no `n_images_used` column) this is the total over all telescopes |
+| `n_images_used` | Detections used over all telescopes; written only when a telescope other than HST is in the solve |
+| `n_hst_alignment` | Detections used for the alignment, over all telescopes of the solve ("hst" is historical) |
+| `n_det_chi2` | Detections in `chi2_hst`, over all telescopes of the solve ("hst" is historical) |
+| `chi2_hst_red` | Reduced chi2 of the imaging detections of all telescopes of the solve — should be ~1 for well-fit stars |
 
 The `_cond` variants (e.g. `pmra_bp3m_cond`) are the MAP conditional posteriors with the image transformations held fixed. These are tighter but do not account for transformation uncertainty; use the marginalised columns for science.
 

@@ -41,6 +41,16 @@ def require_image_telescopes(imgs, wanted):
                            f'their cross-match files are missing or every image of them failed.  Not solved without them (no fallback).')
 
 
+def v1_images_not_loaded(v1_names, loaded):
+    """12-27 (audit review 242 item 4): the HST / JWST exposures of a v1 run (its image names, chip suffix removed) with no loaded
+    image; None when the v1 run has no list of names (not known)."""
+    if v1_names is None:
+        return None
+    base = lambda n: str(n)[:-3] if str(n).endswith(('_hi', '_lo')) else str(n)
+    have = {base(n) for n in loaded}
+    return sorted({base(n) for n in v1_names if telescopes_of_image_names([n])} - have)
+
+
 def telescopes_of_image_names(names):
     """12-27 (audit review 237 item 3): the image telescopes (HST / JWST) of a list of image names, e.g. a v1 run's images
     (run_config records no telescope list).  JWST exposures are named jw<11 digits>_...; store units (euclid_ / cfht_ /

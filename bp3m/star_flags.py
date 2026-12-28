@@ -92,3 +92,14 @@ def n_detections_used(table):
     if 'n_images_used' in table.columns:
         return table['n_images_used']
     return table['n_hst_used']
+
+
+def n_hst_detections(table):
+    """12-27 (audit reviews 235, 236): HST detections used, per star.  A joint table written before 12-27 counts the detections of
+    EVERY telescope in `n_hst_used` and has no `n_images_used`: 'seen by HST' cannot be read from it, so that is an error."""
+    if 'n_images_used' not in table.columns:
+        other = [c for c in table.columns if str(c).endswith('_tier')]
+        if other:
+            raise ValueError(f"n_hst_used counts every telescope in this joint table ({other[0]} present, no n_images_used; written before "
+                             f"2026-12-27): the number of HST detections is not in it")
+    return table['n_hst_used']

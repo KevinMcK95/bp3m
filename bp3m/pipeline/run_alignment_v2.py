@@ -670,6 +670,7 @@ def _save_full_catalog_residuals(output_bp3m, solver, image_names, r_hat,
 def run_alignment_v2(
     output_dir: Path,
     field_name: str,
+    v1_image_names=None,             # 12-27 (audit review 242): the v1 run's image names; those not loaded here are named in run_config
     require_telescopes=None,         # 12-27 (audit review 241): image telescopes of the v1 run that must each have a loaded image; None = not checked
     n_iter: int = 20,
     n_samples: int = 1000,
@@ -814,6 +815,10 @@ def run_alignment_v2(
     filtered_spi = {n: stars_per_image[n] for n in image_names}
     from .run_alignment import require_image_telescopes      # 12-27: no v2 on fewer telescopes than its v1 (no fallback)
     require_image_telescopes(imgs, require_telescopes)
+    from .run_alignment import v1_images_not_loaded
+    _v1_gone = v1_images_not_loaded(v1_image_names, imgs)
+    if _v1_gone:
+        print(f"  WARNING: {len(_v1_gone)} image(s) of the v1 run are not in this v2 (e.g. {_v1_gone[:3]}); named in run_config")
 
     print(f"  Stars: {len(gaia_catalog)} "
           f"({int((~hst_only_mask).sum())} Gaia + {int(hst_only_mask.sum())} HST-only)"
@@ -1577,6 +1582,7 @@ def run_alignment_v2(
             "min_stars_split_ccd": min_stars_split_ccd,
             "hst_align":         bool(hst_align),
             "visit_prealigned":  sorted(_pre_sig),
+            "v1_images_not_loaded": _v1_gone, "n_v1_images_not_loaded": (None if _v1_gone is None else len(_v1_gone)),
             "settings_inherited_from": "BP3M_results/run_config.json unless given on the bp3m-v2 CLI",
             **_fit_stop_cfg,
             "hst_enable_iter":   hst_enable_iter,
