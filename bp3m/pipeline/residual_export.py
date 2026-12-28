@@ -585,6 +585,19 @@ def _read_part(root, i, key):
     return pd.read_csv(f, dtype={'gaia_id': np.int64}, low_memory=False, float_precision='round_trip') if f.exists() else None    # 12-24: exact values (see consolidate_field)
 
 
+def _image_telescope(name):
+    from bp3m.pipeline.run_alignment import telescopes_of_image_names
+    return 'JWST' if telescopes_of_image_names([name]) == ['JWST'] else 'HST'
+
+
+def _in_selection(images, sel):
+    """True / False per row; empty (NaN) for the images of a telescope without a selection list.  sel = {telescope: set or None}."""
+    im = images.astype(str)
+    of = {n: (np.nan if sel[_image_telescope(n)] is None else n in sel[_image_telescope(n)]) for n in im.unique()}
+    v = im.map(of)
+    return v if any(x is np.nan for x in of.values()) else v.astype(bool)
+
+
 def _stream_table(root, redo, key, sel, tmp):
     """12-18 (streaming consolidation, RAM fix): the same file as pd.concat(parts).to_csv(tmp) without holding the table.
     Pass 1 reads each part once for its columns / dtypes only; the target schema is pd.concat of the ZERO-ROW parts (pandas 3:
@@ -614,7 +627,7 @@ def _stream_table(root, redo, key, sel, tmp):
                 continue
             p = pd.concat([t0, p], ignore_index=True)
             if sel is not None:
-                p['in_selection'] = p['image'].astype(str).isin(sel)
+                p['in_selection'] = _in_selection(p['image'], sel)
             if len(p) or first:
                 p.to_csv(fh, index=False, header=first); first = False
             del p
@@ -657,13 +670,18 @@ def consolidate_field(field_name: str, data_root, indv_root=None, log=print, out
     if _mt_again:
         log(f"  GDC export: {len(_mt_again)} image(s) of {field_name} were refused a label as moving-target exposures and "
             f"their verdict has changed since; they have NO rows until they are exported again: {' '.join(_mt_again)}")
-    sel = None
-    for _tel in ('HST', 'JWST'):                 # union of every telescope's current selection
-        try:
-            sel = (sel or set()) | set(json.loads((Path(data_root) / field_name / _tel
-                                                   / f'{field_name}_selected_obsids.json').read_text()))
-        except Exception:
-            pass
+    # every telescope's current selection (12-27, INT-G): an unreadable list is an error; the rows of a telescope WITHOUT a list
+    # get an empty in_selection (unknown, never False); no list at all = no column, as before
+    from bp3m import image_lists
+    sel = {t: image_lists.selected(Path(data_root) / field_name, t) for t in ('HST', 'JWST')}
+    if all(v is None for v in sel.values()):
+        sel = None
+    else:
+        for _t, _v in sel.items():
+            _n = sum(_image_telescope(i) == _t for i in cur)
+            if _v is None and _n:
+                log(f"  GDC export: {field_name} has no selection list of {_t}: in_selection is left empty (unknown) for its {_n} image(s)")
+        sel = {t: None if v is None else set(v) for t, v in sel.items()}
     # 12-25 (audit reviews 75 / 76): moving-target exposures.  Every image with MTFLAG = T is judged HERE, at every
     # consolidation, from its own files (an image consolidated before is judged again); 'fail' and 'unknown' get no label
     # and are named.  Only the MTFLAG header value is remembered (previous manifest), so the other images' exposure files
@@ -753,7 +771,7 @@ def consolidate_field(field_name: str, data_root, indv_root=None, log=print, out
                     parts.append(pd.read_csv(f, dtype={'gaia_id': np.int64}, low_memory=False, float_precision='round_trip'))
         df = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
         if len(df) and sel is not None:
-            df['in_selection'] = df['image'].astype(str).isin(sel)
+            df['in_selection'] = _in_selection(df['image'], sel)
         tables[key] = len(df)
         tmp = out / (fname + '.tmp.gz')
         df.to_csv(tmp, index=False); tmp.replace(out / fname)
