@@ -222,48 +222,6 @@ def _in_sorted(sorted_ids: np.ndarray, values) -> np.ndarray:
     return sorted_ids[i] == values
 
 
-# Slim Gaia catalogue cache (2026-10-12): every --fit_indv_images_only worker used to re-read the whole field
-# Gaia CSV for its one frame (47Tuc_JWST_dev: 3.0M rows / 1.7 GB, 22 s of a 43 s frame).  The processed
-# gaia_catalog (column subset, dropna, sort, dedup, rename) is written once as parquet next to the CSVs and
-# reused while every input CSV keeps its size and mtime; parquet keeps the int64 ids and float64 columns
-# exactly.  Bump _GAIA_SLIM_VERSION whenever the processing below changes.
-_GAIA_SLIM_VERSION = 2   # 2: + astrometric_excess_noise_sig (gaia-model merge 11-10)
-
-
-def _gaia_slim_cache_path(paths, mode: str) -> "Path | None":
-    import hashlib
-    try:
-        items = []
-        for p in paths:
-            st = Path(p).stat()
-            items.append((str(Path(p).resolve()), st.st_size, st.st_mtime_ns))
-    except OSError:
-        return None
-    blob = json.dumps({"v": _GAIA_SLIM_VERSION, "mode": mode, "files": items})
-    return Path(paths[0]).parent / ".bp3m_gaia_slim" / f"{hashlib.md5(blob.encode()).hexdigest()[:20]}.parquet"
-
-
-def _read_gaia_slim(path: "Path | None"):
-    if path is None or not path.exists():
-        return None
-    try:
-        return pd.read_parquet(path)
-    except Exception:
-        return None
-
-
-def _write_gaia_slim(path: "Path | None", df: pd.DataFrame) -> None:
-    if path is None:
-        return
-    try:
-        path.parent.mkdir(exist_ok=True)
-        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-        df.to_parquet(tmp, index=False)
-        os.replace(tmp, path)                          # atomic: concurrent readers see the old or the new file
-    except Exception as exc:
-        print(f"  (Gaia slim cache not written: {exc})")
-
-
 # Science-image suffixes per telescope product: HST FLC/FLT, JWST stage-2 CAL.
 _IMAGE_SUFFIXES = ("_flc", "_flt", "_cal")
 _JWST_INSTRUMENTS = {"NIRCAM", "NIRISS", "MIRI"}

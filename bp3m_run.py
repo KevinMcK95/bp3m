@@ -430,7 +430,8 @@ def _parse_args():
     bp.add_argument('--jwst_link', choices=['none', 'module', 'visit', 'exposure'], default='exposure',
                     help='Couple the transformation DEVIATIONS of the JWST detectors of one visit (bp3m.jwst_links): '
                          "'module' ties the SW+LW detectors of a NIRCam module across the dithers (5 mas / 3.6\" / 1e-4), "
-                         "'visit' (default) adds a loose tie across modules and the NIRISS parallel (25 mas); 'none' = independent frames")
+                         "'visit' adds a loose tie across modules and the NIRISS parallel (25 mas); 'exposure' (default) ties the "
+                         "detectors of one exposure (bp3m.jwst_links; the default since 2026-10-23); 'none' = independent frames")
     bp.add_argument('--jwst_link_sigma_module_mas', type=float, default=None,
                     help='Pointing width (mas) of the visit x module link prior (default 5)')
     bp.add_argument('--jwst_link_sigma_visit_mas', type=float, default=None,
