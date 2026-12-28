@@ -182,6 +182,11 @@ def get_available_psf_gdc_combos(lib_dir: str | Path) -> dict[str, set[str]]:
         psf_filters: set[str] = set()
         for f in psf_sub.glob("STDPSF_*.fits"):
             parts = f.stem.split('_')
+            if f.stat().st_size < 2880:          # 12-27 (INT-F): the same rule as for the GDC tables below
+                print(f"  WARNING: library PSF file {f} is {f.stat().st_size} bytes (< 2880, not a FITS file): "
+                      f"treated as absent — {inst} {_normalise_filter(parts[2]) if len(parts) >= 3 else '?'} "
+                      f"is not offered unless another PSF file of the filter exists")
+                continue
             # STDPSF_ACSWFC_F814W, STDPSF_ACSWFC_F814W_SM4, STDPSF_ACSWFC_F850L_SM3
             # SM-suffixed files are valid PSFs (e.g. F850L only exists as SM3).
             # Using a set means multiple variants for the same filter don't double-count.
