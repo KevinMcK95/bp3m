@@ -784,7 +784,7 @@ def collect_matched_source_ids(
         if not matched_csv.exists():
             continue
         try:
-            df = pd.read_csv(matched_csv, usecols=["gaia_source_id"])
+            df = pd.read_csv(matched_csv, usecols=["gaia_source_id"], dtype={"gaia_source_id": "Int64"})   # 12-28: exact ids, also with empty cells
             ids = df["gaia_source_id"].dropna().astype(np.int64).values
             source_ids.update(ids.tolist())
         except Exception:

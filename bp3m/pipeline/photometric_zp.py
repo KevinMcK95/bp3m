@@ -164,14 +164,15 @@ def solve_band(d: pd.DataFrame, min_link: int = 5):
 
 def gaia_bridge(field_dir: Path, band: str, st: pd.DataFrame) -> pd.DataFrame | None:
     """Offset of each component relative to component 0 from (G - M) at matched BP-RP (same band)."""
-    mc = pd.read_csv(field_dir / _RD.xmatch() / 'master_combined_v2.csv', low_memory=False, usecols=['gaia_source_id'])
+    mc = pd.read_csv(field_dir / _RD.xmatch() / 'master_combined_v2.csv', low_memory=False, usecols=['gaia_source_id'],
+                     dtype={'gaia_source_id': 'Int64'})      # 12-28: exact ids, also with empty cells (0 = no Gaia star)
     sa_p = field_dir / _RD.v2() / 'stellar_astrometry.csv'
     if not sa_p.exists():
         sa_p = field_dir / _RD.v1() / 'stellar_astrometry.csv'
     if not sa_p.exists():
         return None
     sa = pd.read_csv(sa_p, usecols=['Gaia_id', 'gmag', 'bp_rp'], dtype={'Gaia_id': np.int64}).drop_duplicates('Gaia_id')
-    gid = pd.to_numeric(mc.gaia_source_id, errors='coerce').fillna(0).astype(np.int64)
+    gid = mc.gaia_source_id.fillna(0).astype(np.int64)
     s = st.join(pd.Series(gid.values, index=mc.index, name='Gaia_id'), how='left').merge(sa, on='Gaia_id', how='inner')
     s = s[np.isfinite(s.gmag) & np.isfinite(s.bp_rp) & s.bp_rp.between(0, 2.5) & (s.comp >= 0)]
     if s.comp.nunique() < 2 or (s.comp == 0).sum() < 10:

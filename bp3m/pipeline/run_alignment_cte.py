@@ -3530,7 +3530,10 @@ def _plot_cte_diagnostics(output_dir: Path, cte_params: dict,
                         else np.full(len(astrom), np.nan)
 
         # ── Load master catalog ───────────────────────────────────────────────
-        master = _pd.read_csv(master_csv, low_memory=False)
+        # 12-28: exact ids, also with empty cells (0 = no Gaia star)
+        master = _pd.read_csv(master_csv, low_memory=False, dtype={'gaia_source_id': 'Int64'})
+        if 'gaia_source_id' in master.columns:
+            master['gaia_source_id'] = master['gaia_source_id'].fillna(0).astype(np.int64)
 
         # ── ACS/WFC filter: keep only rows observed in ACS images (j-prefix) ─
         _sub_cols = [c for c in master.columns if c.startswith('sub_names_')]
