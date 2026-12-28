@@ -787,8 +787,8 @@ def collect_matched_source_ids(
             df = pd.read_csv(matched_csv, usecols=["gaia_source_id"], dtype={"gaia_source_id": "Int64"})   # 12-28: exact ids, also with empty cells
             ids = df["gaia_source_id"].dropna().astype(np.int64).values
             source_ids.update(ids.tolist())
-        except Exception:
-            continue
+        except Exception as exc:         # 12-28: was passed over without a word; its stars would get no epoch data
+            raise RuntimeError(f"epoch astrometry: match file cannot be read: {matched_csv} ({exc})") from exc
 
     return sorted(source_ids)
 

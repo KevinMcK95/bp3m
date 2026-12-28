@@ -52,3 +52,16 @@ def test_every_read_of_the_master_table_gives_the_id_a_type():
     calls = [c for c in ast.walk(ast.parse(src)) if isinstance(c, ast.Call) and getattr(c.func, 'attr', '') == 'read_csv'
              and c.args and getattr(c.args[0], 'id', '') == 'master_csv']
     assert calls and all('gaia_source_id' in (ast.get_source_segment(src, c) or '') for c in calls)
+
+
+def test_epoch_download_stops_at_an_unreadable_match_file(tmp_path, monkeypatch):
+    """12-28 (audit review 336 item 2): was passed over without a word, and its stars got no epoch data."""
+    import pytest
+    from bp3m.pipeline.download_gaia_epoch import collect_matched_source_ids
+    monkeypatch.delenv('BP3M_MATCH_PARAMS', raising=False)
+    for n, t in (('jaaaaaaaq', f'gaia_source_id,x\n{A},1\n'), ('jbbbbbbbq', 'no_such_column\n1\n')):
+        d = tmp_path / 'HST' / 'mastDownload' / 'HST' / n
+        d.mkdir(parents=True)
+        (d / 'matched_gaia.csv').write_text(t)
+    with pytest.raises(RuntimeError, match='jbbbbbbbq'):
+        collect_matched_source_ids(tmp_path)
