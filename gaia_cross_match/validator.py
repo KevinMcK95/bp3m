@@ -1014,7 +1014,8 @@ def plot_photometry_catalog(data_dir, target):
         print(f'  plot_photometry_catalog: {cat_path} not found, skipping')
         return
 
-    cat = pd.read_csv(cat_path)
+    # 12-28: ids exactly; without a type one empty cell rounds them and two stars can share one id
+    cat = pd.read_csv(cat_path, dtype={'gaia_source_id': 'Int64'})
 
     # Extract filter name from filter_camera (e.g. "F814W/WFC3/UVIS" → "F814W")
     cat['_filter'] = cat['filter_camera'].str.split('/').str[0]
@@ -1034,6 +1035,7 @@ def plot_photometry_catalog(data_dir, target):
                          aggfunc='first')
             .reset_index())
     wide.columns.name = None
+    wide['gaia_source_id'] = wide['gaia_source_id'].astype(np.int64)      # rows without an id are not in the pivot table
     filter_cols = [c for c in wide.columns if c != 'gaia_source_id']
     wide = wide.rename(columns={c: f'mag_wmean_{c}' for c in filter_cols})
 
