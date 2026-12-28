@@ -107,6 +107,18 @@ def _clean_mast_filter(raw: str) -> str:
     return science[0] if science else raw.strip()
 
 
+def _drop_polariser_obs(obs_df: pd.DataFrame) -> pd.DataFrame:
+    """HST observations taken through a polariser are left out of the selection (Kevin 2026-12-28), with a line that says so.
+    Must run BEFORE _clean_mast_filter, which turns 'F606W;POL0V' into 'F606W'."""
+    from bp3m.image_lists import has_polariser
+    pol = obs_df['filters'].astype(str).map(has_polariser).to_numpy(dtype=bool)
+    if pol.any():
+        print(f"  polariser: {int(pol.sum())} observation(s) left out, no distortion table for "
+              + ", ".join(sorted(set(obs_df.loc[pol, 'filters'].astype(str)))))
+        obs_df = obs_df[~pol].copy()
+    return obs_df
+
+
 def _query_params_sidecar(hst_dir: Path, field_name: str) -> Path:
     return hst_dir / f"{field_name}_obs_params.json"
 
@@ -439,6 +451,8 @@ def search_mast(
     _sign = -1.0 if is_jwst else 1.0
     obs_df['t_baseline'] = np.round(
         _sign * (date_second_epoch_mjd - obs_df['t_max'].values) / 365.2422, 2)
+    if not is_jwst:
+        obs_df = _drop_polariser_obs(obs_df)
     obs_df['filters'] = obs_df['filters'].apply(_clean_mast_filter)
 
     if target_name:
@@ -960,7 +974,11 @@ def download_hst_images(
                 # Verdict made under older rules (no-HDRLET rule, no calibration-exposure
                 # rule; 2026-10-01): re-judge from the primary header only (the FITS
                 # structure was already verified for this size+mtime).
-                _cr = _check_exptime(dest, tel_upper)
+                if len(cached) >= 4 and cached[3] == 2 and tel_upper != 'JWST':
+                    # rules 2 -> 3 added the polariser rule only: an older failure keeps its verdict and text
+                    _cr = cached[2] or _polariser_check(dest)
+                else:
+                    _cr = _check_exptime(dest, tel_upper)
                 return spec, 'verified', _cr, [disk_size, st.st_mtime_ns, _cr, _VERIFY_RULES]
 
             # Full FITS verify + failed-observation check in one open.
@@ -987,6 +1005,9 @@ def download_hst_images(
                     fail_reason = "EXPTIME=0"
                 elif expflag and expflag != 'NORMAL':
                     fail_reason = f"EXPFLAG={expflag!r}"
+                else:
+                    from bp3m.image_lists import polariser_reason
+                    fail_reason = polariser_reason(h0)
 
             new_entry = [disk_size, st.st_mtime_ns, fail_reason, _VERIFY_RULES]
             return spec, 'verified', fail_reason, new_entry
@@ -1754,7 +1775,15 @@ def _invalidate_psf_cache(flc_path: Path) -> None:
 
 # Failed-observation rule set recorded in each verify-cache entry; bump on any rule change so
 # cached verdicts are re-judged.  2 = 2026-10-01: no-HDRLET rule dropped, calibration rule added.
-_VERIFY_RULES = 2
+# 3 = 2026-12-28: polariser rule added (bp3m.image_lists.polariser_reason).
+_VERIFY_RULES = 3
+
+
+def _polariser_check(path) -> str | None:
+    """polariser_reason of one file on disk; a header that cannot be read raises."""
+    from astropy.io import fits
+    from bp3m.image_lists import polariser_reason
+    return polariser_reason(fits.getheader(path, 0))
 
 
 def _nonscience_reason_jwst(h0) -> str | None:
@@ -1807,7 +1836,8 @@ def _failed_reason_hst(h0) -> str | None:
         return f"EXPTIME=0.0 (EXPFLAG='{expflag}')" if expflag else "EXPTIME=0.0"
     if expflag and expflag != 'NORMAL':
         return f"EXPFLAG='{expflag}'"
-    return None
+    from bp3m.image_lists import polariser_reason
+    return polariser_reason(h0)
 
 
 def _failed_reason(h0, telescope: str = 'HST') -> str | None:
@@ -1818,7 +1848,7 @@ def _check_exptime(flc_path: Path, telescope: str = 'HST') -> str | None:
     """Return a failure reason string if the image is a failed observation, else None.
 
     JWST images use _failed_reason_jwst (EFFEXPTM, ENG_QUAL, DATAPROB, VISITSTA).
-    HST checks three conditions in priority order (file is kept on disk in all cases):
+    HST checks four conditions in priority order (file is kept on disk in all cases):
     1. EXPTIME == 0 — shutter open but no real sky signal (e.g. EXCESSIVE DOWNTIME).
     2. EXPFLAG != 'NORMAL' — any non-nominal exposure flag indicates compromised data.
        Known values seen in practice:
@@ -1831,6 +1861,7 @@ def _check_exptime(flc_path: Path, telescope: str = 'HST') -> str | None:
        the no-HDRLET rule used to drop them as a side effect (calibration frames carry no
        headerlet): 47% of the 2,357 HDRLET-excluded archive images (sample of 600,
        2026-10-01), e.g. Leo_I iblb2qltq (DARK, 900 s) PSF-fitted and then 'No stars in field'.
+    4. a polariser in the beam (bp3m.image_lists.polariser_reason, 2026-12-28).
     A missing HDRLET extension is NOT a failure (rule removed 2026-10-01): headerlets
     only carry MAST's a-posteriori WCS solutions.  BP3M takes CRVAL as the tangent
     point (pointing is fitted), CD/ORIENTAT as the rotation prior centre and applies

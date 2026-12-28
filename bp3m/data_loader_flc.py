@@ -371,6 +371,12 @@ def _read_image_meta(img_dir: Path, img_name: str,
         h0 = hdu[0].header
         h1 = hdu["SCI", 1].header
 
+        from bp3m.image_lists import polariser_reason      # 12-28: never fitted, whatever list named the image
+        _pol = polariser_reason(h0)
+        if _pol:
+            print(f"  {img_name}: NOT LOADED, {_pol}", flush=True)
+            return None
+
         instrument = str(h0.get("INSTRUME", "")).strip()
         detector   = str(h0.get("DETECTOR", "")).strip()
         filt       = _get_filter(h0)

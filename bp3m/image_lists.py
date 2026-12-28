@@ -36,3 +36,22 @@ def failed(field_dir, telescopes):
         v = _read(path(field_dir, t, 'failed'), (list, dict)) or {}
         out.update(v if isinstance(v, dict) else {o: 'failed' for o in v})
     return out
+
+
+def has_polariser(filters) -> bool:
+    """True when a MAST filter string ('F606W;POL0V') or a sequence of filter names holds a polariser element (POL...)."""
+    parts = filters.split(';') if isinstance(filters, str) else list(filters)
+    return any(str(p or '').strip().upper().startswith('POL') for p in parts)
+
+
+def polariser_reason(h0) -> str | None:
+    """Why an HST exposure taken through a polariser is not processed, else None (Kevin 2026-12-28; audit reviews 316, 317).
+
+    Rule on the primary header alone: FILTER1 or FILTER2 (ACS; FILTER for completeness) starts with POL.  The distortion
+    table, the PSF and the zero point are chosen by the science filter only, and none exists for the pair: the plate scale
+    of the 18 exposures of visit j8gh08 is 0.7 to 0.8 per cent off, their fits 3 to 5 px.
+    """
+    names = [str(h0.get(k, '') or '').strip() for k in ('FILTER', 'FILTER1', 'FILTER2')]
+    if not has_polariser(names):
+        return None
+    return f"polariser: no distortion table ({'+'.join(n for n in names if n)})"
