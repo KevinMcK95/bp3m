@@ -455,6 +455,10 @@ def read_field_csv(field_dir, base: str, **read_csv_kw):
     paths = [p for p in field_paths(field_dir, base) if p.exists()]
     if not paths:
         return None, []
+    # 12-28: ids exactly, also with empty cells (rows known from another survey only); without a type one empty cell makes the
+    # column decimal and rounds the ids.  A type the caller gives for the column is kept.
+    if read_csv_kw.get('dtype') is None or isinstance(read_csv_kw['dtype'], dict):
+        read_csv_kw['dtype'] = {'gaia_source_id': 'Int64', **(read_csv_kw.get('dtype') or {})}
     dfs = [pd.read_csv(p, **read_csv_kw) for p in paths]
     return (dfs[0] if len(dfs) == 1 else pd.concat(dfs, ignore_index=True, sort=False)), paths
 

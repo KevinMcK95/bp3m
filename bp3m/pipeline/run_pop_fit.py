@@ -2091,7 +2091,13 @@ def _plot_member_selection_panels(
     _mf_cmc = __import__('bp3m.match_files', fromlist=['path'])
     if any(p.exists() for p in _mf_cmc.field_paths(Path(field_dir), 'cross_match_catalog')):
         try:
-            _cat  = _mf_cmc.read_field_csv(Path(field_dir), 'cross_match_catalog', dtype={'gaia_source_id': np.int64})[0]
+            _cat  = _mf_cmc.read_field_csv(Path(field_dir), 'cross_match_catalog', dtype={'gaia_source_id': 'Int64'})[0]
+            # 12-28: rows without a Gaia id (stars known from another survey only) are left out here and counted;
+            # read as int64 one such row made the whole catalogue unusable.  'Int64' keeps every digit.
+            _noid = (_cat['gaia_source_id'].isna() | (_cat['gaia_source_id'] == 0).fillna(False)).to_numpy(bool)
+            if _noid.any():
+                print(f"    (panels: {int(_noid.sum())} rows without a Gaia id in cross_match_catalog left out)")
+            _cat  = _cat[~_noid].astype({'gaia_source_id': np.int64})
             _wide = (_cat.pivot_table(index='gaia_source_id',
                                       columns='filter_camera',
                                       values='mag_norm_wmean', aggfunc='first'))
