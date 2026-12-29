@@ -72,7 +72,7 @@ def _code_and_env() -> dict:
 def _write_xmatch_status(root: Path, status: str, params_meta: dict,
                           reason: str = '', n_matched: int = 0, abs_brightness: "dict | None" = None,
                           rejected_candidate: "dict | None" = None, origin: "dict | None" = None,
-                          search_refusals: "list | None" = None, mark_copy: "dict | None" = None) -> None:
+                          search_refusals: "list | None" = None, mark_copy: "dict | None" = None, work=None) -> None:
     """Write xmatch_status_<key>.json recording the outcome of a cross-match attempt (11-29, decision 9: keyed by the full
     params incl. gdc_id; the legacy xmatch_status.json is never written)."""
     import datetime
@@ -103,7 +103,7 @@ def _write_xmatch_status(root: Path, status: str, params_meta: dict,
         **({'marked_by': mark_copy['marked_by'], 'mark_copied_from': mark_copy['mark_copied_from']}
            if (mark_copy and status == 'failed') else {}),
         **({'origin': origin} if (origin is not None and status == 'success') else {}),
-        **__import__('gaia_cross_match.match_rules', fromlist=['record']).record(params_meta),      # 12-28: the motion and the opt-in rules this attempt used
+        **__import__('gaia_cross_match.match_rules', fromlist=['record']).record(params_meta, work),      # 12-28: the motion and the opt-in rules this attempt used
         **({'superseded_mark': _mm} if _mm is not None else {}),      # kept through later successes AND failures (review 98)
         'params':    params_meta,
         'timestamp': datetime.datetime.now().isoformat(timespec='seconds'),
@@ -618,9 +618,9 @@ def _match_one(args):
                 _ok = False; _note['result'] = _nm; print(f"  {name}: {_nm}")
             if _ok:
                 _install_keyed(work, root_final, _kt)
-                _write_xmatch_status(root_final, 'success', params_meta, n_matched=_note['n_matched'], abs_brightness=_abr, origin=_mt.make_origin('seeded_retry', guess_from=[f'{name} (its own older solution)']))
+                _write_xmatch_status(root_final, 'success', params_meta, work=work, n_matched=_note['n_matched'], abs_brightness=_abr, origin=_mt.make_origin('seeded_retry', guess_from=[f'{name} (its own older solution)']))
             else:
-                _write_xmatch_status(root_final, 'failed', params_meta,
+                _write_xmatch_status(root_final, 'failed', params_meta, work=work,
                                      reason=f"seeded retry (12-15) failed: {_note.get('result')}", abs_brightness=_abr)
                 _keep_log(work, root_final, _kt)
             _st = json.loads(_kt['status'].read_text()); _st['seed_retry'] = _note
@@ -742,7 +742,7 @@ def _match_one(args):
                     _mf.guard_write(_kt[_w]); _kt[_w].unlink()
             with open(root / 'processing_log.txt', 'a') as _lf:
                 _lf.write(f"  match of {n} star(s) rejected: absolute brightness: {_abr['reason']}\n")
-            _write_xmatch_status(root_final, 'failed', params_meta, abs_brightness=_abr,
+            _write_xmatch_status(root_final, 'failed', params_meta, work=work, abs_brightness=_abr,
                                  reason=f"absolute brightness: {_abr['reason']}")
             _keep_log(work, root_final, _kt)
             n = 0
@@ -752,12 +752,12 @@ def _match_one(args):
             print(f"  {name}: {_nm}")
             with open(root / 'processing_log.txt', 'a') as _lf:
                 _lf.write(f"  match of {n} star(s) rejected: {_nm}\n")
-            _write_xmatch_status(root_final, 'failed', params_meta, reason=_nm)
+            _write_xmatch_status(root_final, 'failed', params_meta, work=work, reason=_nm)
             _keep_log(work, root_final, _kt)
             n = 0
         elif file_updated and n > 0:
             _install_keyed(work, root_final, _kt)
-            _write_xmatch_status(root_final, 'success', params_meta, n_matched=n, abs_brightness=_abr, origin=(_mt.make_origin('own_search', search_px=_origin_px) if _peak_seed_used is None else _mt.make_origin('second_round', search_px=_origin_px, seed_px=_peak_seed_used)))
+            _write_xmatch_status(root_final, 'success', params_meta, work=work, n_matched=n, abs_brightness=_abr, origin=(_mt.make_origin('own_search', search_px=_origin_px) if _peak_seed_used is None else _mt.make_origin('second_round', search_px=_origin_px, seed_px=_peak_seed_used)))
             if _peak_seed_used is not None:          # the success came from the second round: said in the status
                 _st = json.loads(_kt['status'].read_text()); _st['peak_seed_px'] = float(_peak_seed_used)
                 _st['peak_round'] = {'trials': PEAK_ROUND_TRIALS, 'first_pass_rejected': _peak_first_rejected}
@@ -768,7 +768,7 @@ def _match_one(args):
             for _w in ('matched', 'transformation'):
                 if _kt[_w].exists():
                     _mf.guard_write(_kt[_w]); _kt[_w].unlink()
-            _write_xmatch_status(root_final, 'failed', params_meta, rejected_candidate=_rejcand, search_refusals=_refs,
+            _write_xmatch_status(root_final, 'failed', params_meta, work=work, rejected_candidate=_rejcand, search_refusals=_refs,
                                  reason=_fail_reason(_rejcand, _refs))
             _keep_log(work, root_final, _kt)
         return name, n, None

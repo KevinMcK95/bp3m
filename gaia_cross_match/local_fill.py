@@ -21,11 +21,13 @@ Switch BP3M_XMATCH_LOCAL_FILL: 'off' (DEFAULT: nothing changes, to the last digi
 (as BP3M_XMATCH_DRIFT).  A match made with it carries 'match_motion': 'local' in its status file (the 'switches in effect' of
 that file are those of its LAST writer, which may only have added a note).  With 'on', an image that touches a proven cell and
 whose match does not carry the record counts as NOT done (redo_reason), and visit groups are looked at again (group_key):
-no field holds both kinds of match in silence.  Not redone, but named: marked images and those placed by a special search.
+no field holds both kinds of match in silence.  'match_motion_discs' says how many of the image's cells that hold stars
+without a motion were proven by which disc ('4.5 arcmin: 3, 1.5 arcmin: 1'); absent = none of its stars took a cell value.  Not redone, but named: marked images and those placed by a special search.
 DR4 only (it replaces the whole-field value, which DR3 tables do not have).  Parallax: the field value, unchanged."""
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 import numpy as np
 
@@ -46,9 +48,23 @@ def mode(env=None) -> str:
     return v
 
 
-def record() -> dict:
+NOTE = 'local_motion.txt'      # written by the matcher in the image's scratch folder; its text goes into the status file
+
+
+def leave_note(work, discs: str) -> None:
+    (Path(work) / NOTE).write_text(discs)
+
+
+def clear_note(work) -> None:
+    (Path(work) / NOTE).unlink(missing_ok=True)
+
+
+def record(work=None) -> dict:
     """What a status file of a match attempt made NOW must carry ({} with the switch off: files unchanged)."""
-    return {'match_motion': 'local'} if mode() == 'on' else {}
+    if mode() != 'on':
+        return {}
+    p = Path(work) / NOTE if work is not None else None
+    return {'match_motion': 'local', **({'match_motion_discs': p.read_text()} if p is not None and p.exists() else {})}
 
 
 def group_key(params_key: dict, field_fill) -> dict:

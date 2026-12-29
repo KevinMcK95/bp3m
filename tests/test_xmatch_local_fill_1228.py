@@ -171,3 +171,17 @@ def test_group_with_a_failed_member_is_looked_at_again(monkeypatch, tmp_path):
     assert xg.run_group_pass(fs, None, {}, lambda m: {}, LF.group_key(key, old), log=lambda *a: None) == 0
     with pytest.raises(Reached):
         xg.run_group_pass(fs, None, {}, lambda m: {}, LF.group_key(key, new), log=lambda *a: None)
+
+
+def test_the_discs_go_from_the_matcher_to_the_status_record(monkeypatch, tmp_path):
+    """Audit review 363 item 2: the note the matcher leaves in the scratch folder is in the record; without a note, or with the switch off, it is not."""
+    from gaia_cross_match import match_rules as MR
+    LF.leave_note(tmp_path, '4.5 arcmin: 3, 1.5 arcmin: 1')
+    monkeypatch.delenv(LF.ENV, raising=False); assert MR.record({'min_matches': 3}, tmp_path) == {}
+    monkeypatch.setenv(LF.ENV, 'on'); want = {'match_motion': 'local', 'match_motion_discs': '4.5 arcmin: 3, 1.5 arcmin: 1'}
+    assert MR.record({'min_matches': 3}, tmp_path) == want == MR.record({'jwst_xmatch_version': 1}, tmp_path)
+    LF.clear_note(tmp_path); LF.clear_note(tmp_path); assert MR.record({'min_matches': 3}, tmp_path) == {'match_motion': 'local'} == MR.record({'min_matches': 3})
+    import inspect, re
+    from bp3m.pipeline import cross_match as PC
+    s = inspect.getsource(PC); calls = re.findall(r"_write_xmatch_status\(root_final, '(\w+)', params_meta,( work=work)?", s)
+    assert len(calls) >= 7 and all(w or st == 'error' for st, w in calls)                      # every verdict of the worker hands its scratch folder over

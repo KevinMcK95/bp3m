@@ -639,7 +639,7 @@ def _accept(member, tmp: Path, n_new: int, params_meta: dict, note: dict, apply:
     if apply:
         _write_status(dest, {'status': 'success', 'reason': '', 'n_matched': int(n_new), 'params': params_meta,
                              'abs_brightness': abs_brightness, 'origin': origin, 'group_pass': note,
-                             **__import__('gaia_cross_match.match_rules', fromlist=['record']).record(params_meta)}, path=kf['status'])      # 12-28: the motion and rules this match used
+                             **__import__('gaia_cross_match.match_rules', fromlist=['record']).record(params_meta, tmp)}, path=kf['status'])      # 12-28: the motion and rules this match used
 
 
 def run_group_pass(folders: list, gaia_df: pd.DataFrame, match_kwargs: dict, params_meta_for,
@@ -847,7 +847,7 @@ def run_group_pass(folders: list, gaia_df: pd.DataFrame, match_kwargs: dict, par
                         _mf().guard_write(kf[w])
                         kf[w].rename(kf[w].with_name(kf[w].name.replace('.csv', _suf)))
                 _write_status(r, {'status': 'failed', 'n_matched': 0, 'params': st.get('params'),
-                                  **{k: st[k] for k in ('match_motion', 'match_rules') if st.get(k)},
+                                  **{k: st[k] for k in ('match_motion', 'match_motion_discs', 'match_rules') if st.get(k)},
                                   'reason': f"{_why} (spurious solution); visit-group completion could not re-solve it",
                                   'group_pass': note}, path=kf['status'])
                 n_changed += 1
