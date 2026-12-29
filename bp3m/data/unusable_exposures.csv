@@ -18,6 +18,24 @@ icx703crq,F850_6070,"mark_action_mt.py (12-25, Kevin decision 2)",moving-target 
 icx703csq,F850_6070,"mark_action_mt.py (12-25, Kevin decision 2)",moving-target exposure (MTFLAG=T): pointing moved 39.42 px over the exposure (limit 2.0 px)
 icx703ctq,F850_6070,"mark_action_mt.py (12-25, Kevin decision 2)",moving-target exposure (MTFLAG=T): pointing moved 33.03 px over the exposure (limit 2.0 px)
 j8c002ngq,47Tuc,"mark_action_tr2.py (12-25, Kevin decision 3)","exposure with trailed stars (named list, audit review 82; star stack m_major 2.663 px, m_minor 0.847 px)"
+j8gh08a3q,smc_gc-bologna_a,mark_action_pol2.py (12-29),polariser exposure (FILTER2=POL0V): not processed
+j8gh08a4q,smc_gc-bologna_a,mark_action_pol2.py (12-29),polariser exposure (FILTER2=POL0V): not processed
+j8gh08a6q,smc_gc-bologna_a,mark_action_pol2.py (12-29),polariser exposure (FILTER2=POL60V): not processed
+j8gh08a7q,smc_gc-bologna_a,mark_action_pol2.py (12-29),polariser exposure (FILTER2=POL60V): not processed
+j8gh08aaq,smc_gc-bologna_a,mark_action_pol2.py (12-29),polariser exposure (FILTER2=POL120V): not processed
+j8gh08abq,smc_gc-bologna_a,mark_action_pol2.py (12-29),polariser exposure (FILTER2=POL120V): not processed
+j8gh08adq,smc_gc-bologna_a,mark_action_pol2.py (12-29),polariser exposure (FILTER2=POL0V): not processed
+j8gh08aeq,smc_gc-bologna_a,mark_action_pol2.py (12-29),polariser exposure (FILTER2=POL0V): not processed
+j8gh08aiq,smc_gc-bologna_a,mark_action_pol2.py (12-29),polariser exposure (FILTER2=POL60V): not processed
+j8gh08ajq,smc_gc-bologna_a,mark_action_pol2.py (12-29),polariser exposure (FILTER2=POL60V): not processed
+j8gh08alq,smc_gc-bologna_a,mark_action_pol2.py (12-29),polariser exposure (FILTER2=POL120V): not processed
+j8gh08amq,smc_gc-bologna_a,mark_action_pol2.py (12-29),polariser exposure (FILTER2=POL120V): not processed
+j8gh08atq,smc_gc-bologna_a,mark_action_pol2.py (12-29),polariser exposure (FILTER2=POL0V): not processed
+j8gh08auq,smc_gc-bologna_a,mark_action_pol2.py (12-29),polariser exposure (FILTER2=POL0V): not processed
+j8gh08axq,smc_gc-bologna_a,mark_action_pol2.py (12-29),polariser exposure (FILTER2=POL60V): not processed
+j8gh08ayq,smc_gc-bologna_a,mark_action_pol2.py (12-29),polariser exposure (FILTER2=POL60V): not processed
+j8gh08b1q,smc_gc-bologna_a,mark_action_pol2.py (12-29),polariser exposure (FILTER2=POL120V): not processed
+j8gh08b3q,smc_gc-bologna_a,mark_action_pol2.py (12-29),polariser exposure (FILTER2=POL120V): not processed
 j8o813grq,ngc_0891-tt2009_30,mark_action_pol.py (12-28),polariser exposure (FILTER2=POL0V): not processed
 j8o813gwq,ngc_0891-tt2009_30,mark_action_pol.py (12-28),polariser exposure (FILTER2=POL60V): not processed
 j8o813hjq,ngc_0891-tt2009_30,mark_action_pol.py (12-28),polariser exposure (FILTER2=POL120V): not processed

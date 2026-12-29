@@ -48,4 +48,4 @@ def test_a_missing_list_is_an_error_and_a_polariser_record_is_an_exposure_mark(t
 
 
 def test_the_shipped_list_reads():
-    MK._LISTED.clear(); assert MK.listed('jept05d9q') and MK.listed('j8o813grq') and MK.listed('j8zzzzzzq') is None and len(MK._LISTED[str(MK.LIST)]) == 41
+    MK._LISTED.clear(); assert MK.listed('jept05d9q') and MK.listed('j8o813grq') and MK.listed('j8gh08a3q') and MK.listed('j8zzzzzzq') is None and len(MK._LISTED[str(MK.LIST)]) == 59
