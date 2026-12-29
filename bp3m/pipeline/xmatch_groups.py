@@ -639,7 +639,7 @@ def _accept(member, tmp: Path, n_new: int, params_meta: dict, note: dict, apply:
     if apply:
         _write_status(dest, {'status': 'success', 'reason': '', 'n_matched': int(n_new), 'params': params_meta,
                              'abs_brightness': abs_brightness, 'origin': origin, 'group_pass': note,
-                             **__import__('gaia_cross_match.match_rules', fromlist=['record']).record()}, path=kf['status'])      # 12-28: the motion and rules this match used
+                             **__import__('gaia_cross_match.match_rules', fromlist=['record']).record(params_meta)}, path=kf['status'])      # 12-28: the motion and rules this match used
 
 
 def run_group_pass(folders: list, gaia_df: pd.DataFrame, match_kwargs: dict, params_meta_for,

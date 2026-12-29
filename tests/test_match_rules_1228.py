@@ -26,9 +26,22 @@ def test_gate_limit_is_what_random_pairs_reach_once_in_a_thousand():
 def test_record_only_when_used(monkeypatch):
     for k in (MR.ERR_ENV, MR.GATE_ENV, MR.TIER_ENV, 'BP3M_XMATCH_LOCAL_FILL'):
         monkeypatch.delenv(k, raising=False)
-    assert MR.record() == {}
+    assert MR.record({}) == {}
     monkeypatch.setenv(MR.GATE_ENV, 'on'); monkeypatch.setenv('BP3M_XMATCH_LOCAL_FILL', 'on')
-    assert MR.record() == {'match_motion': 'local', 'match_rules': {MR.ERR_ENV: 'off', MR.GATE_ENV: 'on', MR.TIER_ENV: 'off'}}
+    assert MR.record({'min_matches': 3}) == {'match_motion': 'local', 'match_rules': {MR.ERR_ENV: 'off', MR.GATE_ENV: 'on', MR.TIER_ENV: 'off'}}
+
+
+def test_a_jwst_status_file_does_not_claim_rules_it_ignored(monkeypatch, tmp_path):
+    """Audit review 355 item 2, through the real writer and the real params sets of both telescopes."""
+    import json
+    from bp3m.pipeline import cross_match as PC
+    monkeypatch.setenv(MR.ERR_ENV, '1.0'); monkeypatch.setenv(MR.GATE_ENV, 'on'); monkeypatch.setenv(MR.TIER_ENV, 'on')
+    got = {}
+    for tel in ('HST', 'JWST'):
+        d = tmp_path / tel; d.mkdir(); p = PC.telescope_params(tel, verbose=False)[0]
+        PC._write_xmatch_status(d, 'failed', p, reason='x')
+        got[tel] = json.loads(next(d.glob('xmatch_status_*.json')).read_text())
+    assert got['HST']['match_rules'] == {MR.ERR_ENV: '1', MR.GATE_ENV: 'on', MR.TIER_ENV: 'on'} and 'match_rules' not in got['JWST']
 
 
 def test_hst_only_in_the_matcher():

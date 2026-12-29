@@ -68,8 +68,11 @@ def effective(name):
     return lambda env: 'on' if _switch(name, env) else 'off'
 
 
-def record() -> dict:
-    """What a status file of a match attempt made NOW must carry: the rules and the motion used ({} with all switches off)."""
+def record(params_meta: "dict | None") -> dict:
+    """What a status file of a match attempt made NOW must carry: the rules and the motion used ({} with all switches off).
+    params_meta = the image's match params: a JWST set ('jwst_xmatch_version') ignores the three rules, so none is recorded."""
     from gaia_cross_match import local_fill
+    if 'jwst_xmatch_version' in (params_meta or {}):
+        return local_fill.record()
     r = {k: effective(k)(os.environ) for k in (ERR_ENV, GATE_ENV, TIER_ENV)}
     return {**local_fill.record(), **({'match_rules': r} if any(v != 'off' for v in r.values()) else {})}
