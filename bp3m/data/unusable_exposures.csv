@@ -1,0 +1,42 @@
+image,marked_in,marked_by,reason
+ibtp07f5q,ngc_3351,"mark_action_mt.py (12-25, Kevin decision 2)",moving-target exposure (MTFLAG=T): the pointing track has a span of 2.326 px over the exposure (limit 2.0 px)
+ibtp07f7q,ngc_3351,"mark_action_mt.py (12-25, Kevin decision 2)",moving-target exposure (MTFLAG=T): the pointing track has a span of 2.917 px over the exposure (limit 2.0 px)
+ibtp07f9q,ngc_3351,"mark_action_mt.py (12-25, Kevin decision 2)",moving-target exposure (MTFLAG=T): the pointing track has a span of 2.247 px over the exposure (limit 2.0 px)
+ibz135ugq,NGC_6093_M_80,"mark_action_mt.py (12-25, Kevin decision 2)",moving-target exposure (MTFLAG=T): the pointing track has a span of 2.359 px over the exposure (limit 2.0 px)
+ibz135uhq,NGC_6093_M_80,"mark_action_mt.py (12-25, Kevin decision 2)",moving-target exposure (MTFLAG=T): the pointing track has a span of 4.004 px over the exposure (limit 2.0 px)
+ibz135uiq,NGC_6093_M_80,"mark_action_mt.py (12-25, Kevin decision 2)",moving-target exposure (MTFLAG=T): the pointing track has a span of 3.506 px over the exposure (limit 2.0 px)
+icx703c0q,F850_6070,"mark_action_mt.py (12-25, Kevin decision 2)",moving-target exposure (MTFLAG=T): pointing moved 52.2 px over the exposure (limit 2.0 px)
+icx703c1q,F850_6070,"mark_action_mt.py (12-25, Kevin decision 2)",moving-target exposure (MTFLAG=T): pointing moved 55.38 px over the exposure (limit 2.0 px)
+icx703c3q,F850_6070,"mark_action_mt.py (12-25, Kevin decision 2)",moving-target exposure (MTFLAG=T): pointing moved 57.84 px over the exposure (limit 2.0 px)
+icx703c4q,F850_6070,"mark_action_mt.py (12-25, Kevin decision 2)",moving-target exposure (MTFLAG=T): pointing moved 59.45 px over the exposure (limit 2.0 px)
+icx703c5q,F850_6070,"mark_action_mt.py (12-25, Kevin decision 2)",moving-target exposure (MTFLAG=T): pointing moved 59.93 px over the exposure (limit 2.0 px)
+icx703c6q,F850_6070,"mark_action_mt.py (12-25, Kevin decision 2)",moving-target exposure (MTFLAG=T): pointing moved 59.33 px over the exposure (limit 2.0 px)
+icx703coq,F850_6070,"mark_action_mt.py (12-25, Kevin decision 2)",moving-target exposure (MTFLAG=T): pointing moved 57.54 px over the exposure (limit 2.0 px)
+icx703cpq,F850_6070,"mark_action_mt.py (12-25, Kevin decision 2)",moving-target exposure (MTFLAG=T): pointing moved 54.57 px over the exposure (limit 2.0 px)
+icx703cqq,F850_6070,"mark_action_mt.py (12-25, Kevin decision 2)",moving-target exposure (MTFLAG=T): pointing moved 50.27 px over the exposure (limit 2.0 px)
+icx703crq,F850_6070,"mark_action_mt.py (12-25, Kevin decision 2)",moving-target exposure (MTFLAG=T): pointing moved 45.42 px over the exposure (limit 2.0 px)
+icx703csq,F850_6070,"mark_action_mt.py (12-25, Kevin decision 2)",moving-target exposure (MTFLAG=T): pointing moved 39.42 px over the exposure (limit 2.0 px)
+icx703ctq,F850_6070,"mark_action_mt.py (12-25, Kevin decision 2)",moving-target exposure (MTFLAG=T): pointing moved 33.03 px over the exposure (limit 2.0 px)
+j8c002ngq,47Tuc,"mark_action_tr2.py (12-25, Kevin decision 3)","exposure with trailed stars (named list, audit review 82; star stack m_major 2.663 px, m_minor 0.847 px)"
+j8o813grq,ngc_0891-tt2009_30,mark_action_pol.py (12-28),polariser exposure (FILTER2=POL0V): not processed
+j8o813gwq,ngc_0891-tt2009_30,mark_action_pol.py (12-28),polariser exposure (FILTER2=POL60V): not processed
+j8o813hjq,ngc_0891-tt2009_30,mark_action_pol.py (12-28),polariser exposure (FILTER2=POL120V): not processed
+j94rd3asq,47Tuc,"mark_action_tr2.py (12-25, Kevin decision 3)","exposure with trailed stars (named list, audit review 82; star stack m_major 3.451 px, m_minor 0.849 px)"
+j94rd3awq,47Tuc,"mark_action_tr2.py (12-25, Kevin decision 3)","exposure with trailed stars (named list, audit review 82; star stack m_major 1.664 px, m_minor 1.08 px)"
+j9d610chq,NGC_6273_M_19,"mark_action_tr2.py (12-25, Kevin decision 3)","exposure with trailed stars (named list, audit review 82; star stack m_major 7.704 px, m_minor 0.89 px)"
+j9l920wtq,NGC_6496,"mark_action_tr2.py (12-25, Kevin decision 3)","exposure with trailed stars (named list, audit review 80; star stack m_major 6.082 px, m_minor 0.736 px)"
+j9v8w1haq,47Tuc,"mark_action_tr2.py (12-25, Kevin decision 3)","exposure with trailed stars (named list, audit review 80; star stack m_major 4.006 px, m_minor 1.001 px)"
+j9v8w1hoq,47Tuc,"mark_action_tr2.py (12-25, Kevin decision 3)","exposure with trailed stars (named list, audit review 82; star stack m_major 1.795 px, m_minor 0.983 px)"
+je4n79i3q,And_XX,"mark_action_tr2.py (12-25, Kevin decision 3)","exposure with trailed stars (named list, audit review 80; star stack m_major 3.059 px, m_minor 1.285 px)"
+jeau16zrq,NGC_288,"mark_action_tr2.py (12-25, Kevin decision 3)","exposure with trailed stars (named list, audit review 80; star stack m_major 8.861 px, m_minor 1.003 px)"
+jept05d9q,M31,"mark_action_tr2.py (12-25, Kevin decision 3)","exposure with trailed stars (named list, audit review 80; star stack m_major 4.306 px, m_minor 0.987 px)"
+jept18jfq,M31,"mark_action_tr2.py (12-25, Kevin decision 3)","exposure with trailed stars (named list, audit review 82; star stack m_major 2.234 px, m_minor 1.074 px)"
+jez2xtj5q,ngc_3621,"mark_action_tr2.py (12-25, Kevin decision 3)","exposure with trailed stars (named list, audit review 80; star stack m_major 7.912 px, m_minor 2.143 px)"
+jfcp23q5q,WLM,"mark_action_tr2.py (12-25, Kevin decision 3)","exposure with trailed stars (named list, audit review 80; star stack m_major 3.643 px, m_minor 1.756 px)"
+jfcp40p7q,NGC_6822,"mark_action_tr2.py (12-25, Kevin decision 3)","exposure with trailed stars (named list, audit review 80; star stack m_major 9.477 px, m_minor 3.208 px)"
+jfcpb6wfq,IC_1613,"mark_action_tr2.py (12-25, Kevin decision 3)","exposure with trailed stars (named list, audit review 80; star stack m_major 6.399 px, m_minor 2.197 px)"
+jfcpbrdpq,NGC_6822,"mark_action_tr2.py (12-25, Kevin decision 3)","exposure with trailed stars (named list, audit review 80; star stack m_major 2.939 px, m_minor 1.563 px)"
+jfcpc0l5q,NGC_6822,"mark_action_tr2.py (12-25, Kevin decision 3)","exposure with trailed stars (named list, audit review 80; star stack m_major 4.624 px, m_minor 2.585 px)"
+jfhl08kfq,legacy_bulge_01,"mark_action_tr2.py (12-25, Kevin decision 3)","exposure with trailed stars (named list, audit review 80; star stack m_major 12.501 px, m_minor 2.533 px)"
+jfhl09ctq,legacy_bulge_01,"mark_action_tr2.py (12-25, Kevin decision 3)","exposure with trailed stars (named list, audit review 80; star stack m_major 8.357 px, m_minor 4.341 px)"
+jfhl0ssjq,legacy_bulge_03,"mark_action_tr2.py (12-25, Kevin decision 3)","exposure with trailed stars (named list, audit review 80; star stack m_major 6.637 px, m_minor 3.413 px)"

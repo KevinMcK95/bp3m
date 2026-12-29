@@ -13,12 +13,19 @@ entry, written by a marking tool after a decision.  There are TWO KINDS (review 
              marked shift (when the mark stores one: 'marked_shift') is refused; a failed new attempt does not erase
              the mark; an accepted new solution keeps the old mark inside its status ('superseded_mark').
 
+An EXPOSURE that is in several fields has a folder in each, and a mark lives in one of them.  So every exposure mark is also
+written into ONE list, data/unusable_exposures.csv (12-28, audit review 356 item 2): an exposure of that list counts as
+marked in every field, whatever its own status files say.  Lifting a mark = the restore tool AND the line of the list.
+
 The kind is explicit ('mark_kind') or derived from the record the marking tool wrote; an unknown kind is an ERROR."""
+import csv
 import json
 from pathlib import Path
 
 KINDS = ('exposure', 'match')
 NEAR_PX = 5.0
+LIST = Path(__file__).resolve().parent / 'data' / 'unusable_exposures.csv'
+_LISTED = {}          # path of the list -> {image: record}
 
 
 def _read(p):
@@ -40,12 +47,12 @@ def kind_of(st: dict) -> str:
         if k not in KINDS:
             raise ValueError(f"mark kind {k!r}: must be one of {KINDS}")
         return k
-    if isinstance(st.get('moving_target'), dict) or isinstance(st.get('trailed_stars'), dict):
-        return 'exposure'                      # mark_action_mt*.py / mark_action_tr*.py
+    if isinstance(st.get('moving_target'), dict) or isinstance(st.get('trailed_stars'), dict) or isinstance(st.get('polariser'), dict):
+        return 'exposure'                      # mark_action_mt*.py / mark_action_tr*.py / mark_action_pol.py
     if str(st.get('marked_by', '')).startswith('mark_action.py') and isinstance(st.get('abs_brightness'), dict):
         return 'match'                         # the spike matches of the brightness gate (GATE296/mark_action.py)
     raise ValueError(f"mark by {st.get('marked_by')!r}: its kind (exposure / match) is neither stated ('mark_kind') nor "
-                     f"told by a moving_target / trailed_stars / abs_brightness record; refusing to guess")
+                     f"told by a moving_target / trailed_stars / polariser / abs_brightness record; refusing to guess")
 
 
 def _rec(p: Path, st: dict) -> dict:
@@ -66,14 +73,35 @@ def marks(img_dir) -> tuple:
     return out, unread
 
 
+def listed(image: str) -> "dict | None":
+    """The record of an exposure on the list of unusable exposures, or None.  A missing list or one without its columns is an error."""
+    k = str(LIST)
+    if k not in _LISTED:
+        with open(LIST, newline='') as f:
+            _LISTED[k] = {r['image']: {'status_file': LIST.name, 'kind': 'exposure', 'marked_by': r['marked_by'],
+                                       'reason': f"{r['reason']} (marked in {r['marked_in']})", 'shift': None} for r in csv.DictReader(f)}
+    return _LISTED[k].get(str(image))
+
+
+def copies(data_root, image: str, telescope: str = 'HST') -> list:
+    """[(field, image folder, its own exposure mark or None)] of every field folder that holds the exposure: what a marking
+    tool must show before it marks one of them."""
+    out = []
+    for f in sorted(p for p in Path(data_root).iterdir() if p.is_dir()):
+        d = f / telescope / 'mastDownload' / telescope / str(image)
+        if d.is_dir():
+            out.append((f.name, d, next((r for r in marks(d)[0] if r['kind'] == 'exposure'), None)))
+    return out
+
+
 def exposure_mark(img_dir):
-    return next((r for r in marks(img_dir)[0] if r['kind'] == 'exposure'), None)
+    return marked_record(img_dir)[0]
 
 
 def marked_record(img_dir) -> tuple:
     """(the EXPOSURE mark of the image or None, [unreadable status files]): the mark that blocks the image under any key."""
     m, unread = marks(img_dir)
-    return next((r for r in m if r['kind'] == 'exposure'), None), unread
+    return next((r for r in m if r['kind'] == 'exposure'), None) or listed(Path(img_dir).name), unread
 
 
 def is_marked(img_dir) -> bool:
@@ -150,5 +178,7 @@ def lifted_copy(img_dir, status: dict) -> bool:
     (audit review 96 item 1: before, it was read as 'previously failed' and the image stayed failed under that key)."""
     src = (status or {}).get('mark_copied_from')
     if not src:
+        return False
+    if listed(Path(img_dir).name) is not None:
         return False
     return not _is_mark(_read(Path(img_dir) / str(src)))
