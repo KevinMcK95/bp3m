@@ -627,6 +627,14 @@ def _restrict_images(names, imgs, restrict_filters, restrict_instdet, restrict_i
     return out
 
 
+def split_missing_v1_images(missing, left_out):
+    """The v1 image names absent from this fit, as (left out on purpose, not explained).  left_out: exposure names taken out by
+    --exclude_images / --restrict_*; a chip name (_hi / _lo) belongs to its exposure.  Audit review 429 item 4 (12-29)."""
+    base = {n: (n[:-3] if n.endswith(('_hi', '_lo')) else n) for n in missing}
+    out = {(x[:-3] if x.endswith(('_hi', '_lo')) else x) for x in (left_out or ())}
+    return sorted(n for n in missing if base[n] in out), sorted(n for n in missing if base[n] not in out)
+
+
 # ── Joint population solve ────────────────────────────────────────────────────
 
 def inherit_hst_settings(v1_cfg, pos_corr_model, upstream='BP3M_results'):
@@ -2991,8 +2999,13 @@ def run_pop_fit(
                     base = n[:-3] if n.endswith(('_hi', '_lo')) else n
                     v1_bases.add(base)
                 image_names = [n for n in image_names if n in v1_bases]
+            _before = list(image_names)
             image_names = _restrict_images(image_names, imgs, restrict_filters, restrict_instdet, restrict_images,
                                            _EXCLUDE_IMAGES)
+            _left_out = set(_before) - set(image_names)      # on purpose: checked against the v1 image set below
+            if _EXCLUDE_IMAGES:
+                print("  exclude_images: the alignment (r and its covariance) is the v1 fit's, in which these exposures took part: "
+                      "this fit is not independent of them")
             if not image_names:
                 raise RuntimeError(
                     "No images remain after filtering to v1 image set."
@@ -3015,6 +3028,8 @@ def run_pop_fit(
             require_image_telescopes(imgs, telescopes_of_image_names(v1_image_names))
             _v1_gone = sorted({(n[:-3] if n.endswith(('_hi', '_lo')) else n) for n in (v1_image_names or [])
                                if n.split('_')[0] not in ('euclid', 'cfht', 'lsst', 'delve')} - set(image_names))
+            if _EXCLUDE_IMAGES:      # left out on purpose: not 'not loaded'
+                _v1_gone = split_missing_v1_images(_v1_gone, _left_out)[1]
             if _v1_gone:
                 print(f"  WARNING: pop fit: {len(_v1_gone)} image(s) of the v1 run are not loaded now (e.g. {_v1_gone[:3]})")
 
@@ -3097,7 +3112,14 @@ def run_pop_fit(
             # 11-28 (audit F4): an image the alignment solved but the pop fit cannot load means its inputs changed since
             # the alignment (the pop fit would then solve another problem).  Hard error unless images were dropped on
             # purpose (--restrict_filters / --restrict_instdet / --restrict_images).
-            if restrict_filters or restrict_instdet or restrict_images:
+            # --exclude_images: only the names left out are explained, any other missing image stays an error (12-29).
+            if _EXCLUDE_IMAGES and data_source != 'master_v2':
+                _purpose, _unexplained = split_missing_v1_images(missing, _left_out)
+                if _unexplained:
+                    raise SystemExit(f"pop fit: {len(_unexplained)} v1 images missing from the loaded data and not left out by an option: "
+                                     f"{_unexplained[:5]} ... (inputs changed since the alignment {bp3m_dir.name}: re-align)")
+                print(f"  {len(_purpose)} v1 images not in this pop fit (left out on purpose): {_purpose[:5]} ...")
+            elif restrict_filters or restrict_instdet or restrict_images:
                 print(f"  {len(missing)} v1 images not in this pop fit (restricted on purpose): {sorted(missing)[:5]} ...")
             else:
                 raise SystemExit(f"pop fit: {len(missing)} v1 images missing from the loaded data: {sorted(missing)[:5]} ... "
@@ -4918,6 +4940,7 @@ def run_pop_fit(
     with open(output_pfr / 'run_config.json', 'w') as _f:
         json.dump({
             # 12-27 (audit review 238 item 3): v1 images that were not loaded in this run (a printed line is lost)
+            'exclude_images': sorted(_EXCLUDE_IMAGES) if _EXCLUDE_IMAGES else None,
             'v1_images_not_loaded': list(locals().get('_v1_gone') or []), 'n_v1_images_not_loaded': len(locals().get('_v1_gone') or []),
             'poly_order': poly_order, 'n_r_per_image': solver.N_R,
             'n_images': len(image_names),
@@ -5484,7 +5507,8 @@ def main(argv=None):
                              '(free per-band position offset; 2026-10-06)')
     parser.add_argument('--exclude_images', type=str, default=None,
                         help='text file, one exposure name (obs id) per line: they are left out of the fit, on the '
-                             'v1 and on the v2 data path (epoch / program subset tests, 2026-10-06; v1 since 12-29)')
+                             'v1 and on the v2 data path (epoch / program subset tests, 2026-10-06; v1 since 12-29).  The alignment '
+                             'stays the source run\'s, in which they took part: the fit is not independent of them')
     parser.add_argument('--position_overrides', type=str, default=None,
                         help='parquet of model-based centres (egsf_fwd: obs_id, idx, x_fit, y_fit, cov_*_px) replacing the '
                              'pypass positions of those catalogue rows when the v2 master data are loaded (2026-10-04)')
