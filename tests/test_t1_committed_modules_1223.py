@@ -68,6 +68,18 @@ def test_fast_pairwise_zps_identical_to_reference(seed, monkeypatch):
     assert len(slow) >= 2                                          # the comparison is not vacuous
 
 
+@pytest.mark.parametrize('block', [1, 50, 700, 10 ** 9])
+@pytest.mark.parametrize('seed', range(6))
+def test_pairwise_zps_do_not_depend_on_the_block_size(seed, block, monkeypatch):
+    """12-29: the pairs are made in blocks of images; one image per block, some, or all at once give the same dict, bit for bit."""
+    from gaia_cross_match import validator as V
+    monkeypatch.delenv('BP3M_XMV_FAST_PAIRS', raising=False); monkeypatch.setattr(V, 'PAIRS_PER_BLOCK', block)
+    g = _group(np.random.default_rng(100 + seed), n_img=9, n_src=300, dup=seed % 2 == 0, nan=seed % 3 != 0)
+    slow, fast = V._compute_pairwise_zps_slow(g), V.compute_pairwise_zps(g)
+    assert len(slow) >= 20 and list(fast.items()) == list(slow.items())
+    assert all(np.float64(fast[k][0]).tobytes() == np.float64(slow[k][0]).tobytes() for k in slow)
+
+
 def test_fast_pairwise_zps_fallback_and_switch(monkeypatch, capsys):
     from gaia_cross_match import validator as V
     g = _group(np.random.default_rng(0), 4, 100, int_ids=False)

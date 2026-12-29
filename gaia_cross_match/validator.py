@@ -203,6 +203,9 @@ def _compute_pairwise_zps_slow(group):
     return result
 
 
+PAIRS_PER_BLOCK = 30_000_000       # star pairs held at a time by compute_pairwise_zps (about 1.5 GB)
+
+
 def compute_pairwise_zps(group):
     """12-19 ps3v: the same dict as _compute_pairwise_zps_slow (same keys, same insertion order, bit-identical zp floats and n_shared),
     without its O(N^2) pandas merges over every image pair of a filter (COSMOS F850LP ~1,900 images = 1.8 M merges, hours single-
@@ -235,31 +238,41 @@ def compute_pairwise_zps(group):
     st = np.flatnonzero(np.r_[True, sid[1:] != sid[:-1]])
     cnt = np.diff(np.r_[st, len(sid)])
     N = len(names)
-    keys, diffs = [], []
-    for k in np.unique(cnt[cnt >= 2]):
-        s0 = st[cnt == k]
-        tu, tv = np.triu_indices(int(k), 1)
-        for b in range(0, len(s0), max(1, 2_000_000 // len(tu))):       # bounded temporaries
-            sb = s0[b:b + max(1, 2_000_000 // len(tu))]
-            u = (sb[:, None] + tu[None, :]).ravel(); v = (sb[:, None] + tv[None, :]).ravel()
-            keep = img[u] != img[v]                  # img ascending within a source: img[u] < img[v] here
-            u, v = u[keep], v[keep]
-            keys.append(img[u] * N + img[v]); diffs.append(mag[u] - mag[v])
-    if not keys:
-        return result
-    keys = np.concatenate(keys); diffs = np.concatenate(diffs)
-    o = np.argsort(keys, kind='stable')
-    keys, diffs = keys[o], diffs[o]
-    ks = np.flatnonzero(np.r_[True, keys[1:] != keys[:-1]])
-    ke = np.r_[ks[1:], len(keys)]
-    for s, e in zip(ks, ke):
-        n_ok = int(e - s)
-        if n_ok >= 3:
-            i, j = divmod(int(keys[s]), N)
-            a, b = names[i], names[j]
-            zp = float(np.median(diffs[s:e]))
-            result[(a, b)] = ( zp, n_ok)
-            result[(b, a)] = (-zp, n_ok)
+    # 12-29: in blocks of first images, so that at most PAIRS_PER_BLOCK star pairs (or one image's) are in memory at a time; before,
+    # all pairs of a filter were (568 million for NGC_6121 F467M, > 26 GB).  Row u pairs with every later row of its source.
+    later = np.repeat(st + cnt, cnt) - np.arange(len(sid)) - 1
+    per_img = np.bincount(img, weights=later, minlength=N)
+    block = np.zeros(N, np.int64); b = 0; tot = 0.0
+    for k in range(N):
+        if tot and tot + per_img[k] > PAIRS_PER_BLOCK:
+            b += 1; tot = 0.0
+        block[k] = b; tot += per_img[k]
+    ub = block[img]
+    rows = np.argsort(ub, kind='stable'); lim = np.searchsorted(ub[rows], np.arange(b + 2))
+    for k in range(b + 1):
+        u0 = rows[lim[k]:lim[k + 1]]; u0 = u0[later[u0] > 0]
+        if not len(u0):
+            continue
+        m = later[u0]; u = np.repeat(u0, m)
+        v = u + 1 + np.arange(len(u)) - np.repeat(np.cumsum(m) - m, m)
+        keep = img[u] != img[v]                      # img ascending within a source: img[u] < img[v] here
+        u, v = u[keep], v[keep]
+        if not len(u):
+            continue
+        keys = img[u] * N + img[v]; diffs = mag[u] - mag[v]
+        del u, v, keep
+        o = np.argsort(keys, kind='stable')
+        keys = keys[o]; diffs = diffs[o]
+        ks = np.flatnonzero(np.r_[True, keys[1:] != keys[:-1]])
+        ke = np.r_[ks[1:], len(keys)]
+        for s, e in zip(ks, ke):
+            n_ok = int(e - s)
+            if n_ok >= 3:
+                i, j = divmod(int(keys[s]), N)
+                a, c = names[i], names[j]
+                zp = float(np.median(diffs[s:e]))
+                result[(a, c)] = ( zp, n_ok)
+                result[(c, a)] = (-zp, n_ok)
     return result
 
 
