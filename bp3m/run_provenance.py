@@ -62,6 +62,7 @@ OTHER_ENV = frozenset((
     'BP3M_SCHUR_PAIR_MAJOR', 'BP3M_REQUIRE_CACHED', 'BP3M_GAIA_SYNC', 'BP3M_GAIA_SYNC_TIMEOUT', 'BP3M_XMATCH_RETRY_FAILED',
     'BP3M_POPFIT_OUT_TAG', 'BP3M_PERSPECTIVE_CHECK', 'BP3M_EUCLID_SATFRAG_LOG', 'BP3M_EV2_FARLINK_DIAG',
     'BP3M_GAIAHUB_ROOT', 'BP3M_GAIA_KPOS_NONE_TEST',
+    'BP3M_INDV_ALLOWED',            # 12-29: file of the images a run may fit one by one (a lock; changes no result)
     'BP3M_READMIT_DOMAIN',          # 11-28 (E2): the re-admitted-row domain cut is unconditional; the switch is a no-op now
 ))
 # 12-24 (Kevin, items 1 and 2 of the audit list): solver switches with a DEFAULT that matters.  The defaults live here, in
@@ -254,6 +255,28 @@ def recorded_other(cfg) -> dict:
 
 _CLASSES = (('result_affecting', ALIGN_ENV), ('managed', MANAGED_ENV), ('stage', STAGE_ENV), ('other', OTHER_ENV),
             ('match_and_stop', MATCH_STOP_ENV))
+
+
+def check_indv_allowed(names, environ=None) -> None:
+    """BP3M_INDV_ALLOWED=<file, one image name per line>: stop with an error, before the first single-image fit, when an image
+    that is not in the file is about to be fitted (a refit of named images must not touch the other fits of the field).
+    Unset: no check.  A missing or empty file is an error."""
+    env = os.environ if environ is None else environ
+    path = str(env.get('BP3M_INDV_ALLOWED', '') or '').strip()
+    if not path:
+        return
+    try:
+        with open(path) as f:
+            allowed = {ln.strip() for ln in f if ln.strip()}
+    except OSError as exc:
+        raise SystemExit(f"BP3M_INDV_ALLOWED: {path} cannot be read ({exc}); no fit was started")
+    if not allowed:
+        raise SystemExit(f"BP3M_INDV_ALLOWED: {path} holds no image name; no fit was started")
+    extra = sorted(set(names) - allowed)
+    if extra:
+        raise SystemExit(f"BP3M_INDV_ALLOWED: {len(extra)} of the {len(set(names))} image(s) to be fitted are not in {path}: "
+                         f"{', '.join(extra[:10])}{' ...' if len(extra) > 10 else ''}; no fit was started")
+    print(f"  BP3M_INDV_ALLOWED: all {len(set(names))} image(s) to be fitted are among the {len(allowed)} allowed")
 
 
 def env_record(environ=None) -> dict:

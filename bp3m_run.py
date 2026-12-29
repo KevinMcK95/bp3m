@@ -2835,8 +2835,10 @@ def main():
                            for _k, _v in _want_params.items())
 
             _n_all = len(_indv_names)
+            _cached = [] if args.force_indv_refit else [n for n in _indv_names if _indv_cached(n)]
+            # 12-29 (audit review 373 item 4): before the first fit and before any export is written
+            __import__('bp3m.run_provenance', fromlist=['check_indv_allowed']).check_indv_allowed([n for n in _indv_names if n not in set(_cached)])
             if not args.force_indv_refit:
-                _cached = [n for n in _indv_names if _indv_cached(n)]
                 _indv_names = [n for n in _indv_names if n not in set(_cached)]
                 if _cached:
                     print(f"  {len(_cached)}/{_n_all} images cached "
