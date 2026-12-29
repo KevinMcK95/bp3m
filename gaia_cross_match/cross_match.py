@@ -1695,7 +1695,7 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
         if _fill.get('cells'):
             from gaia_cross_match import local_fill as _lf
             _fill = _lf.for_rows(gaia_df, _fill)
-            print(f"  local motion ({_lf.ENV}=on): {_fill['n_local']} of {_fill['n_no_motion']} rows without a motion take their sky cell's value")
+            print(f"  local motion ({_lf.ENV}=on): {_fill['n_local']} of {_fill['n_no_motion']} rows without a motion take their sky cell's value (cells by disc: {_fill['discs']})")
         ra_prop, dec_prop, Ct = propagate_gaia_with_cov(
             gaia_df, params['obs_epoch_mjd'], zero_pm=zero_pm, tele_xyz=params.get('tele_xyz'),
             fill_pm_plx=_fill)

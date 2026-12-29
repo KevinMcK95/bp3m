@@ -10,6 +10,11 @@ wrong by up to ~10 mas/yr: 1 to 2 px in 2002 images.  Rule L2:
   area     disc of 4.5 arcmin about the cell centre; with < 100 rows 9, then 18 arcmin; still < 100: the field value stays
   choice   the mode of these rows (field_typical_astrometry) replaces the field value only where the rows PROVE it:
            N(< 1 mas/yr of the new) - N(< 1 mas/yr of the old) > 5 sqrt(sum of both) and the two are > 0.5 mas/yr apart
+  small    where that proves nothing: the same test with the disc of 1.5, then 3 arcmin (>= 100 rows): a small cluster on a
+           rich field is averaged away at 4.5 arcmin (Lynga_7; audit reviews 360, 361).  NO larger disc after a failure: it
+           reaches a neighbour (cells beside Terzan_5) or finds chance clumps (NGC_3109)
+  table    the Gaia table the run has loaded (model-corrected), rows outside the model's domain included: in a cluster's core
+           nearly all rows are outside, and without them its value is not proven
   star     a star without a motion takes the value (and width) of its own cell, every other star the field value
 
 Switch BP3M_XMATCH_LOCAL_FILL: 'off' (DEFAULT: nothing changes, to the last digit) | 'on'.  It is NOT part of the match key
@@ -27,6 +32,7 @@ import numpy as np
 ENV = 'BP3M_XMATCH_LOCAL_FILL'
 CELL_DEG = 3 / 60.
 RADII_ARCMIN = (4.5, 9., 18.)
+SMALL_ARCMIN = (1.5, 3.)   # tried only where RADII_ARCMIN prove nothing
 MIN_ROWS = 100
 MAX_ERR = 0.5          # mas/yr
 MIN_APART = 0.5        # mas/yr
@@ -93,7 +99,7 @@ def cells_of_discs(discs) -> list:
 
 
 def cell_values(gaia_df, field_fill: dict, cells) -> dict:
-    """{(j, k): (pmra, pmdec, pm_sig)} of the cells whose rows prove another value than the field's.  gaia_df = the WHOLE field."""
+    """{(j, k): (pmra, pmdec, pm_sig, radius of the disc that proved it in arcmin)} of the cells whose rows prove another value than the field's.  gaia_df = the WHOLE field."""
     from bp3m.astro_utils import field_typical_astrometry
     a, b = gaia_df['pmra'].to_numpy(float), gaia_df['pmdec'].to_numpy(float)
     ok = np.isfinite(a) & np.isfinite(b) & (gaia_df['pmra_error'].to_numpy(float) < MAX_ERR) & (gaia_df['pmdec_error'].to_numpy(float) < MAX_ERR)
@@ -104,17 +110,17 @@ def cell_values(gaia_df, field_fill: dict, cells) -> dict:
         d0 = (j + .5) * CELL_DEG; r0 = (k + .5) * CELL_DEG / np.cos(np.radians(d0))
         lo, hi = np.searchsorted(dec, [d0 - RADII_ARCMIN[-1] / 60. - 1e-9, d0 + RADII_ARCMIN[-1] / 60. + 1e-9])
         s = np.hypot(((ra[lo:hi] - r0 + 180) % 360 - 180) * np.cos(np.radians(d0)), dec[lo:hi] - d0) * 60
-        for R in RADII_ARCMIN:
-            q = s < R
-            if q.sum() >= MIN_ROWS:
-                break
-        else:
+        enough = [R for R in RADII_ARCMIN if (s < R).sum() >= MIN_ROWS][:1]
+        if not enough:
             continue
-        x, y = a[lo:hi][q], b[lo:hi][q]
-        m = field_typical_astrometry(x, y)
-        n_new = int((np.hypot(x - m['pmra'], y - m['pmdec']) < 1).sum()); n_old = int((np.hypot(x - f[0], y - f[1]) < 1).sum())
-        if n_new - n_old > 5 * np.sqrt(n_new + n_old) and np.hypot(m['pmra'] - f[0], m['pmdec'] - f[1]) > MIN_APART:
-            out[(j, k)] = (float(m['pmra']), float(m['pmdec']), float(m['pm_sig']))
+        for R in enough + [R for R in SMALL_ARCMIN if (s < R).sum() >= MIN_ROWS]:
+            q = s < R
+            x, y = a[lo:hi][q], b[lo:hi][q]
+            m = field_typical_astrometry(x, y)
+            n_new = int((np.hypot(x - m['pmra'], y - m['pmdec']) < 1).sum()); n_old = int((np.hypot(x - f[0], y - f[1]) < 1).sum())
+            if n_new - n_old > 5 * np.sqrt(n_new + n_old) and np.hypot(m['pmra'] - f[0], m['pmdec'] - f[1]) > MIN_APART:
+                out[(j, k)] = (float(m['pmra']), float(m['pmdec']), float(m['pm_sig']), float(R))
+                break
     return out
 
 
@@ -132,6 +138,12 @@ def add_cells(field_fill: dict, gaia_df, image_paths) -> dict:
     return dict(field_fill, cells=v, n_cells=len(cells))
 
 
+def discs_used(cells: dict) -> str:
+    """'4.5 arcmin: 3, 1.5 arcmin: 1': how many of these cells were proven by which disc (for the logs)."""
+    r = [v[3] for v in cells.values()]
+    return ', '.join(f'{x:g} arcmin: {r.count(x)}' for x in sorted(set(r), reverse=True)) or 'none'
+
+
 def for_rows(gaia_df, field_fill: dict) -> dict:
     """field_fill with one value per row ('row_pmra', 'row_pmdec', 'row_pm_sig'); unchanged when it holds no cell."""
     cells = field_fill.get('cells')
@@ -145,5 +157,6 @@ def for_rows(gaia_df, field_fill: dict) -> dict:
         v = np.full(len(gaia_df), float(field_fill[c])); v[h] = np.array([cells[x][i] for x in keys])[q[h]]
         out['row_' + c] = v
     no = ~np.isfinite(gaia_df['pmra'].to_numpy(float))
+    out['discs'] = discs_used({keys[x]: cells[keys[x]] for x in np.unique(q[h & no])})
     out['n_local'] = int((h & no).sum()); out['n_no_motion'] = int(no.sum())
     return out

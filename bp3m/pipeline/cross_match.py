@@ -1165,7 +1165,7 @@ def run_cross_match(
         if _field_fill is None:
             raise RuntimeError(f"{_lf.ENV}=on needs a DR4 Gaia table with q0 columns (it replaces the whole-field value)")
         _field_fill = _lf.add_cells(_field_fill, _fill_df, [f['flc'] for f in folders])
-        print(f"  local motion ({_lf.ENV}=on): {len(_field_fill['cells'])} of {_field_fill['n_cells']} sky cells near the images have a proven value of their own")
+        print(f"  local motion ({_lf.ENV}=on): {len(_field_fill['cells'])} of {_field_fill['n_cells']} sky cells near the images have a proven value of their own (cells by disc: {_lf.discs_used(_field_fill['cells'])})")
     del _fill_df
 
     def _group_pass():

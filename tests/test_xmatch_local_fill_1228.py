@@ -46,6 +46,47 @@ def test_unproven_is_the_same_to_the_last_digit():
     assert all(np.array_equal(x, y) for x, y in zip(a, b))
 
 
+def _rich(n_cluster, r_cluster, where=(R0, D0), n_field=3000, r_field=.3):
+    """Rich field inside r_field deg about R0, D0 (field motion) and a cluster of radius r_cluster deg at <where>."""
+    r = np.random.default_rng(3); q = np.sqrt(r.uniform(0, 1, n_field)) * r_field; w = r.uniform(0, 2 * np.pi, n_field); c = np.cos(np.radians(D0))
+    ra = np.r_[R0 + q * np.cos(w) / c, where[0] + r.uniform(-1, 1, n_cluster) * r_cluster * .7 / c]; dec = np.r_[D0 + q * np.sin(w), where[1] + r.uniform(-1, 1, n_cluster) * r_cluster * .7]
+    return pd.DataFrame({'ra': ra, 'dec': dec, 'pmra': np.r_[r.normal(.5, .4, n_field), r.normal(5.2, .1, n_cluster)], 'pmdec': np.r_[r.normal(-1.2, .4, n_field), r.normal(-2.5, .1, n_cluster)], 'pmra_error': .1, 'pmdec_error': .1})
+
+
+def test_a_small_cluster_on_a_rich_field_is_found_by_the_small_disc(monkeypatch):
+    f = {'pmra': .5, 'pmdec': -1.2, 'pm_sig': 1.}; j, k = (int(v) for v in LF.cell_of(R0, D0)); d0 = (j + .5) * LF.CELL_DEG; r0 = (k + .5) * LF.CELL_DEG / np.cos(np.radians(d0))
+    t = _rich(300, 1.4 / 60, (r0, d0), n_field=12000)
+    v = LF.cell_values(t, f, [(j, k)]); assert np.hypot(v[j, k][0] - 5.2, v[j, k][1] + 2.5) < .3
+    monkeypatch.setattr(LF, 'SMALL_ARCMIN', ()); assert LF.cell_values(t, f, [(j, k)]) == {}                 # before
+
+
+def test_no_larger_disc_after_a_failure():
+    """A cluster 7 arcmin away must not give its motion to this cell, although a disc of 9 arcmin would prove it."""
+    f = {'pmra': .5, 'pmdec': -1.2, 'pm_sig': 1.}; j, k = (int(v) for v in LF.cell_of(R0, D0)); d0 = (j + .5) * LF.CELL_DEG; r0 = (k + .5) * LF.CELL_DEG / np.cos(np.radians(d0))
+    t = _rich(6000, 1.2 / 60, (r0, d0 + 7 / 60.), n_field=12000); s = np.hypot((t.ra - r0) * np.cos(np.radians(d0)), t.dec - d0) * 60
+    near = (t.pmra - 5.2).abs() < 1; assert (near & (s < 9)).sum() - (~near & (s < 9)).sum() > 5 * np.sqrt((s < 9).sum())      # the 9 arcmin disc would
+    assert (s < 4.5).sum() >= LF.MIN_ROWS and LF.cell_values(t, f, [(j, k)]) == {}
+
+
+def test_too_few_rows_in_the_small_discs_keeps_the_field_value():
+    """80 cluster rows inside 1.5 and 3 arcmin prove nothing by themselves (audit review 362 item 3 d)."""
+    f = {'pmra': .5, 'pmdec': -1.2, 'pm_sig': 1.}; j, k = (int(v) for v in LF.cell_of(R0, D0)); d0 = (j + .5) * LF.CELL_DEG; r0 = (k + .5) * LF.CELL_DEG / np.cos(np.radians(d0))
+    t = _rich(80, 1.2 / 60, (r0, d0), n_field=12000); s = np.hypot((t.ra - r0) * np.cos(np.radians(d0)), t.dec - d0) * 60
+    t = t[(s > 3) | ((t.pmra - 5.2).abs() < 1)]; s = s[t.index]
+    assert (s < 3).sum() < LF.MIN_ROWS <= (s < 4.5).sum() and LF.cell_values(t, f, [(j, k)]) == {}
+
+
+def test_the_disc_that_proved_the_value_is_kept_and_printed():
+    t = _table(); f, g = _filled(t); assert {v[3] for v in g['cells'].values()} <= set(LF.RADII_ARCMIN + LF.SMALL_ARCMIN)
+    assert 'arcmin: ' in LF.for_rows(t, g)['discs'] and LF.discs_used({(0, 0): (1, 1, 1, 1.5), (0, 1): (1, 1, 1, 4.5), (0, 2): (1, 1, 1, 4.5)}) == '4.5 arcmin: 2, 1.5 arcmin: 1'
+
+
+def test_a_value_proven_by_the_first_disc_is_not_replaced(monkeypatch):
+    t = _table(); f, g = _filled(t); assert g['cells']
+    monkeypatch.setattr(LF, 'SMALL_ARCMIN', ()); old = _filled(t)[1]['cells']
+    assert {c: g['cells'][c] for c in old} == old
+
+
 def test_one_value_for_all_rows_equals_the_field_value_path():
     t = _table(); f = CM.field_fill_from_table(t); n = len(t)
     g = dict(f, row_pmra=np.full(n, f['pmra']), row_pmdec=np.full(n, f['pmdec']), row_pm_sig=np.full(n, f['pm_sig']))
