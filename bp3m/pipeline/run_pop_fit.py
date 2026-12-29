@@ -589,10 +589,13 @@ def member_list_sha256(star_id_to_idx, member_sidx):
     return hashlib.sha256('\n'.join(str(g) for g in _ids).encode()).hexdigest()
 
 
-def _restrict_images(names, imgs, restrict_filters, restrict_instdet, restrict_images=None):
+def _restrict_images(names, imgs, restrict_filters, restrict_instdet, restrict_images=None, exclude_images=None):
     """--restrict_filters / --restrict_instdet (same semantics as bp3m) / --restrict_images
     (a text file of image base names, one per line, '#' comments; chip suffixes _hi/_lo
-    are matched on the base name).  Used for the per-exposure-set pop fits (10-23)."""
+    are matched on the base name).  Used for the per-exposure-set pop fits (10-23).
+    exclude_images: exposure names to leave out (--exclude_images on the v1 data path; port of 3c0ca12, 12-29; the v2 path
+    leaves them out in load_master_v2).  A name that is not among `names` is a hard error: a mistyped name would leave the
+    image in the fit."""
     out = list(names)
     if restrict_filters:
         keep = {f.upper() for f in restrict_filters}
@@ -611,6 +614,16 @@ def _restrict_images(names, imgs, restrict_filters, restrict_instdet, restrict_i
               f"images={restrict_images})")
         if not out:
             raise RuntimeError("no images left after --restrict_filters/--restrict_instdet/--restrict_images")
+    if exclude_images:
+        ex = {str(x).split('_')[0] for x in exclude_images}
+        miss = sorted(ex - {n.split('_')[0] for n in names})
+        if miss:
+            raise RuntimeError(f"--exclude_images: {len(miss)} name(s) are not among the {len(names)} images of the fit: {miss[:10]}")
+        n0 = len(out)
+        out = [n for n in out if n.split('_')[0] not in ex]
+        print(f"  exclude_images: {n0 - len(out)} of {n0} images left out ({len(ex)} exposure name(s))")
+        if not out:
+            raise RuntimeError("no images left after --exclude_images")
     return out
 
 
@@ -2935,6 +2948,7 @@ def run_pop_fit(
         # 11-24 (src_1124_ev16) telescope mode: a v1 run made without HST (run_config 'telescopes') is reloaded the same way
         # (bp3m.pipeline.telescopes: Gaia-seeded catalogue + every store exposure from the store), never through the HST loader
         _tel_v1 = v1_cfg.get('telescopes')
+        check_exclude_images_data_path(_tel_v1, _EXCLUDE_IMAGES)
         if _tel_v1 is not None and 'hst' not in _tel_v1:
             from bp3m.pipeline.telescopes import seed_gaia_catalog as _tel_seed, join_ground_only as _tel_join
             from bp3m.pipeline.ground_join import stores_from_config
@@ -2977,7 +2991,8 @@ def run_pop_fit(
                     base = n[:-3] if n.endswith(('_hi', '_lo')) else n
                     v1_bases.add(base)
                 image_names = [n for n in image_names if n in v1_bases]
-            image_names = _restrict_images(image_names, imgs, restrict_filters, restrict_instdet, restrict_images)
+            image_names = _restrict_images(image_names, imgs, restrict_filters, restrict_instdet, restrict_images,
+                                           _EXCLUDE_IMAGES)
             if not image_names:
                 raise RuntimeError(
                     "No images remain after filtering to v1 image set."
@@ -5260,8 +5275,15 @@ def _lookup_lvd(lvd_dir: Path, key: str) -> dict:
 # 11-28 (audit F10): options read only by the master_v2 data path (load_master_v2 / the master catalogue); on the v1 branch
 # they did nothing, silently.  Given with the v1 data source -> hard error.
 V2_ONLY_OPTIONS = ('hst_max_pm_unc', 'hst_min_detect', 'hst_max_per_image', 'det_chi2_threshold_v2', 'hst_members_fit',
-                   'hst_all_fit', 'members_hst_only', 'galaxy_anchors', 'galaxy_split_bands', 'position_overrides',
-                   'exclude_images')
+                   'hst_all_fit', 'members_hst_only', 'galaxy_anchors', 'galaxy_split_bands', 'position_overrides')
+
+
+def check_exclude_images_data_path(telescopes, exclude_images):
+    """--exclude_images is applied where the HST images are loaded; a v1 run made without HST has another loader, which would
+    not see it: hard error, never a silent no-op (12-29)."""
+    if exclude_images and telescopes is not None and 'hst' not in telescopes:
+        raise SystemExit(f"bp3m-pop-fit: --exclude_images is not supported for a v1 run without HST (telescopes {telescopes}): "
+                         f"the {len(exclude_images)} exposure(s) would stay in the fit")
 
 
 def check_v1_branch_noops(parser, args):
@@ -5461,8 +5483,8 @@ def main(argv=None):
                              'anchored at zero motion: per-band eGSF templates are only compared within their band '
                              '(free per-band position offset; 2026-10-06)')
     parser.add_argument('--exclude_images', type=str, default=None,
-                        help='text file, one exposure name (obs id) per line: their detections are excluded from the '
-                             'v2 master data (epoch / program subset tests, 2026-10-06)')
+                        help='text file, one exposure name (obs id) per line: they are left out of the fit, on the '
+                             'v1 and on the v2 data path (epoch / program subset tests, 2026-10-06; v1 since 12-29)')
     parser.add_argument('--position_overrides', type=str, default=None,
                         help='parquet of model-based centres (egsf_fwd: obs_id, idx, x_fit, y_fit, cov_*_px) replacing the '
                              'pypass positions of those catalogue rows when the v2 master data are loaded (2026-10-04)')
