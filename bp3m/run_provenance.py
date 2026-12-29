@@ -166,6 +166,7 @@ def effective_switches(environ=None) -> dict:
 #   BP3M_ABS_BRIGHTNESS_REF     'default' (the frozen table of the package) or the path given
 #   BP3M_XMATCH_DRIFT           0 | 1                (bp3m.pipeline.xmatch_drift)
 #   BP3M_XMATCH_PEAK_SEED       off | the seed radius in px of the second round of the widest search (bp3m.pipeline.cross_match, 12-27)
+#   BP3M_XMATCH_LOCAL_FILL      off | on             (gaia_cross_match.local_fill, 12-28)
 #   BP3M_PARAM_SETTLE           'off' or the tolerance (unset = solver.PARAM_SETTLE_DEFAULT, 0.05, since 12-25; before: off)
 #   BP3M_MIN_PHASE_B            the number (default 1).  A TEST TOOL: the reference every stopping-rule mark was judged against
 #   (BP3M_ALPHA_SETTLE was removed on 12-25; a run that sets it is stopped: solver.refuse_removed_switches)
@@ -185,6 +186,11 @@ def _eff_gate(env) -> str:
     return _ab.gate_mode(env)
 
 
+def _eff_local_fill(env) -> str:
+    from gaia_cross_match import local_fill as _lf
+    return _lf.mode(env)
+
+
 def _eff_solver(name):
     def f(env):
         from bp3m import solver as _s
@@ -199,18 +205,19 @@ OTHER_EFFECTIVE = {
     'BP3M_ABS_BRIGHTNESS_REF': lambda env: str(env.get('BP3M_ABS_BRIGHTNESS_REF') or '') or 'default',
     'BP3M_XMATCH_DRIFT': lambda env: '1' if env.get('BP3M_XMATCH_DRIFT') == '1' else '0',
     'BP3M_XMATCH_PEAK_SEED': lambda env: (lambda v: 'off' if v in ('', '0', 'off') else v)(str(env.get('BP3M_XMATCH_PEAK_SEED') or '').strip()),
+    'BP3M_XMATCH_LOCAL_FILL': _eff_local_fill,
     'BP3M_PARAM_SETTLE': _eff_solver('BP3M_PARAM_SETTLE'),
     'BP3M_MIN_PHASE_B': _eff_solver('BP3M_MIN_PHASE_B'),
 }
 # what a record made before 12-25 was run with, unless it had set the name itself (then it is listed under 'unknown')
 OTHER_LEGACY = {'BP3M_MATCH_TRUST': 'record', 'BP3M_ABS_BRIGHTNESS_GATE': 'record', 'BP3M_ABS_BRIGHTNESS_REF': 'default',
-                'BP3M_XMATCH_DRIFT': '0', 'BP3M_XMATCH_PEAK_SEED': 'off', 'BP3M_PARAM_SETTLE': 'off', 'BP3M_MIN_PHASE_B': '1'}
+                'BP3M_XMATCH_DRIFT': '0', 'BP3M_XMATCH_PEAK_SEED': 'off', 'BP3M_XMATCH_LOCAL_FILL': 'off', 'BP3M_PARAM_SETTLE': 'off', 'BP3M_MIN_PHASE_B': '1'}
 MATCH_STOP_ENV = frozenset(OTHER_EFFECTIVE)
 # Which of them stop a stage that solves the alignment again (audit review 60).  The stopping switches and the trust
 # switch always.  The three that act only while HST images are MATCHED to Gaia (brightness gate, its table, the drift
 # search) stop only a stage that does such matching itself: none does today (v2, CTE, pop fit and rotation reuse the v1
 # matches by key and checksum), so for them a difference is printed, not refused.
-MATCHING_ONLY = ('BP3M_ABS_BRIGHTNESS_GATE', 'BP3M_ABS_BRIGHTNESS_REF', 'BP3M_XMATCH_DRIFT', 'BP3M_XMATCH_PEAK_SEED')
+MATCHING_ONLY = ('BP3M_ABS_BRIGHTNESS_GATE', 'BP3M_ABS_BRIGHTNESS_REF', 'BP3M_XMATCH_DRIFT', 'BP3M_XMATCH_PEAK_SEED', 'BP3M_XMATCH_LOCAL_FILL')
 STAGES_MATCHING_HST = ()
 
 

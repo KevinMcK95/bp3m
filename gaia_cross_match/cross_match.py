@@ -458,6 +458,9 @@ def construct_gaia_cov(df, zero_pm=False, fill_pm_plx=None):
                                        fill_pm_plx.get("pmdec", 0.0)))
             _pm_fill = float(np.hypot(2.0 * fill_pm_plx["pm_sig"],
                                       0.4 * _mode_amp))
+            if 'row_pmra' in fill_pm_plx:          # 12-28 BP3M_XMATCH_LOCAL_FILL: one value per star
+                _pm_fill = pd.Series(np.hypot(2.0 * fill_pm_plx['row_pm_sig'],
+                                              0.4 * np.hypot(fill_pm_plx['row_pmra'], fill_pm_plx['row_pmdec'])), index=df.index)
             _plx_fill = max(float(np.hypot(2.0 * fill_pm_plx.get("plx_sig", 10.0),
                                            0.4 * abs(fill_pm_plx.get("plx", 0.0)))),
                             0.1)
@@ -528,8 +531,9 @@ def propagate_gaia_with_cov(df, target_mjd, zero_pm=False, fill_pm_plx=None, tel
         # nearest the un-propagated position).
         _f = fill_pm_plx or {"pmra": 0.0, "pmdec": 0.0, "plx": 0.0}
         plx = df['parallax'].fillna(_f["plx"]).values
-        pmra  = df['pmra'].fillna(_f["pmra"]).values
-        pmdec = df['pmdec'].fillna(_f["pmdec"]).values
+        _r = 'row_pmra' in _f                      # 12-28 BP3M_XMATCH_LOCAL_FILL: one value per star
+        pmra  = df['pmra'].fillna(pd.Series(_f['row_pmra'], index=df.index) if _r else _f["pmra"]).values
+        pmdec = df['pmdec'].fillna(pd.Series(_f['row_pmdec'], index=df.index) if _r else _f["pmdec"]).values
 
     # Canonical propagation + parallax factors from bp3m.astro_utils — do NOT
     # re-derive this physics inline (see propagate_gaia_positions docstring).
@@ -1688,6 +1692,10 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
                   f"pm=({_fill['pmra']:+.2f},{_fill['pmdec']:+.2f}) "
                   f"±{_fill.get('pm_sig', float('nan')):.2f} mas/yr  "
                   f"plx={_fill['plx']:+.3f} ±{_fill.get('plx_sig', float('nan')):.2f} mas")
+        if _fill.get('cells'):
+            from gaia_cross_match import local_fill as _lf
+            _fill = _lf.for_rows(gaia_df, _fill)
+            print(f"  local motion ({_lf.ENV}=on): {_fill['n_local']} of {_fill['n_no_motion']} rows without a motion take their sky cell's value")
         ra_prop, dec_prop, Ct = propagate_gaia_with_cov(
             gaia_df, params['obs_epoch_mjd'], zero_pm=zero_pm, tele_xyz=params.get('tele_xyz'),
             fill_pm_plx=_fill)

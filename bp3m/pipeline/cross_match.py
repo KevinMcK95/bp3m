@@ -1145,16 +1145,27 @@ def run_cross_match(
 
     # 12-05 fix 2 (DR4): the 2p propagation fill is computed ONCE from the whole field's q0_ref_ok rows (not per image subset)
     from gaia_cross_match.cross_match import field_fill_from_table, audit_fixes_on
+    from gaia_cross_match import local_fill as _lf
+    _lf_on = _lf.mode() == 'on'             # 12-28 BP3M_XMATCH_LOCAL_FILL: also the motions' errors are read, of the whole field
+    _fill_df = gaia_df
     if _store_fp is not None and audit_fixes_on():
         # 12-16 store1: the fill is a WHOLE-field quantity: the columns it reads, from every row of the field (cheap)
-        _field_fill = field_fill_from_table(load_gaia_data(field_name, str(Path(output_dir)), store_columns=(
-            'source_id', 'ra', 'dec', 'gmag', 'pmra', 'pmdec', 'parallax', 'q0_ref_ok', 'd4k_status')))
+        _fill_df = load_gaia_data(field_name, str(Path(output_dir)), store_columns=(
+            'source_id', 'ra', 'dec', 'gmag', 'pmra', 'pmdec', 'parallax', 'q0_ref_ok', 'd4k_status')
+            + (('pmra_error', 'pmdec_error') if _lf_on else ()))
+        _field_fill = field_fill_from_table(_fill_df)
     else:
         _field_fill = field_fill_from_table(gaia_df) if audit_fixes_on() else None
     if _field_fill is not None:
         print(f"  2p propagation fill ({_field_fill['source']}, {_field_fill['method']}, n={_field_fill['n']}): "
               f"pm=({_field_fill['pmra']:+.2f},{_field_fill['pmdec']:+.2f}) +-{_field_fill.get('pm_sig', float('nan')):.2f} mas/yr  "
               f"plx={_field_fill['plx']:+.3f} +-{_field_fill.get('plx_sig', float('nan')):.2f} mas")
+    if _lf_on:
+        if _field_fill is None:
+            raise RuntimeError(f"{_lf.ENV}=on needs a DR4 Gaia table with q0 columns (it replaces the whole-field value)")
+        _field_fill = _lf.add_cells(_field_fill, _fill_df, [f['flc'] for f in folders])
+        print(f"  local motion ({_lf.ENV}=on): {len(_field_fill['cells'])} of {_field_fill['n_cells']} sky cells near the images have a proven value of their own")
+    del _fill_df
 
     def _group_pass():
         # HST: visit / guide-star / WCSNAME header keys.  JWST (2026-10-07): PROGRAM / OBSERVTN / VISIT /

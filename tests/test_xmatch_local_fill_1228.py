@@ -1,0 +1,80 @@
+"""12-28 BP3M_XMATCH_LOCAL_FILL (rule L2, audit R640-R664): stars without a motion are matched at the motion of their own patch
+of sky where the well-measured stars prove one; off (default) and unproven = unchanged to the last digit."""
+import numpy as np, pandas as pd, pytest
+from gaia_cross_match import cross_match as CM, local_fill as LF
+
+R0, D0 = 6.02, -72.08                       # 47Tuc-like: a cluster 5 mas/yr away from the stars that fill the box
+
+
+def _table(seed=1, cluster=True):
+    r = np.random.default_rng(seed); n, m, b = 4000, 600, 60
+    ra = np.r_[R0 + r.uniform(-1, 1, n) / np.cos(np.radians(D0)), R0 + r.normal(0, .02, m + b) / np.cos(np.radians(D0))]
+    dec = np.r_[D0 + r.uniform(-1, 1, n), D0 + r.normal(0, .02, m + b)]
+    c = (5.2, -2.5) if cluster else (.5, -1.2)
+    pa = np.r_[r.normal(.5, .3, n), r.normal(c[0], .3, m + b)]; pd_ = np.r_[r.normal(-1.2, .3, n), r.normal(c[1], .3, m + b)]
+    t = pd.DataFrame({'ra': ra, 'dec': dec, 'pmra': pa, 'pmdec': pd_, 'parallax': 0.2, 'pmra_error': .1, 'pmdec_error': .1, 'parallax_error': .1,
+                      'ra_error': .1, 'dec_error': .1, 'ref_epoch': 2016.0, 'q0_ref_ok': True, 'pseudocolour': np.nan, 'nu_eff_used_in_astrometry': 1.5, 'gmag': 17.0, 'bp_rp': 1.0,
+                      'ecl_lat': -60.0, 'astrometric_params_solved': 31, 'phot_g_mean_mag': 17.0, 'source_id': np.arange(len(ra)) + 1})
+    t.loc[n + m:, ['pmra', 'pmdec', 'parallax', 'pmra_error', 'pmdec_error', 'parallax_error']] = np.nan       # the last b rows: cluster stars without a motion
+    for x in ('ra_dec', 'ra_parallax', 'ra_pmra', 'ra_pmdec', 'dec_parallax', 'dec_pmra', 'dec_pmdec', 'parallax_pmra', 'parallax_pmdec', 'pmra_pmdec'):
+        t[x + '_corr'] = 0.0
+    return t
+
+
+def _filled(t, disc=(R0, D0, .05)):
+    f = CM.field_fill_from_table(t); c = LF.cells_of_discs([disc])
+    return f, dict(f, cells=LF.cell_values(t, f, c), n_cells=len(c))
+
+
+def test_the_fault_and_the_cure():
+    t = _table(); f, g = _filled(t); no = t.pmra.isna().to_numpy(); mjd = 52500.0       # 2002: 13.5 yr before the Gaia epoch
+    truth = t.copy(); truth.loc[no, ['pmra', 'pmdec']] = (5.2, -2.5)
+    r1, d1, _ = CM.propagate_gaia_with_cov(truth, mjd, fill_pm_plx=f)
+    def off(fill):
+        r, d, C = CM.propagate_gaia_with_cov(t, mjd, fill_pm_plx=fill)
+        assert np.array_equal(r[~no], r1[~no]) and np.array_equal(d[~no], d1[~no])                          # a star with a motion is not touched
+        return np.median(np.hypot((r - r1)[no] * np.cos(np.radians(D0)), (d - d1)[no]) * 3.6e6), C
+    old, _ = off(f); new, C = off(LF.for_rows(t, g))
+    assert old > 50 and new < 5, (old, new)                                                                 # mas: more than an ACS pixel, then a tenth
+    assert np.isfinite(C).all()
+
+
+def test_unproven_is_the_same_to_the_last_digit():
+    t = _table(cluster=False); f, g = _filled(t)
+    assert g['cells'] == {} and LF.for_rows(t, g) is g
+    a, b = CM.propagate_gaia_with_cov(t, 52500.0, fill_pm_plx=f), CM.propagate_gaia_with_cov(t, 52500.0, fill_pm_plx=g)
+    assert all(np.array_equal(x, y) for x, y in zip(a, b))
+
+
+def test_one_value_for_all_rows_equals_the_field_value_path():
+    t = _table(); f = CM.field_fill_from_table(t); n = len(t)
+    g = dict(f, row_pmra=np.full(n, f['pmra']), row_pmdec=np.full(n, f['pmdec']), row_pm_sig=np.full(n, f['pm_sig']))
+    a, b = CM.propagate_gaia_with_cov(t, 52500.0, fill_pm_plx=f), CM.propagate_gaia_with_cov(t, 52500.0, fill_pm_plx=g)
+    assert all(np.array_equal(x, y) for x, y in zip(a, b))
+
+
+def test_the_value_belongs_to_the_place_not_to_the_images():
+    t = _table(); _, a = _filled(t, (R0, D0, .05)); _, b = _filled(t, (R0 + .05, D0 - .02, .06)); s = set(a['cells']) & set(b['cells'])
+    assert s and all(a['cells'][c] == b['cells'][c] for c in s)
+    p = np.random.default_rng(0).permutation(len(t)); _, c = _filled(t.iloc[p].reset_index(drop=True))      # nor to the order of the rows
+    assert set(c['cells']) == set(a['cells']) and all(np.allclose(c['cells'][x], a['cells'][x], atol=1e-9) for x in a['cells'])
+
+
+@pytest.mark.parametrize('ra,dec', [(0.01, 1.0), (359.99, -45.0), (180., 72.3), (R0, D0)])
+def test_cells_cover_every_star_of_the_disc(ra, dec):
+    r = np.random.default_rng(3); q = np.sqrt(r.uniform(0, 1, 3000)) * .05; p = r.uniform(0, 2 * np.pi, 3000)
+    d = dec + q * np.sin(p); a = (ra + q * np.cos(p) / np.cos(np.radians(dec))) % 360
+    assert set(zip(*map(np.ndarray.tolist, LF.cell_of(a, d)))) <= set(LF.cells_of_discs([(ra, dec, .05)]))
+
+
+def test_switch_and_its_record():
+    from bp3m import run_provenance as PV
+    assert LF.mode({}) == 'off' and LF.mode({LF.ENV: 'on'}) == 'on'
+    with pytest.raises(ValueError):
+        LF.mode({LF.ENV: '1'})
+    assert PV.OTHER_EFFECTIVE[LF.ENV]({}) == 'off' and PV.OTHER_LEGACY[LF.ENV] == 'off' and LF.ENV in PV.MATCHING_ONLY
+
+
+def test_no_place_is_an_error(tmp_path):
+    with pytest.raises(RuntimeError, match='no place on the sky'):
+        LF.add_cells({'pmra': 0., 'pmdec': 0.}, _table(), [tmp_path / 'absent_flc.fits'])
