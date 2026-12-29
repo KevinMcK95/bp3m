@@ -1237,6 +1237,9 @@ def run_cross_match(
             print("  WARNING: visit-group completion DISABLED (--no_xmatch_group_pass): recorded in the keyed status files")
 
     from tqdm import tqdm
+    # 12-29 (audit review 384 item 1): a run that may only refit named images (BP3M_INDV_ALLOWED) reads the matches; it makes none
+    from bp3m.run_provenance import matches_read_only as _mro
+    _read_only = _mro()
     work = []; _xm_errors = []
     skipped = []
     skipped_nophot = []
@@ -1272,6 +1275,10 @@ def run_cross_match(
             if os.environ.get('BP3M_REQUIRE_CACHED') == '1' and (_kt['matched'].exists() or _kt['status'].exists()) and not _seeded:
                 raise RuntimeError(f"BP3M_REQUIRE_CACHED: {name} would be re-matched ({reason}) -- refusing to rewrite "
                                    f"{_kt['matched'].name}")
+
+        if _read_only:                    # reached only by an image whose match is not simply reused; nothing is written yet
+            raise SystemExit(f"BP3M_INDV_ALLOWED: {name} would be matched in this run ({reason if not force_rematch else 'force_rematch'}), "
+                             f"which may only refit named images from the existing matches; nothing was matched")
 
         # JWST non-science exposures (target acquisition, coronagraph / weak-lens / grism pupils): recorded as
         # skipped with the reason, as the download step's failed-observation manifest does
@@ -1337,13 +1344,18 @@ def run_cross_match(
               f"xmatch_status.json: {', '.join(flagged_trailed)}")
     if not work:
         print("  All cross-matches up to date.")
-        _n_grp = _group_pass()
-        _finalize()
+        if _read_only:
+            print("  BP3M_INDV_ALLOWED: matches are only read: no visit-group pass, no drift search, no status file finalized, "
+                  "no trust table")
+        _n_grp = 0 if _read_only else _group_pass()
+        if not _read_only:
+            _finalize()
         # 12-25: on this all-cached path the group pass and the drift search can still change status files (audit review
         # 59): the table is rebuilt when they did, or when an existing table is stale by content.  Without a table and
         # without a change none is built (it would read every header, and every matched file of status files older than
         # 12-24, on each run); tables of existing fields are built once by a job.
-        _trust_table(changed=_n_grp > 0)
+        if not _read_only:
+            _trust_table(changed=_n_grp > 0)
         _validate_catalog_if_needed(field_name, output_dir,
                                     force=force_rematch or force_validate or _n_grp > 0)
         existing = [_matched_for(f, params_meta) for f in folders]

@@ -257,6 +257,13 @@ _CLASSES = (('result_affecting', ALIGN_ENV), ('managed', MANAGED_ENV), ('stage',
             ('match_and_stop', MATCH_STOP_ENV))
 
 
+def matches_read_only(environ=None) -> bool:
+    """True in a run with BP3M_INDV_ALLOWED: the matching step reads the existing matches and writes none (no match, no visit-group
+    pass, no drift search, no finalized status, no trust table); an image that would need matching stops the run."""
+    env = os.environ if environ is None else environ
+    return bool(str(env.get('BP3M_INDV_ALLOWED', '') or '').strip())
+
+
 def check_indv_allowed(names, environ=None) -> None:
     """BP3M_INDV_ALLOWED=<file, one image name per line>: stop with an error, before the first single-image fit, when an image
     that is not in the file is about to be fitted (a refit of named images must not touch the other fits of the field).
