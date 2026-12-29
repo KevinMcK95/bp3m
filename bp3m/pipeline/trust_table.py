@@ -22,19 +22,22 @@ Inputs (definitions fixed here so that they equal the offline tables the audit c
   n       = n_matched of the status;  brightness / n_gaia_pm / br_offset = the abs_brightness record of the status
             (verdict, n_gaia_pm, diff); a status written before 12-24 has none and is judged now from its matched file
   placed  = from the status's 'origin' record (12-25).  Older status files have none; then DERIVED: group-pass note with
-            result 'accepted', or a seeded-retry note -> True; a group-pass note otherwise -> False; no note -> None
-            (unknown, which match_trust treats as placed).  'placed_source' says which: 'origin' | 'derived' | 'unknown'."""
+            result 'accepted', or a seeded-retry note -> True; 12-28: a later round that only confirms the match overwrites that note, so the match log is read
+            too: an attempt 'failed / suspect: seeded from N sibling(s)' -> True; log missing -> None; a group-pass note
+            otherwise -> False; no note -> None (unknown, which match_trust treats as placed).  'placed_source' says which:
+            'origin' | 'derived' | 'log' | 'unknown'."""
 from __future__ import annotations
 
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 
 import numpy as np
 
 ENV = 'BP3M_MATCH_TRUST'
-TABLE_VERSION = 1
+TABLE_VERSION = 2          # 2 (12-28): 'placed' of older matches read from the match log
 
 
 def mode() -> str:
@@ -50,14 +53,25 @@ def table_path(hst_dir, run_key: str) -> Path:
     return Path(hst_dir) / f'match_trust_{run_key}.json'
 
 
-def placed_of(status: dict):
-    """(placed, source) from a status record; see the module text."""
+# header line of a group-pass attempt in the match log (pipeline/xmatch_groups.py, 'reason')
+_SEEDED = re.compile(r'visit-group completion[^\n]*\((?:failed|suspect): seeded from \d+ sibling')
+
+
+def placed_of(status: dict, log=None):
+    """(placed, source) from a status record and, for a record without 'origin', the image's match log; see the module text."""
     from bp3m import match_trust as MT
     if isinstance(status.get('origin'), dict):
         return bool(MT.origin_placed(status['origin'])), 'origin'
     gp = status.get('group_pass')
     if (isinstance(gp, dict) and str(gp.get('result', '')) == 'accepted') or status.get('seed_retry'):
         return True, 'derived'
+    if log is not None:
+        try:
+            text = Path(log).read_text(errors='replace')
+        except OSError:
+            return None, 'unknown'
+        if _SEEDED.search(text):
+            return True, 'log'
     if isinstance(gp, dict):
         return False, 'derived'
     return None, 'unknown'
@@ -123,7 +137,7 @@ def collect(folders, params_meta) -> tuple:
         ab = st.get('abs_brightness'); ab_src = 'status'
         if not isinstance(ab, dict):
             ab = _ab.judge_files(r['matched'], f['flc']); ab_src = 'judged now'
-        placed, psrc = placed_of(st)
+        placed, psrc = placed_of(st, root / f"processing_log_xmatch_{r['key']}.txt")
         rows.append(dict(image=name, visit=name[:6], camera=name[:1], wcs=wcs, sx=_num(sx), sy=_num(sy), n=int(st.get('n_matched') or 0),
                          n_gaia_pm=int(ab.get('n_gaia_pm') or 0), brightness=str(ab.get('verdict')), br_offset=_num(ab.get('diff')),
                          t=_num(t), placed=placed, placed_source=psrc, brightness_source=ab_src, status_key=str(r['key']),
