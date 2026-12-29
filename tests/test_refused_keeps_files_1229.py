@@ -67,3 +67,12 @@ def test_clearing_still_works_for_a_replaced_file(tmp_path, monkeypatch):
     h, root = _field(tmp_path, {'jbbbbbbbq': ('CLEAR2L', 'NORMAL')}); dl._invalidate_psf_cache(root / 'jbbbbbbbq' / 'jbbbbbbbq_flc.fits')
     # known, older than this change: match_files.drop_keyed_products leaves transformation_<key>.csv (its name has one underscore only)
     assert set(_state(root)) == {'jbbbbbbbq/jbbbbbbbq_flc.fits', f'jbbbbbbbq/transformation_{KEY}.csv'}
+
+
+def test_a_marked_image_that_is_also_refused_keeps_its_mark(tmp_path, monkeypatch):
+    from bp3m import marked
+    monkeypatch.delenv('BP3M_INDV_ALLOWED', raising=False)
+    h, root = _field(tmp_path, {'jaaaaaaaq': ('POL0V', 'NORMAL'), 'jbbbbbbbq': ('CLEAR2L', 'NORMAL')}); p = root / 'jaaaaaaaq' / f'xmatch_status_{KEY}.json'
+    p.write_text(json.dumps({'status': 'failed', 'mark_kind': 'exposure', 'marked_by': 'test', 'reason': 'polariser', 'shift': 0.7})); a = p.read_bytes(); m = marked.exposure_mark(root / 'jaaaaaaaq')
+    _run(tmp_path); marked._MARK_CACHE.clear() if hasattr(marked, '_MARK_CACHE') else None
+    assert m and p.read_bytes() == a and marked.exposure_mark(root / 'jaaaaaaaq') == m and marked.exposure_mark(root / 'jbbbbbbbq') is None
