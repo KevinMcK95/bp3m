@@ -48,7 +48,7 @@ def test_the_run_checks_before_any_export_or_fit():
     s = (ROOT / 'bp3m_run.py').read_text()
     assert s.count(').check_indv_allowed(') == 1
     i = s.index(').check_indv_allowed(')
-    assert s.index('def _indv_cached(') < i < s.index('_export_field(field, output_dir, images=_cached')
+    assert s.index('_indv_cached(_indv_names, _indv_root, _run_of)') < i < s.index('_export_field(field, output_dir, images=_cached')
     assert i < s.index('images to fit, none loaded in advance')
 
 

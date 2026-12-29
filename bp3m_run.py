@@ -2769,7 +2769,7 @@ def main():
                 'fit_chip_offset': args.fit_chip_offset,
                 'inflate_hst_errors': not args.no_inflate_hst_errors,
                 'two_phase_align': args.two_phase_align,
-                'pos_err_floor': args.bp3m_pos_err_floor,
+                'pos_err_floor': _pos_err_floor_by_tel,      # 12-29: compared for the image's own telescope
                 'hst_noise_model': args.hst_noise_model,
                 'hst_prior_model': args.hst_prior_model,
                 'hst_sibling_prior': bool(args.hst_sibling_prior),
@@ -2777,65 +2777,22 @@ def main():
                 'indv_fit_version': INDV_FIT_VERSION,
             }
 
-            def _indv_cached(_img):
-                _d = _indv_root / _img
-                if not ((_d / 'run_config.json').exists()
-                        and (_d / 'stellar_astrometry.csv').exists()):
-                    return False
-                try:
-                    _cfg = _json.loads((_d / 'run_config.json').read_text())
-                except Exception:
-                    return False
-                if __import__('bp3m.gaia_release', fromlist=['recorded']).recorded(_cfg) != __import__('bp3m.gaia_release', fromlist=['recorded']).current().name:
-                    return False                # 12-02: an indv fit on another Gaia release is never reused
-                _md5 = _cfg_map[_img].get('matched_gaia_md5')
-                if _md5 is None or _cfg.get('matched_gaia_md5') != _md5:
-                    return False
-                # GDC table changed under the catalogue (bp3m-fix-gdc) -> refit.
-                # A run_config written before the tag existed is accepted only
-                # if the catalogue was NOT re-corrected: every ACS/WFC catalogue
-                # moved to an OFFICIAL_JFRAME table was fitted on VINTAGE_2005
-                # positions (a new cross-match can give a byte-identical
-                # matched_gaia.csv, so the md5 alone does not catch it).
-                if 'gdc_id' in _cfg:
-                    if _cfg['gdc_id'] != _cfg_map[_img].get('gdc_id'):
-                        return False
-                elif 'OFFICIAL' in str(_cfg_map[_img].get('gdc_file') or ''):
-                    return False
-                # Gaia model / file (2026-10-28).  Caches written before these keys existed were default-model fits on
-                # the canonical file; a recorded md5 must match the file used now.
-                from bp3m.gaia_model import parse_recorded as _gm_rec
-                if _gm_rec(_cfg.get('gaia_model')).spec != _gaia_spec:
-                    return False
-                if _cfg.get('gaia_csv_md5') is not None and _cfg['gaia_csv_md5'] != _gaia_md5:
-                    return False
-                if _cfg.get('gaia_package_key') != _gaia_pkey:     # 11-20: another model package / none (C4)
-                    return False
-                # 12-24 (audit review 37): a cached fit made with other alignment switches is never reused (no record = old values)
-                if __import__('bp3m.run_provenance', fromlist=['recorded_align_switches']).recorded_align_switches(_cfg) != _indv_switches:
-                    return False
-                # 11-28 (A2): the sha256 over every result-affecting _run_kw entry; caches written before it existed keep
-                # the per-key check below, plus the settings those fits could not have had (pos_corr_table / 2p exclusion:
-                # never passed to indv fits before 11-28) and the CLI prior widths when recorded (11-27+)
-                if 'indv_run_kw_sha' in _cfg:
-                    if _cfg['indv_run_kw_sha'] != _indv_kw_sha:
-                        return False
-                else:
-                    if args.pos_corr_table or args.exclude_2p_from_alignment:
-                        return False
-                    _hpc = _cfg.get('prior_hyperparams_cli')
-                    for _hk, _av in (('sigma_rot_deg', args.prior_sigma_rot_deg), ('sigma_scale', args.prior_sigma_scale),
-                                     ('sigma_pointing_mas', args.prior_sigma_pointing), ('sigma_chip_px', args.prior_sigma_chip_px)):
-                        if _av is not None and (_hpc is None or _hpc.get(_hk) != _av):
-                            return False
-                    if args.prior_sigma_skew is not None and (_hpc is None or _hpc.get('sigma_skew') != args.prior_sigma_skew):
-                        return False
-                # 11-28: an indv fit written before 'hst_sibling_prior' was recorded ran without it (absent = False)
-                return all(_cfg.get(_k, False if _k == 'hst_sibling_prior' else None) == _v
-                           for _k, _v in _want_params.items())
+            # 12-29: the test itself is bp3m.indv_cache.stale (extended mode files, one floor per telescope, the reason printed)
+            from bp3m.indv_cache import cached as _indv_cached
+            _rel_now = __import__('bp3m.gaia_release', fromlist=['current']).current().name
+            _cli_kw = {'pos_corr_table': args.pos_corr_table, 'exclude_2p_from_alignment': args.exclude_2p_from_alignment,
+                       'sigma_rot_deg': args.prior_sigma_rot_deg, 'sigma_scale': args.prior_sigma_scale, 'sigma_skew': args.prior_sigma_skew,
+                       'sigma_pointing_mas': args.prior_sigma_pointing, 'sigma_chip_px': args.prior_sigma_chip_px}
+
+            def _run_of(_img):
+                _c = _cfg_map[_img]
+                return {'release': _rel_now, 'matched_gaia_md5': _c.get('matched_gaia_md5'), 'gdc_id': _c.get('gdc_id'),
+                        'gdc_file': _c.get('gdc_file'), 'gaia_spec': _gaia_spec, 'gaia_csv_md5': _gaia_md5,
+                        'gaia_package_key': _gaia_pkey, 'align_switches': _indv_switches, 'kw': _indv_kw, 'kw_sha': _indv_kw_sha,
+                        'params': _want_params, 'cli': _cli_kw}
 
             _n_all = len(_indv_names)
-            _cached = [] if args.force_indv_refit else [n for n in _indv_names if _indv_cached(n)]
+            _cached = [] if args.force_indv_refit else _indv_cached(_indv_names, _indv_root, _run_of)
             # 12-29 (audit review 373 item 4): before the first fit and before any export is written
             __import__('bp3m.run_provenance', fromlist=['check_indv_allowed']).check_indv_allowed([n for n in _indv_names if n not in set(_cached)])
             if not args.force_indv_refit:
