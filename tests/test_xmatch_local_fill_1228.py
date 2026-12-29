@@ -78,3 +78,55 @@ def test_switch_and_its_record():
 def test_no_place_is_an_error(tmp_path):
     with pytest.raises(RuntimeError, match='no place on the sky'):
         LF.add_cells({'pmra': 0., 'pmdec': 0.}, _table(), [tmp_path / 'absent_flc.fits'])
+
+
+# ---- audit review 354 item 2: a field never holds both kinds of match in silence -------------------------------------
+FILL = {'pmra': 0., 'pmdec': 0., 'pm_sig': 1.}
+
+
+def _at(monkeypatch, disc=(R0, D0, .05)):
+    import bp3m.gaia_store as GS
+    monkeypatch.setattr(GS, 'image_disc', lambda p, m: disc)
+    return dict(FILL, cells={LF.cells_of_discs([(R0, D0, .01)])[0]: (5., -2., .3)})
+
+
+def test_an_old_match_with_a_proven_cell_is_not_done(monkeypatch):
+    f = _at(monkeypatch)
+    for st in ({'status': 'success'}, {'status': 'failed'}, {'status': 'success', 'bp3m_effective_other': {LF.ENV: 'on'}}):      # the last writer's switches prove nothing
+        assert LF.redo_reason(st, 'x', f)[0] == 'redo'
+    assert LF.redo_reason({'status': 'success', 'match_motion': 'local'}, 'x', f)[0] == 'keep'
+    assert LF.redo_reason({'status': 'success'}, 'x', FILL)[0] == 'keep' and LF.redo_reason({'status': 'skipped'}, 'x', f)[0] == 'keep'
+    assert LF.redo_reason({'status': 'failed'}, 'x', f, marked=True)[0] == 'keep'
+    for st in ({'status': 'success', 'origin': {'how': 'drift_search'}}, {'status': 'success', 'seed_retry': {'result': 'ok'}}):
+        assert LF.redo_reason(st, 'x', f)[0] == 'special'
+    f = _at(monkeypatch, (R0, D0 + 5, .05)); assert LF.redo_reason({'status': 'success'}, 'x', f)[0] == 'keep'       # far from the proven cell
+
+
+def test_the_record_belongs_to_the_match_not_to_the_last_writer(monkeypatch, tmp_path):
+    from bp3m.pipeline import xmatch_groups as xg
+    import json
+    monkeypatch.setenv(LF.ENV, 'on'); assert LF.record() == {'match_motion': 'local'}
+    p = tmp_path / 'xmatch_status_k.json'; xg._write_status(tmp_path, {'status': 'success', 'n_matched': 9}, path=p)     # a note added to an old match
+    s = json.loads(p.read_text()); assert s['bp3m_effective_other'][LF.ENV] == 'on' and 'match_motion' not in s
+    monkeypatch.delenv(LF.ENV); assert LF.record() == {}
+
+
+def test_group_with_a_failed_member_is_looked_at_again(monkeypatch, tmp_path):
+    """Two members, one found, one failed before: their match files do not change, only the motion does."""
+    from bp3m.pipeline import xmatch_groups as xg
+    fs = [{'root': str(tmp_path / n), 'flc': 'x', 'catalog': 'x'} for n in ('iabc01a1q', 'iabc01a2q')]; key = {'a': 1}
+    st = {'iabc01a1q': {'status': 'success', 'n_matched': 50}, 'iabc01a2q': {'status': 'failed', 'n_matched': 0}}
+    monkeypatch.setattr(xg, '_status', lambda r: st[r.name]); monkeypatch.setattr(xg, 'light_groups', lambda f, c: [fs])
+    sig = xg.light_signature(fs, key)
+    for s in st.values():
+        s['group_pass'] = {'sig': sig}
+    class Reached(Exception):
+        pass
+    def stop(f):
+        raise Reached
+    monkeypatch.setattr(xg, 'field_zp_reference', stop)
+    old = dict(FILL); new = dict(FILL, cells={(1, 2): (5., -2., .3)})
+    assert LF.group_key(key, old) is key and LF.group_key(key, None) is key
+    assert xg.run_group_pass(fs, None, {}, lambda m: {}, LF.group_key(key, old), log=lambda *a: None) == 0
+    with pytest.raises(Reached):
+        xg.run_group_pass(fs, None, {}, lambda m: {}, LF.group_key(key, new), log=lambda *a: None)

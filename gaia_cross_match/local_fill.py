@@ -13,7 +13,10 @@ wrong by up to ~10 mas/yr: 1 to 2 px in 2002 images.  Rule L2:
   star     a star without a motion takes the value (and width) of its own cell, every other star the field value
 
 Switch BP3M_XMATCH_LOCAL_FILL: 'off' (DEFAULT: nothing changes, to the last digit) | 'on'.  It is NOT part of the match key
-(as BP3M_XMATCH_DRIFT): the status file records it with the other switches, and a cached match is not redone because of it.
+(as BP3M_XMATCH_DRIFT).  A match made with it carries 'match_motion': 'local' in its status file (the 'switches in effect' of
+that file are those of its LAST writer, which may only have added a note).  With 'on', an image that touches a proven cell and
+whose match does not carry the record counts as NOT done (redo_reason), and visit groups are looked at again (group_key):
+no field holds both kinds of match in silence.  Not redone, but named: marked images and those placed by a special search.
 DR4 only (it replaces the whole-field value, which DR3 tables do not have).  Parallax: the field value, unchanged."""
 from __future__ import annotations
 
@@ -35,6 +38,37 @@ def mode(env=None) -> str:
     if v not in ('on', 'off'):
         raise ValueError(f"{ENV}={v!r}: 'on' or 'off'")
     return v
+
+
+def record() -> dict:
+    """What a status file of a match attempt made NOW must carry ({} with the switch off: files unchanged)."""
+    return {'match_motion': 'local'} if mode() == 'on' else {}
+
+
+def group_key(params_key: dict, field_fill) -> dict:
+    """The visit-group memory's params: another key when local values are in use (a member that failed with the field value may be
+    found now; its match file, which the memory looks at, is the same: none)."""
+    return dict(params_key, match_motion='local') if (field_fill or {}).get('cells') else params_key
+
+
+SPECIAL = ('drift_search', 'seeded_retry', 'second_round', 'way_back')
+
+
+def redo_reason(status: "dict | None", image_path, field_fill: dict, marked: bool = False) -> tuple:
+    """('redo' | 'keep' | 'special', text) for an image whose cached match would be kept."""
+    if marked or not status or status.get('match_motion') == 'local' or status.get('status') not in ('success', 'failed') or not field_fill.get('cells'):
+        return 'keep', ''
+    from bp3m.gaia_store import image_disc
+    from bp3m.pipeline.cross_match import GAIA_SUBSET_MARGIN_ARCSEC
+    d = image_disc(image_path, GAIA_SUBSET_MARGIN_ARCSEC)
+    if d is None:
+        raise RuntimeError(f"{ENV}=on: no place on the sky for {image_path} (header)")
+    n = sum(c in field_fill['cells'] for c in cells_of_discs([d]))
+    if not n:
+        return 'keep', ''
+    if (status.get('origin') or {}).get('how') in SPECIAL or status.get('seed_retry') or status.get('drift'):
+        return 'special', 'placed by a special search with the field motion'
+    return 'redo', f'matched with the field motion, {n} sky cell(s) of its own are proven'
 
 
 def cell_of(ra, dec):

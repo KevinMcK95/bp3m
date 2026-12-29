@@ -103,6 +103,7 @@ def _write_xmatch_status(root: Path, status: str, params_meta: dict,
         **({'marked_by': mark_copy['marked_by'], 'mark_copied_from': mark_copy['mark_copied_from']}
            if (mark_copy and status == 'failed') else {}),
         **({'origin': origin} if (origin is not None and status == 'success') else {}),
+        **__import__('gaia_cross_match.local_fill', fromlist=['record']).record(),      # 12-28: the motion this attempt used
         **({'superseded_mark': _mm} if _mm is not None else {}),      # kept through later successes AND failures (review 98)
         'params':    params_meta,
         'timestamp': datetime.datetime.now().isoformat(timespec='seconds'),
@@ -1193,7 +1194,7 @@ def run_cross_match(
                                           n_processes=n_processes)[1]
         _n_changed = _n_drift + run_group_pass(
             folders, gaia_df, _kw,
-            lambda m: dict(params_meta, gdc_id=catalog_gdc_id(m.catalog)), dict(params_meta),
+            lambda m: dict(params_meta, gdc_id=catalog_gdc_id(m.catalog)), _lf.group_key(dict(params_meta), _field_fill),
             n_processes=n_processes, force=force_group_pass,
             cache_path=Path(output_dir) / field_name / telescope.upper() / 'visit_groups_cache.json')
         if telescope.upper() == 'JWST':
@@ -1241,6 +1242,7 @@ def run_cross_match(
     skipped_nophot = []
     skipped_nonsci = []
     flagged_trailed: dict = {}
+    _lf_redo, _lf_special = [], []
     for hst in tqdm(folders, desc="  Checking cross-match cache", unit="img",
                     dynamic_ncols=True):
         root = Path(hst['root'])
@@ -1251,6 +1253,13 @@ def run_cross_match(
         if not force_rematch:
             action, reason = _xmatch_cache_status(
                 root, dict(params_meta_img, gdc_changed=catalog_gdc_changed(hst['catalog'])))
+            if action == 'skip' and _lf_on:          # 12-28: a cached match made with the field's motion where a local one is proven
+                from bp3m import match_files as _mfl, marked as _mkl
+                _what, _txt = _lf.redo_reason(_mfl.resolve(root, params_meta_img)['status_rec'], hst['flc'], _field_fill, _mkl.is_marked(root))
+                if _what == 'redo':
+                    action, reason = 'run', _txt; _lf_redo.append(name)
+                elif _what == 'special':
+                    _lf_special.append(name)
             if action == 'skip':
                 skipped.append(name)
                 continue
@@ -1312,6 +1321,10 @@ def run_cross_match(
             **({'telescope': 'JWST'} if telescope.upper() == 'JWST' else {}),   # d4k-jwst merge: HST kwargs unchanged
         }))
 
+    if _lf_redo:
+        print(f"  local motion: {len(_lf_redo)} image(s) matched with the field motion are matched again: {' '.join(_lf_redo[:20])}{' ...' if len(_lf_redo) > 20 else ''}")
+    if _lf_special:
+        print(f"  WARNING: local motion: {len(_lf_special)} image(s) placed by a special search keep their match made with the field motion: {' '.join(_lf_special)}")
     if skipped:
         print(f"  {len(skipped)} image(s) already matched — skipping.")
     if skipped_nophot:
