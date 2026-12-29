@@ -822,12 +822,90 @@ def _build_field_modes(copies, centre, out_npz, spacing_deg=None, check_n=400, s
                 check_rel_err=err, check_n=int(len(j)), tol=MODE_TOL, conditioning='none (d4k gives the kernel; no QSO conditioning)',
                 M='zero', modes_version=MODES_VERSION, n_d4k_rows_copies=int(n_all),
                 footprint_key=(None if footprints is None else _fp_key(footprints)), footprint_pad_arcsec=pad_arcsec,
-                n_footprints=(None if footprints is None else len(footprints)), sha256=_sha(out), created=datetime.datetime.now().isoformat(timespec='seconds'))
+                n_footprints=(None if footprints is None else len(footprints)),
+                footprints=(None if footprints is None else [np.asarray(q, float).tolist() for q in footprints]), sha256=_sha(out), created=datetime.datetime.now().isoformat(timespec='seconds'))
     Path(str(out) + '.json').write_text(json.dumps(meta, indent=1))
     if verbose:
         print(f'  d4k field modes {out.name}: {n} sources' + (f' (of {n_all} d4k rows; {len(footprints)} footprints + {pad_arcsec:g}")' if footprints is not None else '') + f', K = {K} ({cum[K - 1]:.4f} of the trace), {len(zra)} inducing points '
               f'(spacing {sp:.3f} deg), check max rel err {err:.1e}', flush=True)
     return out
+
+
+def _recorded_footprints(meta, folder, centre):
+    """The footprints a mode file was built with, or None.  Files from 12-29 on list them in their json.  Older ones hold only the
+    hash; the per-image cache beside them is taken instead when its polygons give exactly that hash (so it is proven, not assumed)."""
+    want = meta.get('footprint_key')
+    if not want or want == 'full-table':
+        return None
+    tries = []
+    if meta.get('footprints'):
+        tries.append([np.asarray(q, float) for q in meta['footprints']])
+    else:
+        try:
+            c = json.loads((Path(folder) / 'd4k_image_footprints.json').read_text())
+        except (OSError, ValueError):
+            return None
+        for names in (list(c), sorted(c)):                      # the hash depends on the order: as cached, by image name
+            q = [np.asarray(x, float) for k in names for x in c[k]['polys']]
+            tries.append(q)
+            if len(q) != meta.get('n_footprints') and q:        # stray images of the field are in the cache but not in the hash
+                from .gaia_modes import _unit, FOOTPRINT_MARGIN_DEG
+                c0 = _unit([centre[0]], [centre[1]])[0]
+                far = np.array([np.degrees(np.arccos(np.clip(_unit(x[:, 0], x[:, 1]) @ c0, -1, 1))).min() for x in q])
+                n = int(meta.get('n_footprints') or 0)
+                if 0 < n < len(q):
+                    lim = np.sort(far)[n - 1]; tries.append([x for x, r in zip(q, far) if r <= lim])
+    for q in tries:
+        if q and _fp_key(q) == want:
+            return q
+    return None
+
+
+def _covering_file(folder, pkg, copies, centre, polys, pad_arcsec, verbose=True):
+    """12-29 (audit review 447 item 4): a mode file already in `folder` that covers this run, or None (then one is built).
+
+    The file name holds the hash of the footprints of the SELECTED images, so a run with fewer images (27 polariser exposures left
+    out in two fields) built a new file and every stored single-image fit counted as made with another model.  A stored file is
+    taken only when all of this holds: same package, same Gaia tables (md5), centre, modes version, tolerance and pad; its own
+    footprints are known (_recorded_footprints) and every footprint of the run is one of them; every d4k source of the tables inside
+    the run's footprints + pad is in the file, by id; the content has the hash of its json.  Of several the one with the fewest
+    sources, then by name.  The exact name is looked for before this is called."""
+    from .gaia_modes import in_footprints
+    md5 = [_md5(p) for p in copies]; cen = [round(float(c), 6) for c in centre]; vert = lambda q: np.round(np.asarray(q, float), 7).tobytes()
+    need, found, ids = {vert(q) for q in polys}, [], None
+    for j in sorted(Path(folder).glob(f'd4kmodes_{pkg.version}_fp*.npz.json')):
+        f = Path(str(j)[:-5])
+        if _ext_base(f) != f or not f.exists():
+            continue
+        try:
+            m = json.loads(j.read_text())
+            same = (m['d4k_package']['manifest_sha256'] == pkg.manifest_sha256 and m['copies_md5'] == md5 and m['modes_version'] == MODES_VERSION
+                    and [round(float(c), 6) for c in m['centre']] == cen and m['tol'] == MODE_TOL and float(m['footprint_pad_arcsec']) == pad_arcsec)
+            n = int(m['n_sources'])
+        except (ValueError, KeyError, TypeError):
+            continue
+        if same:
+            found.append((n, f.name, f, m))
+    for n, name, f, m in sorted(found, key=lambda t: t[:2]):
+        q = _recorded_footprints(m, folder, centre)
+        if q is None or not need <= {vert(x) for x in q}:
+            continue
+        if m.get('sha256') != _sha(f):
+            print(f'  d4k field modes: {name} not taken, its content does not match its json', flush=True)
+            continue
+        if ids is None:
+            T = pd.concat([pd.read_csv(p, usecols=['source_id', 'ra', 'dec', 'd4k_status'], dtype={'source_id': np.int64}) for p in copies], ignore_index=True)
+            T = T[T.d4k_status == STATUS_D4K]; ids = np.unique(T.source_id.to_numpy()[in_footprints(T.ra.to_numpy(float), T.dec.to_numpy(float), polys, pad_arcsec)])
+        with np.load(f, allow_pickle=False) as z:
+            lack = int((~np.isin(ids, z['source_id'])).sum())
+        if lack:
+            print(f'  d4k field modes: {name} not taken, {lack} source(s) of this run are not in it', flush=True)
+            continue
+        if verbose:
+            print(f'  d4k field modes: {name} taken, not built again: made with {len(q)} image footprints, among them all {len(polys)} of this run; '
+                  f'holds all {len(ids)} d4k sources needed (of its {n})', flush=True)
+        return f
+    return None
 
 
 def _fp_key(polys) -> str:
@@ -1065,4 +1143,8 @@ def ensure_field_modes(copies, centre, out_dir=None, verbose=True, image_files=N
         meta = json.loads(Path(str(out) + '.json').read_text())
         if meta.get('sha256') == _sha(out):
             return _extended(out)
+    if polys:
+        cov = _covering_file(d, pkg, copies, centre, polys, float(pad_arcsec), verbose=verbose)
+        if cov is not None:
+            return _extended(cov)
     return build_field_modes(copies, centre, out, verbose=verbose, footprints=polys, pad_arcsec=(float(pad_arcsec) if polys else None))
