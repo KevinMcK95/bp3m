@@ -324,13 +324,17 @@ def propagate_zps_bfs(component, pairwise_zps, ref_name):
 
 
 def zp_mode():
-    """12-23 (audit eighth review, item 2).  BP3M_XMV_ZP = 'bfs' (default: zero points along one spanning tree from the
-    reference image, each image judged against the reference) or 'lsq' (zero points from all overlaps at once, each image
-    judged against all the images it overlaps).  'lsq' has no path and no special image, so its flags do not depend on the
-    order or the names of the images."""
+    """BP3M_XMV_ZP = 'bfs' (default: zero points along one spanning tree from the reference image, each image judged against
+    the reference) or 'robust' (12-29, audit reviews 379 to 388: zero points from all overlaps at once, links that do not fit
+    weighted down, and NO verdict on whole images: only the per-star test decides).  'robust' has no path and no special
+    image, so its flags do not depend on the order or the names of the images.
+    'lsq' (12-23) is withdrawn: plain least squares let a few false links drag good images, and its image verdict refused
+    healthy faint images as a whole."""
     m = os.environ.get('BP3M_XMV_ZP', 'bfs').strip().lower()
-    if m not in ('bfs', 'lsq'):
-        raise ValueError(f"BP3M_XMV_ZP={m!r}: expected 'bfs' or 'lsq'")
+    if m == 'lsq':
+        raise ValueError("BP3M_XMV_ZP='lsq' was withdrawn on 2026-12-29 (its image test refused healthy faint images); use 'robust'")
+    if m not in ('bfs', 'robust'):
+        raise ValueError(f"BP3M_XMV_ZP={m!r}: expected 'bfs' or 'robust'")
     return m
 
 
@@ -355,6 +359,48 @@ def solve_zps_lsq(component, pairwise_zps, ref_name):
     L = coo_matrix((v_, (r_, c_)), shape=(N, N)).tocsc()[keep][:, keep]
     x = np.zeros(N); x[keep] = spsolve(L, rhs[keep])
     return {n: float(x[ix[n]]) for n in names}
+
+
+ROBUST_ZP_MAG = 0.03      # a link that misses by more than this has its weight cut to ROBUST_ZP_MAG / |misfit| (Huber)
+
+
+def solve_zps_robust(component, pairwise_zps, ref_name, width=ROBUST_ZP_MAG, max_iter=1000, tol=1e-6):
+    """Zero points as solve_zps_lsq, but a pair's misfit counts squared only up to `width` mag and linearly beyond it: a link that
+    rests on a few wrongly matched stars (off by magnitudes) cannot drag an image that hundreds of stars hold in place.  Solved by
+    repeating the least-squares solution with weight n_shared * min(1, width / |misfit|) until no pair's misfit changes by more
+    than `tol` mag (misfits do not depend on the reference image)."""
+    names = set(component)
+    links = [(a, b, *pairwise_zps[(a, b)]) for (a, b) in sorted(k for k in pairwise_zps if k[0] < k[1] and k[0] in names and k[1] in names)]
+    zp = solve_zps_lsq(component, pairwise_zps, ref_name)
+    if len(links) < len(names):                              # a tree: every link is fitted exactly, nothing to weigh
+        return zp
+    mis = np.array([zp[b] - zp[a] - z for a, b, z, _ in links])
+    for _ in range(max_iter):
+        w = width / np.maximum(np.abs(mis), width)
+        zp = solve_zps_lsq(component, {(a, b): (z, n * wi) for (a, b, z, n), wi in zip(links, w)}, ref_name)
+        new = np.array([zp[b] - zp[a] - z for a, b, z, _ in links])
+        change, mis = float(np.max(np.abs(new - mis))), new
+        if change < tol:
+            break
+    else:
+        print(f'  WARNING: robust zero points of {len(names)} images (reference {ref_name}) still change by {change:.2g} mag after {max_iter} rounds')
+    return zp
+
+
+def link_misfits(component, pairwise_zps, zps):
+    """{image: (median misfit of its links weighted by shared stars [mag], number of links, shared stars over all links)}: for
+    information only.  Sign as residual_after_zp: positive when the image is brighter than its partners say."""
+    names = set(component); L = {n: [] for n in names}
+    for (a, b), (z, n) in pairwise_zps.items():
+        if a in names and b in names:
+            L[a].append((zps[b] - zps[a] - z, n))
+    out = {}
+    for name, l in L.items():
+        if not l:
+            out[name] = (np.nan, 0, 0); continue
+        l = sorted(l); d = np.array([x[0] for x in l]); c = np.cumsum([float(x[1]) for x in l])
+        out[name] = (float(d[np.searchsorted(c, .5 * c[-1])]), len(l), int(round(c[-1])))
+    return out
 
 
 def mad(x):
@@ -391,7 +437,7 @@ def wcs_offset_px(d_i, d_ref):
 # ---------------------------------------------------------------------------
 
 def validate_filter_group(group, ref_name, zp_dict, mag_scatter_thr, offset_tol_mag,
-                          offset_tol_px, cross_camera_extra_tol=0.05, z_outlier=3.0, image_test='ref'):
+                          offset_tol_px, cross_camera_extra_tol=0.05, z_outlier=3.0, image_test='ref', misfits=None):
     """
     Validate a set of images forming one overlap-connected component.
 
@@ -459,27 +505,11 @@ def validate_filter_group(group, ref_name, zp_dict, mag_scatter_thr, offset_tol_
         .apply(per_source_stats)
         .reset_index())
 
-    # --- 12-23, image_test='consensus' (BP3M_XMV_ZP=lsq): each image against ALL the images it shares stars with ---
-    # per detection, the mean of the OTHER images' normalised magnitudes of that star (inverse-variance weights when errors
-    # exist), minus this image's; the image's offset is the median over its stars seen in two or more images.  No image is
-    # special, so the verdict does not depend on which image is the reference.  The extra cross-camera tolerance goes to
-    # images whose camera is not the component's most common one (ties: first camera name).
-    _cons = None
-    if image_test == 'consensus':
-        _c = combined[np.isfinite(combined['mag_norm'].to_numpy())].copy()
-        _w = (1.0 / (np.clip(_c['mag_err'].to_numpy(), 1e-4, None) + 0.01) ** 2) if has_err else np.ones(len(_c))
-        _w = np.where(np.isfinite(_w), _w, 0.0)
-        _c['_w'] = _w; _c['_wm'] = _w * _c['mag_norm'].to_numpy()
-        _g = _c.groupby('gaia_source_id')
-        _sw, _swm = _g['_w'].transform('sum').to_numpy(), _g['_wm'].transform('sum').to_numpy()
-        _den = _sw - _w
-        _ok = _den > 1e-12 * np.maximum(_sw, 1e-300)
-        _c['_d'] = np.where(_ok, (_swm - _c['_wm'].to_numpy()) / np.where(_ok, _den, 1.0) - _c['mag_norm'].to_numpy(), np.nan)
-        _cons = {n: g['_d'].to_numpy()[np.isfinite(g['_d'].to_numpy())] for n, g in _c.groupby('image')}
-        _cams = sorted(d['camera'] for d in group.values())
-        _main_cam = max(sorted(set(_cams)), key=_cams.count)
-    elif image_test != 'ref':
+    # image_test='none' (BP3M_XMV_ZP=robust, 12-29): no verdict on whole images; `misfits` (link_misfits) is recorded only
+    if image_test not in ('ref', 'none'):
         raise ValueError(f'image_test={image_test!r}')
+    if image_test == 'none' and misfits is None:
+        raise ValueError("image_test='none' needs the link misfits")
 
     # --- Per-image stats vs reference ---
     image_stats = {}
@@ -501,16 +531,13 @@ def validate_filter_group(group, ref_name, zp_dict, mag_scatter_thr, offset_tol_
         else:
             residual_after_zp = np.nan
             offset_mag_ok     = True
-        if _cons is not None:
-            _dv = _cons.get(name, np.zeros(0))
-            tol = offset_tol_mag if d['camera'] == _main_cam else offset_tol_mag + cross_camera_extra_tol
-            n_shared = int(len(_dv))
-            residual_after_zp = float(np.median(_dv)) if n_shared >= 3 else np.nan
-            offset_mag_ok = (abs(residual_after_zp) < tol) if n_shared >= 3 else True
+        if image_test == 'none':
+            residual_after_zp, _, n_shared = misfits[name]
+            offset_mag_ok = True
 
         image_stats[name] = {
             'ref_image':          ref_name,
-            'mag_scale':          'mag_st_gdc+CrossZP' if _cons is None else 'mag_st_gdc+LsqZP',
+            'mag_scale':          'mag_st_gdc+CrossZP' if image_test == 'ref' else 'mag_st_gdc+RobustZP',
             'same_camera_as_ref': same_camera,
             'used_stmag':         True,
             'n_shared_with_ref':  n_shared,
@@ -1159,12 +1186,13 @@ def validate_target(target, data_dir, mag_scatter_thr=0.1,
 
             ref_name = pick_reference(comp, {n: len(images[n]['matched']) for n in comp})
             _zm = zp_mode()
-            zp_dict  = propagate_zps_bfs(comp, pairwise, ref_name) if _zm == 'bfs' else solve_zps_lsq(comp, pairwise, ref_name)
+            zp_dict  = propagate_zps_bfs(comp, pairwise, ref_name) if _zm == 'bfs' else solve_zps_robust(comp, pairwise, ref_name)
             group    = {n: images[n] for n in comp_names}       # 12-23: name order (was set order)
 
             source_stats, image_stats = validate_filter_group(
                 group, ref_name, zp_dict, mag_scatter_thr, offset_tol_mag, offset_tol_px,
-                image_test='ref' if _zm == 'bfs' else 'consensus')
+                image_test='ref' if _zm == 'bfs' else 'none',
+                misfits=None if _zm == 'bfs' else link_misfits(comp, pairwise, zp_dict))
 
             for name in comp_names:
                 out = write_source_quality(images[name], source_stats, image_stats,
