@@ -1813,6 +1813,18 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
                 hst_cat = hst_cat[~_bad_sig]
                 _orig_row_idx = _orig_row_idx[~_bad_sig]
                 _is_core = _is_core[~_bad_sig]
+        from gaia_cross_match import match_rules as _mr      # 12-28: opt-in rules, HST only
+        _mr_err = 0.0 if _is_jwst_img else _mr.hst_err_max()
+        _mr_gate = not _is_jwst_img and _mr.tight_gate()
+        _mr_tier = not _is_jwst_img and _mr.next_tier()
+        if _mr_err:
+            _he = np.sqrt(np.maximum(np.asarray(hst_cat['cov_xx_gdc'], float), np.asarray(hst_cat['cov_yy_gdc'], float)))
+            _ek = _he <= _mr_err
+            print(f"  {_mr.ERR_ENV}={_mr_err:g}: {int((~_ek).sum())} of {len(_ek)} detections have a stated position error above it "
+                  f"(star candidates among them: {int((~_ek & np.asarray(hst_cat['is_star_candidate'], bool)).sum())}): they take no part")
+            hst_cat = hst_cat[_ek]
+            _orig_row_idx = _orig_row_idx[_ek]
+            _is_core = _is_core[_ek]
         x_hst      = hst_cat['x_gdc'].astype(float)
         y_hst      = hst_cat['y_gdc'].astype(float)
         # Learned GDC correction (same applier and sign as the BP3M loaders: corrected = x_gdc - bias),
@@ -2051,7 +2063,9 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
                     _sd['_full_idx'] = True
                     _sd['q'], _sd['m'] = f'tri{_ntri}', float('nan')
                     _extra_seeds.append(_sd)
-        for _tier_name, _seed_mask, _hst_d, _stars_only in ([] if best is not None else _disc_tiers):
+        _tier_at, _n_tiers = -1, 1
+        for _tier_k, (_tier_name, _seed_mask, _hst_d, _stars_only) in enumerate([] if best is not None else _disc_tiers):
+            _tier_at = _tier_k
             _n_seed = int(_seed_mask.sum())
             if _n_seed < 3:
                 print(f"  Skipping tier '{_tier_name}': only {_n_seed} Gaia stars available.")
@@ -2186,7 +2200,19 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
                           f"with a predicted Gaia position good to < {resid_tight_px} px")
                     _rs = counted_resid_sigma(final_mdf['dx'].values[_tk], final_mdf['dy'].values[_tk], np.ones(int(_tk.sum()), bool))
                 print(f"  Residual sigma of the counted matches: {_rs:.3f} px (gate {RESID_RMS_MAX_PX} px)")
-                if not (_rs <= RESID_RMS_MAX_PX):   # 12-05 fix 6
+                _judged = False
+                if _mr_gate:      # 12-28 BP3M_XMATCH_TIGHT_GATE: the well-measured stars alone decide, where there are enough
+                    _tt = _cnt_all & np.asarray(in_has_pms, bool)[g_final] & (np.asarray(g_err_in, float)[g_final] < _mr.GATE_ERR_PX)
+                    if int(_tt.sum()) >= _mr.GATE_MIN_ROWS:
+                        _gl = _mr.gate_limit(int(_tt.sum()))
+                        _rt = counted_resid_sigma(final_mdf['dx'].values[_tt], final_mdf['dy'].values[_tt], np.ones(int(_tt.sum()), bool))
+                        print(f"  {_mr.GATE_ENV}=on: {int(_tt.sum())} well-measured rows, width {_rt:.3f} px (gate {_gl:.3f} px)")
+                        if not (_rt <= _gl):
+                            return dict(ok=False, reason=f'residual sigma {_rt:.2f} px of {int(_tt.sum())} well-measured rows > {_gl:.3f} px — wrong solution rejected.')
+                        _judged = True
+                    else:
+                        print(f"  {_mr.GATE_ENV}=on: {int(_tt.sum())} well-measured rows (< {_mr.GATE_MIN_ROWS}): the ordinary gate applies")
+                if not _judged and not (_rs <= RESID_RMS_MAX_PX):   # 12-05 fix 6
                     return dict(ok=False, reason=f'residual sigma {_rs:.2f} px > {RESID_RMS_MAX_PX} px — wrong solution rejected.')
             # JWST absolute photometric gate: the matched stars' AB - G must look like stars, not like the
             # spike / wing detections of saturated stars (5-8 mag too faint).  Measured on the matches that are not
@@ -2248,6 +2274,39 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
                 print(f"  --- candidate {_k + 1}/{len(_cands)}: q<{_cand['q']} m<{_cand['m']:.1f} ({_cand['n_match']} seeds) ---")
             _results.append(_evaluate(_cand))
         _good = [r for r in _results if r['ok']]
+        # 12-28 BP3M_XMATCH_NEXT_TIER: all candidates of this tier refused -> the next tier, as when none was found; the
+        # false-alarm probability is multiplied by the number of tiers whose candidates were judged
+        while _mr_tier and not _good and guess_affine is None and _tier_at + 1 < len(_disc_tiers):
+            _best2 = None
+            for _tier_k in range(_tier_at + 1, len(_disc_tiers)):
+                _tier_at = _tier_k
+                _tier_name, _seed_mask, _hst_d, _stars_only = _disc_tiers[_tier_k]
+                if int(_seed_mask.sum()) < 3 or _hst_d is None or len(_hst_d['x']) == 0:
+                    continue
+                print(f"  {_mr.TIER_ENV}=on: all candidates of [{used_tier}] refused -> trying 4P discovery [{_tier_name}]")
+                _best2 = _run_4p_discovery(_hst_d, gaia_field, params, max_mag_diff, selection='evaluate', scale_sweep=scale_sweep,
+                                           discovery_max_offset=discovery_max_offset, seed_quality_mask=_seed_mask, debug_verbose=True,
+                                           sigma_rot_deg=sigma_rot_deg, sigma_scale=sigma_scale, mask_before_cap=_fixes, seed_radii=seed_radii)
+                if _best2 is not None:
+                    break
+            if _best2 is None:
+                break
+            best, used_tier, _used_stars_only = _best2, _tier_name, _stars_only
+            _n_tiers += 1
+            _cands = [best] + list(best.get('_alternatives', []))[:_max_candidates() - 1]
+            _res2 = []
+            for _k, _cand in enumerate(_cands):
+                print(f"  --- [{used_tier}] candidate {_k + 1}/{len(_cands)}: q<{_cand['q']} m<{_cand['m']:.1f} ({_cand['n_match']} seeds) ---")
+                r = _evaluate(_cand)
+                if r['ok']:
+                    r['_fap'] = min(1.0, r['_fap'] * _n_tiers)
+                    if not r['_fap'] < CHANCE_FA_PROB:
+                        r = dict(ok=False, reason=f"not significant against chance after {_n_tiers} tiers (P={r['_fap']:.2e}) — spurious solution rejected.")
+                _res2.append(r)
+            _good = [r for r in _res2 if r['ok']]
+            if _good:                   # else the first tier's refusals stay the reason that is recorded
+                _results = _res2
+                print(f"  {_mr.TIER_ENV}=on: accepted at tier {_n_tiers} of those judged [{used_tier}] (P x {_n_tiers})")
         if _anc is not None and _good:
             _agree = []
             for r in _good:
@@ -2331,6 +2390,7 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
         if guess_affine is None and _search_px0 >= LOOK_ELSEWHERE_MIN_OFFSET_PX:   # 12-24: look-elsewhere form for the widest search
             _cle = _pick['counts_le']
             _glam, _gtr, _gfap = chance_significance_global(_pick['n_win'], _cle, _search_px0)
+            _gfap = min(1.0, _gfap * _n_tiers)      # 12-28: x 1 unless a later tier was judged
             _glob = (_search_px0, _pick['n_win'], _glam, _gtr, _gfap, len(_cle), int(np.sum(_cle)), int(np.max(_cle)))
             print(f"  Chance test over the +-{_search_px0} px search: {_pick['n_win']} counted matches, lam = {_glam:.4f} "
                   f"((sum {int(np.sum(_cle))} of {len(_cle)} shifted-copy counts + 1) / {len(_cle)}; largest {int(np.max(_cle))}), "

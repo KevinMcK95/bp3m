@@ -103,7 +103,7 @@ def _write_xmatch_status(root: Path, status: str, params_meta: dict,
         **({'marked_by': mark_copy['marked_by'], 'mark_copied_from': mark_copy['mark_copied_from']}
            if (mark_copy and status == 'failed') else {}),
         **({'origin': origin} if (origin is not None and status == 'success') else {}),
-        **__import__('gaia_cross_match.local_fill', fromlist=['record']).record(),      # 12-28: the motion this attempt used
+        **__import__('gaia_cross_match.match_rules', fromlist=['record']).record(),      # 12-28: the motion and the opt-in rules this attempt used
         **({'superseded_mark': _mm} if _mm is not None else {}),      # kept through later successes AND failures (review 98)
         'params':    params_meta,
         'timestamp': datetime.datetime.now().isoformat(timespec='seconds'),
