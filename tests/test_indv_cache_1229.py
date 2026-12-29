@@ -93,13 +93,21 @@ def test_an_extended_mode_file_is_the_same_model_only_for_identical_rows(tmp_pat
     assert 'differ' in IC.stale(cfg, d, run)
 
 
-def test_a_moved_folder_and_another_family(tmp_path, family):
+def test_a_moved_folder_and_another_family(tmp_path, family, capsys):
     f = family; new = tmp_path / 'moved'; new.mkdir()
     for k in ('base', 'e1'):
         (new / f[k].name).write_bytes(f[k].read_bytes())
     cfg, d, run = _pair(tmp_path, f['base'], f['ids'][:9])
     run['gaia_spec'] = SPEC + str(new / f['base'].name)
+    for q, h in ((f['base'], 'h1'), (new / f['base'].name, 'h1')):
+        (q.parent / (q.name + '.json')).write_text(json.dumps({'sha256': h}))
     assert IC.stale(cfg, d, run) == ''
+    (new / (f['base'].name + '.json')).write_text(json.dumps({'sha256': 'h2'}))      # both files there, other content
+    assert 'other content' in IC.stale(cfg, d, run)
+    cfg['gaia_model'] = SPEC + '/gone/' + f['base'].name                              # the recorded path is gone: said once
+    IC._NOTED.clear(); capsys.readouterr()
+    assert IC.stale(cfg, d, run) == '' and IC.stale(cfg, d, run) == ''
+    assert capsys.readouterr().out.count('accepted by its name') == 1
     cfg['gaia_model'] = SPEC + str(f['e1']); run['gaia_spec'] = SPEC + str(new / f['e1'].name)
     assert 'another folder' in IC.stale(cfg, d, run)          # the name of an extended copy does not fix its content
     other = f['tmp'] / 'd4kmodes_x_fpaaaa_cccc.npz'; _write(other, f['ids'], f['M'], f['W'], f['R'])
@@ -128,3 +136,68 @@ def test_the_list_and_the_printed_reasons(tmp_path, family):
     runs = {'jabc01abq': run, 'jabc01acq': {**run, 'gdc_id': 'g2'}, 'jabc01adq': run}
     assert IC.cached(list(runs), tmp_path / 'fits', runs.get, log=out.append) == ['jabc01abq']
     assert len(out) == 1 and 'gdc_id: 1' in out[0] and 'no stored fit: 1' in out[0]
+
+
+@pytest.mark.parametrize('bad', ['12.0', '1.28e5', 'x', ''])
+def test_an_id_that_is_not_a_whole_number_is_refused(tmp_path, family, bad):
+    cfg, d, run = _pair(tmp_path, family['base'], family['ids'][:9])
+    with open(d / 'stellar_astrometry.csv', 'a') as f:
+        f.write(f'{bad},1.0\n')
+    run['gaia_spec'] = SPEC + str(family['e1'])
+    assert 'not a whole number' in IC.stale(cfg, d, run)
+
+
+def test_a_damaged_file_is_not_usable_and_does_not_stop_the_run(tmp_path, family):
+    cfg, d, run = _pair(tmp_path, family['base'], family['ids'][:9])
+    (d / 'stellar_astrometry.csv').write_text('')
+    run['gaia_spec'] = SPEC + str(family['e1']); out = []
+    assert IC.cached(['jabc01abq'], tmp_path / 'fits', lambda n: run, log=out.append) == []
+    assert 'could not be compared' in out[0]
+
+
+def _run_source():
+    from pathlib import Path
+    return (Path(__file__).resolve().parents[1] / 'bp3m_run.py').read_text()
+
+
+def _want_keys():
+    """The keys bp3m_run.py really asks for, read from its source."""
+    import re
+    s = _run_source(); i = s.index('_want_params = {')
+    return re.findall(r"'(\w+)':", s[i:s.index('\n            }', i)])
+
+
+def test_every_compared_setting_refuses_a_planted_difference(tmp_path, family):
+    """Audit review 404 item 3d: moving the test out of bp3m_run.py has lost no key."""
+    from bp3m.pipeline.run_alignment import INDV_RESULT_KW
+    want = _want_keys()
+    assert set(want) == {'n_iter', 'n_samples', 'clip_sigma', 'poly_order', 'split_ccd', 'fit_chip_offset', 'inflate_hst_errors',
+                         'two_phase_align', 'pos_err_floor', 'hst_noise_model', 'hst_prior_model', 'hst_sibling_prior',
+                         'pos_corr_model', 'indv_fit_version'}               # the list of the old function (a717f65)
+    cfg, d, run = _pair(tmp_path, family['base'], family['ids'][:9])
+    kw = {k: 0.01 if k == 'pos_err_floor' else 1 for k in INDV_RESULT_KW}
+    par = {k: 0.01 if k == 'pos_err_floor' else 1 for k in want}
+    cfg.update(par, indv_run_kw=kw, indv_run_kw_sha=_sha(kw)); run.update(kw=dict(kw), kw_sha=_sha(kw), params=dict(par))
+    assert IC.stale(cfg, d, run) == ''
+    for k in want:
+        assert IC.stale(cfg, d, {**run, 'params': {**par, k: 2}}) == k
+    for k in INDV_RESULT_KW:
+        q = {**kw, k: 2}
+        assert IC.stale(cfg, d, {**run, 'kw': q, 'kw_sha': _sha(q)}) == k
+        c = {**cfg, 'indv_run_kw': {x: v for x, v in kw.items() if x != k}}; c['indv_run_kw_sha'] = _sha(c['indv_run_kw'])
+        assert IC.stale(c, d, run) == k                       # a setting the stored fit did not record
+    old = {k: v for k, v in cfg.items() if not k.startswith('indv_run_kw')}
+    for k in run['cli']:
+        assert k in IC.stale(old, d, {**run, 'cli': {**run['cli'], k: 1}})
+    c = {k: v for k, v in cfg.items() if k != 'gdc_id'}
+    assert IC.stale(c, d, run) == '' and IC.stale(c, d, {**run, 'gdc_file': 'OFFICIAL_JFRAME'}) == 'gdc_id'
+
+
+def test_the_run_hands_over_everything_the_test_reads():
+    import re
+    s = _run_source(); i = s.index('def _run_of(_img):'); given = set(re.findall(r"'(\w+)':", s[i:s.index('_n_all = len(', i)]))
+    from pathlib import Path
+    read = set(re.findall(r"run\['(\w+)'\]", Path(IC.__file__).read_text()))
+    assert read == given
+    j = s.index('_cli_kw = {'); assert set(re.findall(r"'(\w+)':", s[j:i])) == {
+        'pos_corr_table', 'exclude_2p_from_alignment', 'sigma_rot_deg', 'sigma_scale', 'sigma_skew', 'sigma_pointing_mas', 'sigma_chip_px'}

@@ -18,6 +18,14 @@ from pathlib import Path
 ID_COLUMNS = ('gaia_source_id', 'source_id', 'Gaia_id')
 
 
+_NOTED = set()
+
+
+def _note(text):
+    if text not in _NOTED:
+        _NOTED.add(text); print(text, flush=True)
+
+
 def _model_reason(cfg, fit_dir, run_spec):
     from bp3m.gaia_model import parse_recorded
     a = parse_recorded(cfg.get('gaia_model')).spec
@@ -28,14 +36,23 @@ def _model_reason(cfg, fit_dir, run_spec):
         return 'gaia_model'
     fa, fb = Path(ra[2]), Path(rb[2])
     if fa.name == fb.name:                     # the name holds the key of package, tables, centre and footprints; an extended copy's
-        return '' if not re.search(r'_ext\d+$', fa.stem) else 'gaia_model (extended mode file in another folder)'     # does not
+        if re.search(r'_ext\d+$', fa.stem):                                                                         # does not
+            return 'gaia_model (extended mode file in another folder)'
+        if fa.exists():                        # audit review 404 item 3b: both there: the recorded hashes of the content decide
+            ha, hb = (json.loads(Path(str(f) + '.json').read_text()).get('sha256') for f in (fa, fb))
+            return '' if ha and ha == hb else 'gaia_model (same name, other content)'
+        _note(f'  stored fits: Gaia mode file accepted by its name, the recorded path is gone: {fa}')
+        return ''
     from bp3m.gaia_d4k import modes_family_equivalent
     p = Path(fit_dir) / 'stellar_astrometry.csv'
     with open(p, newline='') as f:
         r = csv.reader(f); h = next(r); k = [c for c in ID_COLUMNS if c in h]
         if not k:
             return 'gaia_model (no star ids in the stored fit)'
-        i = h.index(k[0]); ids = [int(x[i]) for x in r if re.fullmatch(r'\d+', x[i])]
+        i = h.index(k[0]); raw = [x[i] for x in r]
+    if not all(re.fullmatch(r'-?\d+', x) for x in raw):      # audit review 404 item 3a: never compare only a part of the stars
+        return 'gaia_model (a star id of the stored fit is not a whole number)'
+    ids = [int(x) for x in raw]
     if not ids:
         return 'gaia_model (no star ids in the stored fit)'
     ok, why, _ = modes_family_equivalent(fb.parent / fa.name, fb, ids)      # both beside the run's file
@@ -121,7 +138,10 @@ def cached(names, root, run_of, log=print):
             cfg = json.loads((d / 'run_config.json').read_text())
         except Exception:
             no['run_config.json not readable'] += 1; continue
-        why = stale(cfg, d, run_of(n))
+        try:
+            why = stale(cfg, d, run_of(n))
+        except Exception as e:                 # audit review 404 item 3c: a damaged file = not usable, with the reason
+            why = f'could not be compared ({type(e).__name__}: {str(e)[:80]})'
         if why:
             no[why] += 1
         else:
