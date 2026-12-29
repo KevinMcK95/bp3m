@@ -1032,6 +1032,7 @@ def download_hst_images(
                     elif status == 'broken':
                         tqdm.write(f"  WARNING: {fname} is corrupt ({detail}) "
                                    f"— will re-download.")
+                        _refuse_clearing_when_locked(dest)
                         if dest.exists():
                             dest.unlink()
                         _invalidate_psf_cache(dest)
@@ -1043,7 +1044,6 @@ def download_hst_images(
                         if detail:   # detail == fail_reason
                             tqdm.write(f"  WARNING: {fname} is a failed observation "
                                        f"({detail}) — skipping all downstream steps.")
-                            _invalidate_psf_cache(dest)
                             failed_obsids[obs_id] = detail
                         already.append(row_idx)
 
@@ -1091,8 +1091,8 @@ def download_hst_images(
         # KEPT (user 2026-09-25).  The PSF-fit cache compares each FLC's content
         # fingerprint (size + DATE/PROCTIME/CAL_VER) with the one recorded at fit
         # time, so a changed delivery is refit automatically and an identical one
-        # is reused.  (Corrupt files and failed observations are still invalidated
-        # individually above/below.)
+        # is reused.  (Corrupt files are still invalidated
+        # individually above/below; failed observations are not, 12-29.)
         pass
 
         from bp3m.offline import refuse as _offline_refuse
@@ -1161,7 +1161,6 @@ def download_hst_images(
                 if fail_reason:
                     print(f"  WARNING: {fname} is a failed observation ({fail_reason}) — "
                           f"skipping all downstream steps.")
-                    _invalidate_psf_cache(dest)
                     failed_obsids[obs_id] = fail_reason
             if _new_entries:
                 try:
@@ -1762,8 +1761,18 @@ def _count_gaia_in_footprints(obs_df: pd.DataFrame,
     return pd.Series(counts, index=obs_df.index)
 
 
+def _refuse_clearing_when_locked(flc_path: Path) -> None:
+    """A run limited to named images (BP3M_INDV_ALLOWED) only reads catalogues and matches: clearing them is an error."""
+    if __import__('os').environ.get('BP3M_INDV_ALLOWED', '').strip():
+        raise RuntimeError(f"BP3M_INDV_ALLOWED: the catalogue and match files of {Path(flc_path).parent.name} would be "
+                           f"deleted; a run limited to named images must not do that. Nothing was deleted.")
+
+
 def _invalidate_psf_cache(flc_path: Path) -> None:
-    """Delete PSF and cross-match caches for a given FLC path, if they exist."""
+    """Delete PSF and cross-match caches for a given FLC path, if they exist.  Only for a file that is replaced (corrupt,
+    downloaded again).  NOT for a failed observation (12-29): a verdict can change with the rules, the catalogue costs a PSF
+    fit, and a status file can carry an exposure mark; the failed list keeps the image out of the later steps."""
+    _refuse_clearing_when_locked(flc_path)
     for p in (flc_path.parent / f"{flc_path.stem}_catalog.fits",
               flc_path.parent / "psf_params.json",
               flc_path.parent / "matched_gaia.csv",
