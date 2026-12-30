@@ -299,6 +299,27 @@ def _scan_orbit_context(mast, pat, quiet=False):
 
 
 # ---------------------------------------------------------------- the applier ----
+# 12-29 (audit review 467 item 3): the keys of a model json.  APPLIED change the correction; RECORD only document the fit (all keys of
+# the 2,092 model files stored on 12-29).  A key in neither set stops the load: an older bp3m would otherwise leave a term out silently.
+SPEC_APPLIED = frozenset("""key filter h hm spans knot_yr fit_ranges cte cte_amp cte_serial phase_K orbit_features orbit_feature_list
+    era_delta dm_uniform dm_clamp_hi""".split())
+SPEC_RECORD = frozenset("""chip_dc_pin copied_from copied_from_file dm_clamp_source gaia_inflation heldout_chi2_after heldout_chi2_before
+    images_train jump_w lam n_train note orbit_sigma physical_prior_from physical_prior_note pool tau_x tau_y v10_mode v13cp_arm
+    v13cp_decided_on v13cp_source""".split())
+
+
+def _checked_model(spec, bx, by, where):
+    """_Model(spec), after the checks that no key is unknown and that the coefficients fit the column layout."""
+    unknown = sorted(set(spec) - SPEC_APPLIED - SPEC_RECORD)
+    if unknown:
+        raise ValueError(f'pos_corr_basis: {where}: unknown key(s) {", ".join(unknown)}: this bp3m does not know what they do to the '
+                         f'correction (add them to SPEC_APPLIED or SPEC_RECORD)')
+    m = _Model(spec)
+    if len(bx) != m.ncol or len(by) != m.ncol:
+        raise ValueError(f'pos_corr_basis: {where}: {len(bx)} and {len(by)} coefficients, the layout has {m.ncol} columns')
+    return m
+
+
 class PosCorrBasis:
     def __init__(self, spec: str):
         """spec = 'DIR' (all basis_*.json in DIR), 'DIR:TAG', or 'DIR:TAG:noorbit' (orbit-conditioned terms left out;
@@ -328,7 +349,7 @@ class PosCorrBasis:
         self.models = {}
         for f in files:
             s = json.load(open(f)); z = np.load(f[:-5] + '.npz')
-            self.models[(s['key'], s['filter'])] = (_Model(s), z['bx'], z['by'], s)
+            self.models[(s['key'], s['filter'])] = (_checked_model(s, z['bx'], z['by'], f), z['bx'], z['by'], s)
         normf = os.path.join(d, 'normalization.json')
         # 11-28 (audit H9): no normalization.json = no inst_mag0 -> dm = NaN -> a NaN correction on every row (silently, before).
         # Hard error: a basis model dir without it is incomplete (no legitimate run can use it).
