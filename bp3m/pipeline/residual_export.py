@@ -602,6 +602,9 @@ def _in_selection(images, sel):
     return v if any(x is np.nan for x in of.values()) else v.astype(bool)
 
 
+IMAGE_ROWS_AT_ONCE = 200
+
+
 def _stream_table(root, redo, key, sel, tmp):
     """12-18 (streaming consolidation, RAM fix): the same file as pd.concat(parts).to_csv(tmp) without holding the table.
     Pass 1 reads each part once for its columns / dtypes only; the target schema is pd.concat of the ZERO-ROW parts (pandas 3:
@@ -625,11 +628,14 @@ def _stream_table(root, redo, key, sel, tmp):
             t0.to_csv(fh, index=False)
             return 0
         first = True
-        for i in redo:
-            p = _read_part(root, i, key)
-            if p is None:
+        # 12-30 (audit review 508 item 4): the image table has ONE row and hundreds of columns per image; joined one by one it took
+        # most of an hour for 9,035 images.  Joined in batches, t0 still first (each value cast as before): the same bytes.
+        step = IMAGE_ROWS_AT_ONCE if key == 'images' else 1
+        for a in range(0, len(redo), step):
+            parts = [p for p in (_read_part(root, i, key) for i in redo[a:a + step]) if p is not None]
+            if not parts:
                 continue
-            p = pd.concat([t0, p], ignore_index=True)
+            p = pd.concat([t0] + parts, ignore_index=True); del parts
             if sel is not None:
                 p['in_selection'] = _in_selection(p['image'], sel)
             if len(p) or first:
