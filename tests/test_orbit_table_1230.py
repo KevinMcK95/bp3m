@@ -274,3 +274,4 @@ def test_an_image_without_a_detection_is_failed_and_no_error_of_the_correction(t
     """12-30: 27 images of two fields have catalogues of 0 rows.  There is nothing to correct: 'failed' as before, never 'error' (the field would stop at every run)."""
     st, k, err, log, d = _match_a_made_image(tmp_path, monkeypatch, known, rows=0)
     assert err is None and st['status'] == 'failed' and k == 0 and not list(d.glob('matched_gaia*')), (err, st)
+    assert 'no detection in the catalogue' in log and 'PHOTFLAM' not in log
