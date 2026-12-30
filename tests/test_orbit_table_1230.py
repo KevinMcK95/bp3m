@@ -76,6 +76,13 @@ def test_the_prior_does_not_pass_over_a_missing_exposure(tmp_path):
     with pytest.raises(T.OrbitTableError): ref.coef(_hdr('jaaa02aaq'), base=P.PosCorrBasis(_model(tmp_path)))
 
 
+def test_the_prior_passes_over_no_failure_of_the_orbit_values_but_takes_an_exposure_without_a_track(tmp_path, monkeypatch):
+    m = P.PosCorrBasis(_model(tmp_path)); ref = R.PriorCentreRef.__new__(R.PriorCentreRef); ref._cache = {}; seen = []
+    monkeypatch.setattr(R.PriorCentreRef, 'predict', lambda self, hdr, z=None, t=None: seen.append(z)); ref.coef(_hdr('jaaa01adq'), base=m); assert seen == [None]
+    monkeypatch.setattr(m, 'orbit_row', lambda h: 1 / 0)
+    with pytest.raises(ZeroDivisionError): ref.coef(_hdr('jaaa01abq'), base=m)
+
+
 def test_a_model_without_a_table_is_as_before(tmp_path):
     m = P.PosCorrBasis(_model(tmp_path, rows=None)); assert m.orbit_table is None
     z, ok = m.orbit_row(_hdr('jaaa02aaq')); assert not ok and not z.any() and m.last_orbit['source'] == 'field'

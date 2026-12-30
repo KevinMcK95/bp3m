@@ -129,13 +129,8 @@ class PriorCentreRef:
             return self._cache[key]
         z = None
         if base is not None and hasattr(base, 'orbit_row'):
-            try:
-                zr, ok = base.orbit_row(hdr)
-                z = np.asarray(zr, float) if ok else None
-            except __import__('bp3m.orbit_table', fromlist=['OrbitTableError']).OrbitTableError:      # 12-30: never passed over
-                raise
-            except Exception:
-                z = None
+            zr, ok = base.orbit_row(hdr)          # 12-30 (audit review 501 item 3): any failure is an error; no jitter track = not ok
+            z = np.asarray(zr, float) if ok else None
         p = self.predict(hdr, z, getattr(base, 'orbit_table', None))
         if p is None:
             out = None
