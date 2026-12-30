@@ -233,9 +233,8 @@ def test_visits_added_at_the_same_time_are_all_kept(tmp_path):
     assert {v + 'aaq' for v in V} <= set(T.OrbitTable(p).rows)
 
 
-@pytest.mark.parametrize('known', [True, False])
-def test_the_match_of_an_image_whose_correction_fails_is_an_error_and_not_a_match_without_it(tmp_path, monkeypatch, known):
-    """The real matcher on a small made image: with the exposure in the table the correction is applied; without, status 'error', no match stored."""
+def _match_a_made_image(tmp_path, monkeypatch, known, rows=60):
+    """The real matcher on a small made image; rows=0: a catalogue without a detection.  Returns status, number, error, log, folder."""
     import pandas as pd
     from astropy.io import fits
     from bp3m import match_files as MF
@@ -250,12 +249,28 @@ def test_the_match_of_an_image_whose_correction_fails_is_an_error_and_not_a_matc
     fits.HDUList([h, s]).writeto(d / f'{name}_flc.fits')
     c = dict(x=x, y=y, x_gdc=x, y_gdc=y, mag=rng.uniform(-13, -9, n), mag_gdc=rng.uniform(-13, -9, n), mag_st_gdc=rng.uniform(18, 21, n), mag_err_gdc=np.full(n, .01), sky=np.full(n, 10.),
              cov_xx_gdc=np.full(n, 1e-4), cov_yy_gdc=np.full(n, 1e-4), cov_xy_gdc=np.zeros(n), **{k: np.full(n, .05) for k in ('qfit', 'chi2', 'concentration', 'psf_frac', 'n_sat', 'n_neighbors', 'dist_nearest', 'dist_nearest_brighter', 'flux')})
-    fits.BinTableHDU.from_columns([fits.Column(k, 'D', array=v) for k, v in c.items()] + [fits.Column('chip_ext', 'J', array=np.ones(n, int)), fits.Column('is_star_candidate', 'L', array=np.ones(n, bool))]).writeto(d / f'{name}_flc_catalog.fits')
-    g = dict(source_id=np.arange(1, n + 1) * 128, ra=10 + (2048 - x) * 0.05 / 3600 / np.cos(np.radians(30)), dec=-30 + (y - 1024) * 0.05 / 3600, gmag=c['mag_st_gdc'], ruwe=np.ones(n), pmra=np.zeros(n), pmdec=np.zeros(n), parallax=np.zeros(n))
+    mag_st = c['mag_st_gdc']
+    c = {q_: v[:rows] for q_, v in c.items()}
+    fits.BinTableHDU.from_columns([fits.Column(k, 'D', array=v) for k, v in c.items()] + [fits.Column('chip_ext', 'J', array=np.ones(rows, int)), fits.Column('is_star_candidate', 'L', array=np.ones(rows, bool))]).writeto(d / f'{name}_flc_catalog.fits')
+    g = dict(source_id=np.arange(1, n + 1) * 128, ra=10 + (2048 - x) * 0.05 / 3600 / np.cos(np.radians(30)), dec=-30 + (y - 1024) * 0.05 / 3600, gmag=mag_st, ruwe=np.ones(n), pmra=np.zeros(n), pmdec=np.zeros(n), parallax=np.zeros(n))
     g.update({k: np.full(n, .1) for k in ('ra_error', 'dec_error', 'pmra_error', 'pmdec_error', 'parallax_error')}); g.update({k: np.ones(n) for k in ('bp_rp', 'nu_eff_used_in_astrometry')}, pseudocolour=np.full(n, np.nan), ecl_lat=np.full(n, -20.0), astrometric_params_solved=np.full(n, 31), clean_label=np.ones(n, bool))
     g.update({f'{a}_{b}_corr': np.zeros(n) for a, b in (('ra', 'dec'), ('ra', 'parallax'), ('ra', 'pmra'), ('ra', 'pmdec'), ('dec', 'parallax'), ('dec', 'pmra'), ('dec', 'pmdec'), ('parallax', 'pmra'), ('parallax', 'pmdec'), ('pmra', 'pmdec'))})
     hst = dict(root=str(d), flc=str(d / f'{name}_flc.fits'), catalog=str(d / f'{name}_flc_catalog.fits')); pm = dict(T3._params(spec), gdc_id=CM.catalog_gdc_id(hst['catalog']))
     nm, k, err = CM._match_one((hst, pd.DataFrame(g), {'params_meta': pm, 'pos_corr_model': spec})); st = json.loads((d / f'xmatch_status_{MF.key_for(pm)}.json').read_text()); MF.clear(); C._PCM_CACHE.clear()
     log = ''.join(p.read_text() for p in d.glob('processing_log*'))
+    return st, k, err, log, d
+
+
+@pytest.mark.parametrize('known', [True, False])
+def test_the_match_of_an_image_whose_correction_fails_is_an_error_and_not_a_match_without_it(tmp_path, monkeypatch, known):
+    """With the exposure in the table the correction is applied; without, status 'error', no match stored."""
+    st, k, err, log, d = _match_a_made_image(tmp_path, monkeypatch, known)
     if known: assert err is None and st['status'] != 'error' and 'Learned GDC correction applied' in log
     else: assert st['status'] == 'error' and k == 0 and 'jaaa02aaq is not in the orbit table' in err and not list(d.glob('matched_gaia*'))
+
+
+@pytest.mark.parametrize('known', [True, False])
+def test_an_image_without_a_detection_is_failed_and_no_error_of_the_correction(tmp_path, monkeypatch, known):
+    """12-30: 27 images of two fields have catalogues of 0 rows.  There is nothing to correct: 'failed' as before, never 'error' (the field would stop at every run)."""
+    st, k, err, log, d = _match_a_made_image(tmp_path, monkeypatch, known, rows=0)
+    assert err is None and st['status'] == 'failed' and k == 0 and not list(d.glob('matched_gaia*')), (err, st)

@@ -1840,7 +1840,7 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
             _mb = _pcm.bias(hst_cat, _pcm.read_header(hst['flc']))
             if _mb is not None:
                 x_hst = x_hst - np.asarray(_mb[0], float); y_hst = y_hst - np.asarray(_mb[1], float)
-                print(f'  Learned GDC correction applied ({pos_corr_model}): median |bias| = {np.median(np.hypot(_mb[0], _mb[1])):.4f} px')
+                print(f'  Learned GDC correction applied ({pos_corr_model}): median |bias| = {np.median(np.hypot(_mb[0], _mb[1])) if len(x_hst) else 0.0:.4f} px' + ('' if len(x_hst) else ' (no detection)'))
             else:
                 print(f'  Learned GDC correction: no model for this instrument/filter — positions unchanged')
         mag_hst_gdc = hst_cat['mag_gdc'].astype(float)

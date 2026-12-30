@@ -432,6 +432,8 @@ class PosCorrBasis:
             raise ValueError(f'pos_corr_basis: {self.dir}/normalization.json has no inst_mag0 for {key}/{filt} although a model '
                              f'exists for it (the correction would be NaN)')
         model, bx, by, spec = mdl; n = len(tbl)
+        if n == 0:                     # 12-30: a catalogue without a detection (27 images of two fields) has nothing to correct; no error
+            return np.zeros(0), np.zeros(0)
         x = np.asarray(tbl['x'], float); y = np.asarray(tbl['y'], float)
         # 11-29 (decision 10): PHYSICAL chip and y_chip (a single-extension top-chip subarray has chip_ext 1); full frames unchanged
         from bp3m.chip_geometry import physical_chip
