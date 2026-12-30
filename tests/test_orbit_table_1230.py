@@ -6,6 +6,7 @@ import types
 
 import numpy as np
 import pytest
+from astropy.io import fits
 
 from bp3m import orbit_table as T
 from bp3m import pos_corr_basis as P
@@ -101,8 +102,7 @@ def test_a_table_that_is_not_usable_is_refused_at_load(tmp_path, bad, msg):
 
 
 def _disk(root, rows, tracks):
-    """FLC headers and one jitter file as they lie in a field (real FITS files, read by scan_visit)."""
-    from astropy.io import fits
+    """FLC headers and one jitter file as they lie in a field (real FITS files, read by scan_visit); the track is one on an orbit, the table asks for that."""
     for i, t0, f in rows:
         d = root / i; d.mkdir(parents=True); h = fits.PrimaryHDU()
         for k, v in dict(ROOTNAME=i, INSTRUME='ACS', DETECTOR='WFC', FILTER1=f, FILTER2='CLEAR2L', EXPSTART=t0, EXPEND=t0 + 0.005, EXPTIME=432.0, RA_TARG=10.0, DEC_TARG=-30.0).items(): h.header[k] = v
@@ -110,7 +110,7 @@ def _disk(root, rows, tracks):
     if tracks:
         H = [fits.PrimaryHDU()]
         for i in tracks:
-            b = fits.BinTableHDU.from_columns([fits.Column('Latitude', 'D', array=np.linspace(-20, 20, 9)), fits.Column('Longitude', 'D', array=np.linspace(30, 60, 9))]); b.header['EXPNAME'] = i[:8] + 'j'; H.append(b)
+            b = fits.BinTableHDU.from_columns([fits.Column(k, 'D', array=x) for k, x in zip(('Seconds', 'Latitude', 'Longitude'), _track(145))]); b.header['EXPNAME'] = i[:8] + 'j'; H.append(b)
         (root / rows[0][0][:6].ljust(9, '0')).mkdir(exist_ok=True); fits.HDUList(H).writeto(root / rows[0][0][:6].ljust(9, '0') / 'x_jit.fits')
 
 
@@ -120,7 +120,7 @@ def test_scan_and_the_field_give_the_same_values_when_the_folder_holds_the_whole
     (tmp_path / 'n').mkdir(); spec = _model(tmp_path / 'n'); T.write(tmp_path / 'n' / T.NAME, rows); new = P.PosCorrBasis(spec)
     for i in ('jbbb01aaq', 'jbbb01abq'):
         h = old.read_header(mast / i / f'{i}_flc.fits'); a, oka = old.orbit_row(h); b, okb = new.orbit_row(h)
-        assert oka and okb and np.allclose(a, b, rtol=0, atol=1e-12) and a.any()
+        assert oka and okb and np.allclose(a, b, rtol=0, atol=0.005) and a.any()      # the velocity in the table is that of the orbit: 0.5 ppm
 
 
 def test_add_a_visit_keeps_the_table_before_and_names_the_values_that_changed(tmp_path):
@@ -275,3 +275,71 @@ def test_an_image_without_a_detection_is_failed_and_no_error_of_the_correction(t
     st, k, err, log, d = _match_a_made_image(tmp_path, monkeypatch, known, rows=0)
     assert err is None and st['status'] == 'failed' and k == 0 and not list(d.glob('matched_gaia*')), (err, st)
     assert 'no detection in the catalogue' in log and 'PHOTFLAM' not in log
+
+
+def _track(n=61, step=3.0, inc=28.5):
+    """a circular orbit as a jitter file gives it: seconds, latitude, longitude of the ground point"""
+    s = np.arange(n) * step; u = np.radians(40 + 0.0629 * s); i = np.radians(inc)
+    return s, np.degrees(np.arcsin(np.sin(i) * np.sin(u))), (np.degrees(np.arctan2(np.cos(i) * np.sin(u), np.cos(u))) - 360.98564736629 * s / 86400 + 25) % 360
+
+
+@pytest.mark.parametrize('bad,want', [((), (0, 30, 60)), ((0,), (1, 30, 60)), ((30,), (0, 29, 60)), ((60,), (0, 30, 59)), ((0, 1, 30, 29), (2, 31, 60)), ((17,), (0, 30, 60))])
+def test_a_sample_off_the_orbit_is_replaced_by_the_nearest_good_one(bad, want):
+    s, la, lo = _track(); la = la.copy()
+    for k in bad: la[k] = -la[k] + 3
+    assert T.good_samples(s, la, lo) == want
+
+
+@pytest.mark.parametrize('n,bad,want', [(3, (), (0, 1, 2)), (3, (1,), None), (4, (0,), (1, 2, 3)), (61, tuple(range(61)), None)])
+def test_a_track_without_three_good_samples_is_no_track(n, bad, want):
+    s, la, lo = _track(n); lo = lo.copy(); rng = np.random.default_rng(3)
+    for k in bad: lo[k] = rng.uniform(0, 360)
+    assert T.good_samples(s, la, lo) == want
+
+
+def test_a_sample_that_is_not_a_number_is_not_used():
+    s, la, lo = _track(); la = la.copy(); la[30] = np.nan
+    assert T.good_samples(s, la, lo) == (0, 29, 60)
+
+
+def _jit(p, root, s, la, lo):
+    h = fits.BinTableHDU.from_columns([fits.Column(k, 'D', array=x) for k, x in (('Seconds', s), ('Latitude', la), ('Longitude', lo))]); h.header['EXPNAME'] = root[:8] + 'j'; fits.HDUList([fits.PrimaryHDU(), h]).writeto(p, overwrite=True); return str(p)
+
+
+def test_the_phase_with_a_bad_sample_is_that_of_the_whole_track_and_a_good_track_is_untouched(tmp_path):
+    s, la, lo = _track(); h = dict(HDR, ROOTNAME='jbbb01aaq', EXPSTART=56000.0, EXPEND=56000.0 + 180 / 86400, CRVAL1=10.0, CRVAL2=-30.0)
+    old, ok = P.orbit_features(h, _jit(tmp_path / 'a_jit.fits', 'jbbb01aaq', s, la, lo)); new, ok2 = P.orbit_features(h, str(tmp_path / 'a_jit.fits'), pick=T.good_samples)
+    assert ok and ok2 and np.allclose(old, new, rtol=0, atol=0.005)          # samples at start, middle and end: the same (0.5 ppm; phase far better)
+    for k in (0, 30, 60):
+        b = la.copy(); b[k] = -60.0; j = _jit(tmp_path / f'b{k}_jit.fits', 'jbbb01aaq', s, b, lo)
+        was, _ = P.orbit_features(h, j); now, ok3 = P.orbit_features(h, j, pick=T.good_samples)
+        assert ok3 and np.abs(now - new).max() < 0.02, (k, now - new)
+        assert np.abs(was - old).max() > 0.05                               # seen without the repair (at least the velocity, set to 0: it was 0.08)
+    j = _jit(tmp_path / 'c_jit.fits', 'jbbb01aaq', s[:3], np.array([la[0], -50.0, la[2]]), lo[:3]); z, ok4 = P.orbit_features(h, j, pick=T.good_samples); assert not ok4 and not np.any(z)
+
+
+def test_an_error_while_the_table_is_made_is_not_an_exposure_without_a_track(tmp_path):
+    s, la, lo = _track(); j = _jit(tmp_path / 'a_jit.fits', 'jbbb01aaq', s, la, lo); h = dict(HDR, ROOTNAME='jbbb01aaq')      # no pointing
+    assert P.orbit_features(h, j)[1] is False                   # as before for a model without a table
+    with pytest.raises(TypeError): P.orbit_features(h, j, pick=T.good_samples)
+
+
+def test_a_track_of_which_half_is_off_the_orbit_is_no_track():
+    s, la, lo = _track(); a, b = la.copy(), la.copy(); a[:31] += 40; b[:20] += 40
+    assert T.good_samples(s, a, lo) is None and T.good_samples(s, b, lo) == (20, 30, 60)
+
+
+@pytest.mark.parametrize('first,n', [(0.0, 4), (1.95, 4), (2.0, 3)])
+def test_a_short_exposure_has_the_velocity_of_the_long_one_around_it(tmp_path, first, n):
+    """samples of 3 s that do not begin with the exposure: with start / middle / end as their times the velocity is off by several ppm"""
+    s, la, lo = _track(121, 1.0); h = dict(HDR, ROOTNAME='jbbb01aaq', EXPSTART=56000.0, EXPEND=56000.0 + 120 / 86400, CRVAL1=100.0, CRVAL2=20.0); f = P.ORBIT_FEATURES.index
+    long, _ = P.orbit_features(h, _jit(tmp_path / 'l_jit.fits', 'jbbb01aaq', s, la, lo), pick=T.good_samples)
+    k = np.arange(50, 50 + 3 * n, 3); t0 = 56000.0 + (50 - first) / 86400; hs = dict(h, EXPSTART=t0, EXPEND=t0 + 12 / 86400); j = _jit(tmp_path / 's_jit.fits', 'jbbb01aaq', s[k] - 50 + first, la[k], lo[k])
+    short, ok = P.orbit_features(hs, j, pick=T.good_samples); was, _ = P.orbit_features(hs, j); i, d = f('va_tot_ppm'), f('va_drift_ppm')
+    assert ok and abs(short[i] - long[i]) < 0.005 and abs(short[d]) < 0.02          # 0.5 ppm, 0.2 ppm
+    assert max(abs(was[i] - long[i]), abs(was[d])) > 0.02
+
+
+def test_a_track_without_motion_has_the_velocity_of_the_earth_alone_and_no_drift(tmp_path):
+    v, d = T.hst_velocity(56000.0, [6900., 0., 0.], [6900., 0., 0.], [6900., 0., 0.], 0.5); assert not v.any() and not d.any()
+    v, d = T.hst_velocity(56000.0, [6900., 0., 0.], [6900., 7., 0.], [6900., 14., 0.], 2.0); assert 7.5 < v[1] < 7.7 and abs(v[0]) < 0.01 and d[0] == pytest.approx(-0.0042, abs=2e-4)

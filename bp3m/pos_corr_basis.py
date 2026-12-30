@@ -180,9 +180,11 @@ class _Model:
 
 
 # ---------------------------------------------------------------- orbit features from the JIT file ----
-def orbit_features(hdr, jit_path, first_vf=1.0, t_in_visit_h=0.0):
+def orbit_features(hdr, jit_path, first_vf=1.0, t_in_visit_h=0.0, pick=None):
     """9 scaled features for this exposure (zeros if the JIT track is unavailable). first_vf / t_in_visit_h
-    need the visit context; the loader passes them when it has all exposures of the visit, else the defaults."""
+    need the visit context; the loader passes them when it has all exposures of the visit, else the defaults.
+    pick(seconds, lat, lon) -> the three samples to use (None: no track); without it the first, middle and last one, good or not
+    (bp3m.orbit_table passes orbit_table.good_samples; the velocity then comes from orbit_table.hst_velocity)."""
     z = np.zeros(len(ORBIT_FEATURES))
     try:
         from astropy.io import fits
@@ -198,25 +200,34 @@ def orbit_features(hdr, jit_path, first_vf=1.0, t_in_visit_h=0.0):
             d = hd[ext].data
             if d is None or len(d) < 3: return z, False
             lat = np.asarray(d['Latitude'], float); lon = np.asarray(d['Longitude'], float)
-        t0 = float(hdr['EXPSTART']); t1 = float(hdr['EXPEND']); tm = 0.5 * (t0 + t1); m = len(lat) // 2
+            if pick is not None: sec = np.asarray(d['Seconds'], float)
+        t0 = float(hdr['EXPSTART']); t1 = float(hdr['EXPEND']); tm = 0.5 * (t0 + t1); m = len(lat) // 2; a, e = 0, len(lat) - 1; T = (t1 - t0) * 86400
+        if pick is not None:
+            k = pick(sec, lat, lon)
+            if k is None: return z, False
+            a, m, e = k; t0, tm, t1 = [t0 + sec[i] / 86400 for i in k]      # the samples' own times (seconds since EXPSTART): start, middle and end of a 10 s exposure can be seconds away from them
         def eci(la, lo, mjd):
             g = EarthLocation.from_geodetic(lo * u.deg, la * u.deg, 530.0 * u.km).get_gcrs(Time(mjd, format='mjd'))
             return np.array([g.cartesian.x.to_value(u.km), g.cartesian.y.to_value(u.km), g.cartesian.z.to_value(u.km)])
-        r0, rm, r1 = eci(lat[0], lon[0], t0), eci(lat[m], lon[m], tm), eci(lat[-1], lon[-1], t1)
+        r0, rm, r1 = eci(lat[a], lon[a], t0), eci(lat[m], lon[m], tm), eci(lat[e], lon[e], t1)
         s = get_sun(Time(tm, format='mjd')).cartesian; s = np.array([s.x.value, s.y.value, s.z.value]); s /= np.linalg.norm(s)
         psi = lambda r: np.degrees(np.arccos(np.clip(np.dot(r / np.linalg.norm(r), s), -1, 1)))
         th = np.deg2rad(psi(rm) if psi(r1) > psi(r0) else 360 - psi(rm))
         along = np.dot(rm, s); perp = np.linalg.norm(rm - along * s); shadow = float((along < 0) and (perp < 6378.137))
         ra = np.deg2rad(float(hdr.get('CRVAL1', hdr.get('RA_TARG')))); de = np.deg2rad(float(hdr.get('CRVAL2', hdr.get('DEC_TARG'))))
         p = np.array([np.cos(de) * np.cos(ra), np.cos(de) * np.sin(ra), np.sin(de)])
-        vr0 = (rm - r0) / max((tm - t0) * 86400, 0.5); vr1 = (r1 - rm) / max((t1 - tm) * 86400, 0.5); vh = 0.5 * (vr0 + vr1)
+        vr0 = (rm - r0) / max((tm - t0) * 86400, 0.5); vr1 = (r1 - rm) / max((t1 - tm) * 86400, 0.5); vh = 0.5 * (vr0 + vr1); dv = 0.5 * (vr1 - vr0)
+        if pick is not None:
+            from bp3m.orbit_table import hst_velocity
+            vh, dv = hst_velocity(tm, r0, rm, r1, T)
         ve = get_body_barycentric_posvel('earth', Time(tm, format='mjd'))[1]; ve = np.array([ve.x.to_value('km/s'), ve.y.to_value('km/s'), ve.z.to_value('km/s')])
-        c = 299792.458; va_tot = np.dot(ve + vh, p) / c * 1e6; va_drift = (np.dot(vr1, p) - np.dot(vr0, p)) / 2 / c * 1e6
+        c = 299792.458; va_tot = np.dot(ve + vh, p) / c * 1e6; va_drift = np.dot(dv, p) / c * 1e6 if pick is not None else (np.dot(vr1, p) - np.dot(vr0, p)) / 2 / c * 1e6
         if abs(va_tot) > 130 or abs(va_drift) > 30: va_tot = va_drift = 0.0
         vals = dict(cos_th=np.cos(th), sin_th=np.sin(th), cos_2th=np.cos(2 * th), sin_2th=np.sin(2 * th), shadow=shadow,
                     first_vf=float(first_vf), t_in_visit_h=float(t_in_visit_h), va_tot_ppm=va_tot, va_drift_ppm=va_drift)
         z = np.array([vals[f] * ORBIT_SCALE.get(f, 1.0) for f in ORBIT_FEATURES]); return z, True
     except Exception:
+        if pick is not None: raise      # the orbit table: an error is not an exposure without a track
         return z, False
 
 
