@@ -349,3 +349,23 @@ def test_the_spread_of_an_ordinary_early_track_is_no_glitch_and_a_track_that_sta
     s, la, lo = _track(); rng = np.random.default_rng(1)
     assert T.good_samples(s, la + rng.normal(0, 0.7, 61), lo) == (0, 30, 60)
     assert T.good_samples(s, np.full(61, la[0]), lo[0] + 0.004 * s) is None
+
+
+@pytest.mark.parametrize('span', [5, 600, 2400, 2800, 2880, 2900, 3200, 4000])
+def test_the_velocity_is_right_beyond_half_an_orbit(span):
+    """audit review 526: from r0 x r1 it had the wrong sign from 2,880 s on (15 km/s off)"""
+    w = np.radians(0.0631); i = np.radians(28.5); R = 6940.0
+    p = lambda t: R * np.array([np.cos(w * t), np.sin(w * t) * np.cos(i), np.sin(w * t) * np.sin(i)]); v = lambda t: w * R * np.array([-np.sin(w * t), np.cos(w * t) * np.cos(i), np.cos(w * t) * np.sin(i)])
+    got, half = T.hst_velocity(59000.0, p(0), p(span / 2), p(span), span)
+    assert np.linalg.norm(got - v(span / 2)) < 0.1 and np.linalg.norm(half + w ** 2 * p(span / 2) * span / 4) < 0.01 * w ** 2 * R * span / 4
+
+
+def test_a_header_position_far_from_the_target_is_not_used_and_said(tmp_path, capsys):
+    i = 'jccc01aaq'; f = P.ORBIT_FEATURES.index('va_tot_ppm'); rows = [(i, 56000.0, 'F814W')]
+    for n, ra, dec in (('good', 10.0, -30.0), ('near', 10.9, -30.0), ('bad', 0.58, 0.08), ('turn', 370.0, -30.0)):
+        _disk(tmp_path / n, rows, [i])
+        with fits.open(tmp_path / n / i / f'{i}_flc.fits', mode='update') as h: h[1].header['CRVAL1'] = ra; h[1].header['CRVAL2'] = dec
+    capsys.readouterr(); v = {}; said = {}
+    for n in ('good', 'near', 'bad', 'turn'): v[n] = T.scan_visit(tmp_path / n, 'jccc01')[0]['va_tot_ppm']; said[n] = capsys.readouterr().out
+    assert v['good'] != 0 and v['bad'] == v['good'] and v['turn'] == pytest.approx(v['good'], abs=1e-6) and v['near'] != v['good']
+    assert i in said['bad'] and 'the target is used' in said['bad'] and not (said['good'] + said['near'] + said['turn']).strip()

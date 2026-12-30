@@ -149,7 +149,7 @@ def hst_velocity(mjd, r0, rm, r1, seconds):
     away from start, middle and end, and lag; va_drift of 6 to 12 s exposures came out up to 100 times the possible value)."""
     import numpy as np
     w = np.radians(np.interp((mjd - 51544.5) / 365.25 + 2000, *zip(*ORBIT_RATE))); R = (398600.4418 / w ** 2) ** (1 / 3)
-    u = lambda x: np.asarray(x) / np.linalg.norm(x); n = np.cross(u(r0), u(r1)); g = np.linalg.norm(n)
+    u = lambda x: np.asarray(x) / np.linalg.norm(x); n = np.cross(u(r0), u(rm)) + np.cross(u(rm), u(r1)); g = np.linalg.norm(n)      # over the middle sample: r0 x r1 turns over beyond half an orbit (2,880 s; audit review 526)
     if g < 1e-5: return np.zeros(3), np.zeros(3)      # no motion between the samples: the orbit's plane is not known, the Earth's velocity alone
     return w * R * np.cross(n / g, u(rm)), -w ** 2 * R * u(rm) * seconds / 4
 
@@ -175,6 +175,21 @@ def good_samples(sec, lat, lon):
     return tuple(k) if None not in k and k[0] < k[1] < k[2] else None
 
 
+MAX_OFF_TARGET_DEG = 1.0
+
+
+def pointing(h, image, log=print):
+    """Header values `h` with CRVAL1/2 replaced by RA_TARG/DEC_TARG when the two are more than 1 deg apart (audit review 526: the active
+    header solution of visit idio02 stands at 0.58, 0.08 deg, the field at 17.07, -72.89).  Said for every such exposure."""
+    v = [h.get(k) for k in ('CRVAL1', 'CRVAL2', 'RA_TARG', 'DEC_TARG')]
+    if any(x is None for x in v): return h
+    a, d, at, dt = [math.radians(float(x)) for x in v]
+    q = math.degrees(math.acos(max(-1.0, min(1.0, math.sin(d) * math.sin(dt) + math.cos(d) * math.cos(dt) * math.cos(a - at)))))
+    if not q > MAX_OFF_TARGET_DEG: return h
+    log(f'  {image}: header position {v[0]:.4f} {v[1]:.4f} is {q:.1f} deg from the target {v[2]:.4f} {v[3]:.4f}: the target is used')
+    return dict(h, CRVAL1=v[2], CRVAL2=v[3])
+
+
 def scan_visit(mast, visit):
     """Rows of all exposures of `visit` below `mast` (one folder per exposure: its FLC, else its FLT)."""
     from astropy.io import fits
@@ -191,6 +206,7 @@ def scan_visit(mast, visit):
         if f is None: continue
         with fits.open(f, memmap=True) as hd:
             h = {k: hd[0].header.get(k) for k in HDR_KEYS0}; h.update({k: hd[1].header[k] for k in HDR_KEYS1 if hd[1].header.get(k) is not None})
+        h = pointing(h, root)
         z, ok = orbit_features(h, jit[root[:8]], pick=good_samples) if root[:8] in jit else ([0.0] * len(ORBIT_FEATURES), False)
         out.append(dict(image=root, visit=visit, filt=filter_of(h), expstart=float(h['EXPSTART']), has_jitter=int(ok),
                         **{k: (float(v) / ORBIT_SCALE.get(k, 1.0) if ok else 0.0) for k, v in zip(ORBIT_FEATURES, z)}))
