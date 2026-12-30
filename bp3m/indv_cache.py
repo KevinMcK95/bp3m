@@ -105,6 +105,9 @@ def stale(cfg, fit_dir, run):
         return 'gaia_package_key'
     if recorded_align_switches(cfg) != run['align_switches']:
         return 'align_switches'                # 12-24 (audit review 37); no record = the old values
+    from bp3m.orbit_table import recorded_reason
+    if recorded_reason(cfg, cfg.get('pos_corr_model')):
+        return 'orbit values of the distortion model'      # 12-30 (audit review 500 item 4)
     if 'indv_run_kw_sha' in cfg:
         why = _kw_reason(cfg, run['kw'], run['kw_sha'])
         if why:

@@ -688,6 +688,7 @@ def run_alignment(  # noqa: C901
             'hst_noise_uncovered_floor_px': _hn_unc_floor,
             'pos_corr_status': _pc_status,
             'pos_corr_orbit': (__import__('bp3m.pos_corr_basis', fromlist=['orbit_summary']).orbit_summary(imgs) if pos_corr_model else None),
+            'pos_corr_orbit_table': __import__('bp3m.orbit_table', fromlist=['record']).record(pos_corr_model),     # path + sha256; not compared
             'bp3m_env': _prov.env_record(),
             'code': _prov.code_record(),                       # 12-23 (audit T1): commit / dirty flag / hash of the code imported
             # 11-29 (decision 9): the cross-match files this fit read (path, key, kind, sha256); every downstream stage

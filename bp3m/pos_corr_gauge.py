@@ -127,6 +127,9 @@ class GaugeFixedPosCorr:
             self.ref = ref
         else:
             self.ref = GaugeFixedPosCorr(ref, mode) if ref is not None else None
+            if self.ref is not None:                              # 12-30: one orbit table for the model and its reference
+                from bp3m.orbit_table import hand_down
+                hand_down(getattr(base, 'orbit_table', None), self.ref)
         self._cache = {}          # flc path -> dict(coef_x, coef_y, maps, info) or None
         self.last_info = None
         self.last_status = None

@@ -446,6 +446,12 @@ def check_files(cfg, stage: str, upstream: str, roles=None) -> None:
                 bad.append(f'{role}: {p} missing')
             elif sha256(p) != h:
                 bad.append(f'{role}: {p} changed (sha256)')
+    # 12-30 (audit review 500 item 3): the model's orbit table grows with every new visit, so its hash decides nothing; the values of
+    # the images of this alignment must be those it used
+    if roles is None or 'gdc_model' in roles:
+        from bp3m.orbit_table import recorded_reason
+        why = recorded_reason(cfg, cfg.get('pos_corr_model'))
+        if why: bad.append(f'gdc_model: {why}')
     if bad:
         raise SystemExit(f"{stage}: model file(s) recorded by the {upstream} alignment changed since it ran: " + '; '.join(bad[:10])
                          + (f' (+{len(bad) - 10} more)' if len(bad) > 10 else '') + ' -- re-align instead')

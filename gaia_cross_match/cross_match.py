@@ -1833,16 +1833,16 @@ def process_single_image(hst, gaia_df, hst_pix_floor=0.01, min_matches=3, zero_p
         # Learned GDC correction (same applier and sign as the BP3M loaders: corrected = x_gdc - bias),
         # so the cross-match sees the same frame the alignment will fit (user 2026-09-30).
         if pos_corr_model:
-            try:
-                _pcm = _pos_corr_applier(pos_corr_model)
-                _mb = _pcm.bias(hst_cat, _pcm.read_header(hst['flc']))
-                if _mb is not None:
-                    x_hst = x_hst - np.asarray(_mb[0], float); y_hst = y_hst - np.asarray(_mb[1], float)
-                    print(f'  Learned GDC correction applied ({pos_corr_model}): median |bias| = {np.median(np.hypot(_mb[0], _mb[1])):.4f} px')
-                else:
-                    print(f'  Learned GDC correction: no model for this instrument/filter — positions unchanged')
-            except Exception as _e:
-                print(f'  WARNING: learned GDC correction failed ({_e}) — positions unchanged')
+            # 12-30 (audit review 500 item 1): a correction that cannot be evaluated is an ERROR of the image (status 'error', matched again
+            # in the next run).  Until now it was a warning, the match was made on uncorrected positions and stored under the key of
+            # corrected ones.  'No model for this instrument / filter' (None) is not an error.
+            _pcm = _pos_corr_applier(pos_corr_model)
+            _mb = _pcm.bias(hst_cat, _pcm.read_header(hst['flc']))
+            if _mb is not None:
+                x_hst = x_hst - np.asarray(_mb[0], float); y_hst = y_hst - np.asarray(_mb[1], float)
+                print(f'  Learned GDC correction applied ({pos_corr_model}): median |bias| = {np.median(np.hypot(_mb[0], _mb[1])):.4f} px')
+            else:
+                print(f'  Learned GDC correction: no model for this instrument/filter — positions unchanged')
         mag_hst_gdc = hst_cat['mag_gdc'].astype(float)
         is_star    = hst_cat['is_star_candidate'].astype(bool)
         mag_err_hst = hst_cat['mag_err_gdc'].astype(float) if 'mag_err_gdc' in hst_cat.dtype.names else None

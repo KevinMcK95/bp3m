@@ -84,7 +84,7 @@ class PriorCentreRef:
         self._cache = {}
         self._base = None                      # GaugeFixedPosCorr over base_ref (lazy), for targets with base 'P'
 
-    def _base_linear(self, hdr):
+    def _base_linear(self, hdr, orbit_table=None):
         ref = self.m.get('base_ref')
         if not ref:
             return None
@@ -92,6 +92,9 @@ class PriorCentreRef:
             from bp3m.pos_corr_basis import make_pos_corr
             from bp3m.pos_corr_gauge import GaugeFixedPosCorr
             self._base = GaugeFixedPosCorr(make_pos_corr(ref), 'affine6')
+        # 12-30 (audit review 500 item 6): one orbit table for all: the base of the prior has orbit terms of its own (v4 C_r2 has)
+        from bp3m.orbit_table import hand_down
+        hand_down(orbit_table, self._base)
         pr = self._base._projection(hdr)
         return coef_to_linear(pr['cx'], pr['cy']) if pr is not None else None
 
@@ -99,7 +102,7 @@ class PriorCentreRef:
     def summary(self):
         return f"learned prior centres {self.m.get('version', '?')} ({self.path})"
 
-    def predict(self, hdr, orbit_scaled=None):
+    def predict(self, hdr, orbit_scaled=None, orbit_table=None):
         """dict(scale, rot, on, off, tau_*) for one exposure, or None (detector not modelled / no time)."""
         det = _det(hdr); md = self.m['detectors'].get(det); yr = _year(hdr)
         if md is None or not np.isfinite(yr):
@@ -111,7 +114,7 @@ class PriorCentreRef:
             v = float(design_row(spec, yr, _filter(hdr), z, self.orbit_names) @ np.asarray(mt['beta'], float))
             if mt.get('base') == 'P':
                 if base is None:
-                    base = self._base_linear(hdr)
+                    base = self._base_linear(hdr, orbit_table)
                 if base is None:               # base model does not cover this image: no reference for it
                     return None
                 v += base[t]
@@ -133,7 +136,7 @@ class PriorCentreRef:
                 raise
             except Exception:
                 z = None
-        p = self.predict(hdr, z)
+        p = self.predict(hdr, z, getattr(base, 'orbit_table', None))
         if p is None:
             out = None
         else:

@@ -10,11 +10,12 @@ One row per exposure (rootname): visit (rootname[:6]), filt, expstart (MJD), has
 pos_corr_basis.ORBIT_FEATURES; without a jitter track all 9 are 0.  The table knows exposures on disk only: a visit whose first exposures
 were never downloaded, or were taken with another camera, has t_in_visit_h too small for all its images, in training and here alike.
 
-A new exposure is added with its WHOLE visit:   python -m bp3m.orbit_table add TABLE MAST_ROOT VISIT
-(MAST_ROOT = <field>/HST/mastDownload/HST).  The table before is kept beside it as orbit_table.<first 8 of its sha256>.csv.  If the new
+A new exposure is added with its WHOLE visit:   python -m bp3m.orbit_table add TABLE VISIT MAST_ROOT [MAST_ROOT ..]
+(MAST_ROOT = <field>/HST/mastDownload/HST; name every field that holds a part of the visit: exposures elsewhere are not seen).  The table before is kept beside it as orbit_table.<first 8 of its sha256>.csv.  If the new
 exposure changes the values of others of the visit, their fits were made with the old ones: the label export refuses those until refitted."""
 from __future__ import annotations
 import csv
+import fcntl
 import glob
 import hashlib
 import io
@@ -22,6 +23,7 @@ import math
 import os
 import shutil
 import sys
+from functools import lru_cache
 
 NAME = 'orbit_table.csv'
 
@@ -72,8 +74,56 @@ class OrbitTable:
         i = str(image).lower()
         if i not in self.rows:
             raise OrbitTableError(f'{i} is not in the orbit table of the distortion model ({self.path}).  Add its whole visit: '
-                                  f'python -m bp3m.orbit_table add {self.path} <field>/HST/mastDownload/HST {i[:6]}')
+                                  f'python -m bp3m.orbit_table add {self.path} {i[:6]} <field>/HST/mastDownload/HST [..]')
         return self.rows[i]
+
+
+@lru_cache(maxsize=4)
+def _loaded(path, mtime_ns, size):
+    return OrbitTable(path)
+
+
+def load(path):
+    """The table at `path`, read once per process as long as the file does not change."""
+    s = os.stat(path); return _loaded(str(path), s.st_mtime_ns, s.st_size)
+
+
+def for_spec(spec):
+    """The orbit table of a correction spec ('DIR[:TAG..][+mlp:..][#gauge=..]'): the one in its model directory, or None."""
+    if not spec or str(spec).strip().lower() == 'none': return None
+    from bp3m.pos_corr_gauge import split_spec
+    p = os.path.join(str(split_spec(str(spec), with_ref=True)[0]).partition('+mlp:')[0].partition(':')[0], NAME)
+    return load(p) if os.path.exists(p) else None
+
+
+def record(spec):
+    t = for_spec(spec); return dict(path=t.path, sha256=t.sha256) if t is not None else None
+
+
+def scaled(row):
+    from bp3m.pos_corr_basis import ORBIT_FEATURES, ORBIT_SCALE
+    return [row[f] * ORBIT_SCALE.get(f, 1.0) for f in ORBIT_FEATURES]
+
+
+def recorded_reason(cfg, spec):
+    """'' when the orbit values a fit recorded (run_config.json 'pos_corr_orbit') are those of the model's table now, or the model has no
+    table; else what differs.  For everything that uses a stored alignment again (stored single fits, v2, pop fit, ..)."""
+    t = for_spec(spec)
+    if t is None: return ''
+    rec = (cfg or {}).get('pos_corr_orbit')
+    if rec is None: return 'the distortion model has an orbit table, the fit recorded no orbit values'
+    bad = []
+    for n, r in rec.items():
+        row = t.rows.get(str(n)[:9].lower())
+        if row is None or bool(row['has_jitter']) != bool(r['track']) or any(abs(a - b) > 1e-9 for a, b in zip(scaled(row), r['z'])): bad.append(str(n))
+    return f'orbit values of {len(bad)} image(s) are not those of the orbit table now ({", ".join(sorted(bad)[:5])})' if bad else ''
+
+
+def hand_down(table, applier):
+    """One table for the model, its reference and the base of its prior: `applier` (or what it wraps) reads its orbit values from `table`."""
+    while table is not None and applier is not None:
+        if 'orbit_table' in vars(applier): applier.orbit_table = table
+        applier = vars(applier).get('base')
 
 
 def place_in_visit(rows):
@@ -122,30 +172,35 @@ def write(path, rows):
     os.replace(tmp, path)
 
 
-def add_visit(path, mast, visit):
-    """Add the exposures of `visit` found below `mast`; those of the visit already in the table stay in it and keep their track.  Returns
-    (images added, images of the visit whose values changed)."""
-    t = OrbitTable(path); visit = str(visit).lower(); new = scan_visit(mast, visit)
-    if not new: raise OrbitTableError(f'no exposure of visit {visit} below {mast}')
-    old = {i: dict(r, image=i) for i, r in t.rows.items() if r['visit'] == visit}; both = {i: dict(r) for i, r in old.items()}
-    for r in new:
-        o = both.get(r['image'])
-        if o is not None and abs(o['expstart'] - r['expstart']) > 1e-6:
-            raise OrbitTableError(f"{r['image']}: EXPSTART {r['expstart']} on disk, {o['expstart']} in the table")
-        if o is None or (r['has_jitter'] and not o['has_jitter']): both[r['image']] = dict(r)
-    place_in_visit(list(both.values()))
-    added = sorted(set(both) - set(old)); changed = sorted(i for i in old if any(both[i][c] != old[i][c] for c in ['has_jitter'] + _features()))
-    if added or changed:
-        shutil.copy2(path, f'{os.path.splitext(str(path))[0]}.{t.sha256[:8]}.csv')
-        write(path, [dict(r, image=i) for i, r in t.rows.items() if r['visit'] != visit] + list(both.values()))
-    return added, changed
+def add_visit(path, visit, masts, log=print):
+    """Add the exposures of `visit` found below the folders `masts`; those of the visit already in the table stay in it and keep their
+    track.  One at a time (lock beside the table).  Returns (images added, images already in it whose values changed)."""
+    visit = str(visit).lower(); masts = [masts] if isinstance(masts, (str, os.PathLike)) else list(masts)
+    with open(f'{path}.lock', 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        t = OrbitTable(path); old = {i: dict(r, image=i) for i, r in t.rows.items() if r['visit'] == visit}; both = {i: dict(r) for i, r in old.items()}; found = set()
+        for m in masts:
+            new = scan_visit(m, visit); found |= {r['image'] for r in new}; log(f'  {visit}: {len(new)} exposure(s) below {m}, {sum(r["has_jitter"] for r in new)} with a jitter track')
+            for r in new:
+                o = both.get(r['image'])
+                if o is not None and abs(o['expstart'] - r['expstart']) > 1e-6:
+                    raise OrbitTableError(f"{r['image']}: EXPSTART {r['expstart']} on disk, {o['expstart']} known before")
+                if o is None or (r['has_jitter'] and not o['has_jitter']): both[r['image']] = dict(r)
+        if not found: raise OrbitTableError(f'no exposure of visit {visit} below {", ".join(map(str, masts))}')
+        log(f'  {visit}: {len(found)} exposure(s) found, {len(old)} in the table before, {len(both)} now; exposures of the visit in other folders are not seen')
+        place_in_visit(list(both.values()))
+        added = sorted(set(both) - set(old)); changed = sorted(i for i in old if any(both[i][c] != old[i][c] for c in ['has_jitter'] + _features()))
+        if added or changed:
+            shutil.copy2(path, f'{os.path.splitext(str(path))[0]}.{t.sha256[:8]}.csv')
+            write(path, [dict(r, image=i) for i, r in t.rows.items() if r['visit'] != visit] + list(both.values()))
+        return added, changed
 
 
 def main(a=None):
     a = sys.argv[1:] if a is None else a
-    if len(a) != 4 or a[0] != 'add': print(__doc__); return 2
-    added, changed = add_visit(a[1], a[2], a[3])
-    print(f'{a[3]}: added {len(added)} {added}; values changed for {len(changed)} already in the table {changed}'
+    if len(a) < 4 or a[0] != 'add': print(__doc__); return 2
+    added, changed = add_visit(a[1], a[2], a[3:])
+    print(f'{a[2]}: added {len(added)} {added}; values changed for {len(changed)} already in the table {changed}'
           + ('  -> fits of these images were made with the old values' if changed else '')); return 0
 
 

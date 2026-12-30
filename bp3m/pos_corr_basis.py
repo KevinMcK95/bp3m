@@ -364,9 +364,9 @@ class PosCorrBasis:
         self.last_status = None
         # 12-30 (audit reviews 485, 499): a model directory with orbit_table.csv carries the orbit values of every exposure, the ones it was
         # trained with; then they come from there and nowhere else (an exposure that is not in it is an error)
-        from bp3m.orbit_table import NAME, OrbitTable
+        from bp3m.orbit_table import NAME, load
         self.last_orbit = None
-        self.orbit_table = OrbitTable(os.path.join(d, NAME)) if os.path.exists(os.path.join(d, NAME)) else None
+        self.orbit_table = load(os.path.join(d, NAME)) if os.path.exists(os.path.join(d, NAME)) else None
 
     @property
     def summary(self):
@@ -418,6 +418,7 @@ class PosCorrBasis:
 
     def bias(self, tbl, hdr, orbit=None):
         """(bias_x, bias_y) in GDC px per catalog row; corrected = x_gdc - bias.  orbit: optional dict(first_vf, t_in_visit_h)."""
+        self.last_orbit = None         # 12-30 (audit review 500 item 2): never the values of the image before
         inst, det = str(hdr.get('INSTRUME')), str(hdr.get('DETECTOR')); key = f'{inst}/{det}'; filt = self._filter(hdr)
         mdl = self.models.get((key, filt))
         if mdl is None:
@@ -442,7 +443,7 @@ class PosCorrBasis:
         t = np.full(n, (year - 2016.0) / 10.0)
         lsky = np.log10(np.clip(np.nan_to_num(np.asarray(tbl['sky'], float), nan=1.0), 0.1, None)) if 'sky' in tbl.dtype.names else None
         phx, phy = np.mod(x, 1.0), np.mod(y, 1.0)                                                   # as extract_header_frame
-        z = None; self.last_orbit = None
+        z = None
         if spec.get('orbit_features') and self.use_orbit:
             zrow, ok = self.orbit_row(hdr, orbit)
             feats = spec.get('orbit_feature_list') or ORBIT_FEATURES; zrow = np.array([zrow[ORBIT_FEATURES.index(f)] for f in feats])

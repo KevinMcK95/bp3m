@@ -67,7 +67,7 @@ def test_the_table_changes_the_correction_and_the_field_is_not_read(tmp_path, mo
 @pytest.mark.parametrize('how', ['row', 'bias'])
 def test_an_exposure_that_is_not_in_the_table_is_an_error_that_names_the_way_out(tmp_path, how):
     m = P.PosCorrBasis(_model(tmp_path)); h = _hdr('jaaa02aaq')
-    with pytest.raises(T.OrbitTableError, match=r'jaaa02aaq is not in the orbit table .* add .* jaaa02'):
+    with pytest.raises(T.OrbitTableError, match=r'jaaa02aaq is not in the orbit table .* add .* jaaa02 '):
         m.orbit_row(h) if how == 'row' else m.bias(_tbl(), h)
 
 
@@ -119,17 +119,17 @@ def test_scan_and_the_field_give_the_same_values_when_the_folder_holds_the_whole
 def test_add_a_visit_keeps_the_table_before_and_names_the_values_that_changed(tmp_path):
     p = tmp_path / T.NAME; T.write(p, T.place_in_visit([_row('jbbb01abq', 55000.125)]) + T.place_in_visit([dict(r) for r in VISIT])); before = p.read_bytes()
     mast = tmp_path / 'HST'; _disk(mast, [('jbbb01aaq', 55000.0, 'F814W')], ['jbbb01aaq'])
-    added, changed = T.add_visit(p, mast, 'jbbb01'); t = T.OrbitTable(p)
+    added, changed = T.add_visit(p, 'jbbb01', mast); t = T.OrbitTable(p)
     assert added == ['jbbb01aaq'] and changed == ['jbbb01abq'] and t.rows['jbbb01abq']['t_in_visit_h'] == pytest.approx(3) and t.rows['jbbb01abq']['first_vf'] == 0
     assert t.rows['jaaa01abq']['t_in_visit_h'] == pytest.approx(6)
     kept = [q for q in tmp_path.glob('orbit_table.*.csv')]; assert len(kept) == 1 and kept[0].read_bytes() == before
-    now = p.read_bytes(); assert T.add_visit(p, mast, 'jbbb01') == ([], []) and p.read_bytes() == now
-    with pytest.raises(T.OrbitTableError, match='no exposure of visit jzzz01'): T.add_visit(p, mast, 'jzzz01')
+    now = p.read_bytes(); assert T.add_visit(p, 'jbbb01', mast) == ([], []) and p.read_bytes() == now
+    with pytest.raises(T.OrbitTableError, match='no exposure of visit jzzz01'): T.add_visit(p, 'jzzz01', mast)
 
 
 def test_a_start_that_differs_from_the_table_is_an_error(tmp_path):
     p = tmp_path / T.NAME; T.write(p, T.place_in_visit([_row('jbbb01aaq', 55000.5)])); mast = tmp_path / 'HST'; _disk(mast, [('jbbb01aaq', 55000.0, 'F814W')], [])
-    with pytest.raises(T.OrbitTableError, match='EXPSTART 55000.0 on disk, 55000.5 in the table'): T.add_visit(p, mast, 'jbbb01')
+    with pytest.raises(T.OrbitTableError, match='EXPSTART 55000.0 on disk, 55000.5 known before'): T.add_visit(p, 'jbbb01', mast)
 
 
 def test_the_values_used_are_recorded_and_the_export_refuses_others(tmp_path):
@@ -141,3 +141,114 @@ def test_the_values_used_are_recorded_and_the_export_refuses_others(tmp_path):
     with pytest.raises(ValueError, match='orbit values of the fit .* are not those of the model now'): P.check_recorded_orbit(rec, n, 'jaaa01abq')
     P.check_recorded_orbit(None, types.SimpleNamespace(), 'x')          # a correction without orbit terms
     (tmp_path / 'o').mkdir(); o = P.PosCorrBasis(_model(tmp_path / 'o', rows=None)); o.bias(_tbl(), h); P.check_recorded_orbit(None, o, 'jaaa01abq')   # no table: as before
+
+
+# ---- audit review 500 ----------------------------------------------------------------------------------------------------------------
+def test_an_image_without_a_model_does_not_get_the_values_of_the_image_before(tmp_path):
+    m = P.PosCorrBasis(_model(tmp_path)); a, b = {}, {}
+    P.record_status(a, m, m.bias(_tbl(), _hdr('jaaa01abq'))); P.record_status(b, m, m.bias(_tbl(), dict(_hdr('jaaa01aaq'), FILTER1='F555W')))
+    assert a['pos_corr_orbit']['track'] and b == {'pos_corr_status': 'unmapped'}
+
+
+def _three(tmp_path, table):
+    """main model + prior + base model of the prior, all with orbit terms; an exposure with a catalogue.  Returns (spec, flc)."""
+    from tests.test_pos_corr_gauge import _catalog
+    for d in ('main', 'base', 'exp'): (tmp_path / d).mkdir()
+    main, base = _model(tmp_path / 'main', rows=None), _model(tmp_path / 'base', rows=None); flc, _ = _catalog(str(tmp_path / 'exp'))
+    z = np.load(tmp_path / 'base/basis_ACS_WFC_F814W_t.npz'); bx = z['bx'].copy(); bx[-3 * len(P.ORBIT_FEATURES):] = 0.5; np.savez(tmp_path / 'base/basis_ACS_WFC_F814W_t.npz', bx=bx, by=bx)
+    seg = dict(spans=[2002.0, 2009.4, 2024.45, 2027.0], knots=[[], [], []], filters=[], use_filter=False, use_orbit=True)
+    n = len(R.design_row(seg, 2009.5, 'F814W', np.zeros(9), P.ORBIT_FEATURES))
+    pr = dict(version='test', orbit_features=P.ORBIT_FEATURES, base_ref=base, targets=list(R.TARGETS),
+              detectors={'ACS/WFC': dict(spec=seg, targets={k: dict(beta=[0.0] * (n - 1) + [1e-6], tau=1e-5, base='P') for k in R.TARGETS})})
+    (tmp_path / 'prior.json').write_text(json.dumps(pr))
+    if table: T.write(tmp_path / 'main' / T.NAME, T.place_in_visit([_row('jtest01aaq'[:9], 55000.0), _row('jtest01ab', 55000.25)]))
+    return f'{main}#gauge=affine6,gauge_ref=prior:{tmp_path}/prior.json', flc
+
+
+def test_main_model_prior_and_the_base_of_the_prior_read_one_table_and_never_the_field(tmp_path, monkeypatch):
+    from astropy.io import fits
+    spec, flc = _three(tmp_path, table=True); cat = fits.getdata(flc.replace('_flc.fits', '_flc_catalog.fits')); used = []
+    for f in ('visit_orbit_context', '_scan_orbit_context', 'find_jit', 'orbit_features'): monkeypatch.setattr(P, f, lambda *a, _f=f, **k: pytest.fail(f'the field folder was read: {_f}'))
+    get = T.OrbitTable.get; monkeypatch.setattr(T.OrbitTable, 'get', lambda self, i: (used.append(self.path), get(self, i))[1])
+    m = P.make_pos_corr(spec); h = dict(_hdr('jtest01ab'), _flc_path=flc); b = m.bias(cat, h); assert m.last_status == 'applied' and np.isfinite(b[0]).all()
+    base = m.ref._base.base; assert base.dir.endswith('base') and base.last_orbit == m.last_orbit and base.last_orbit['source'].startswith('table') and len(used) >= 3
+    # the same without handing down: the base goes to the field's folder (the test can fail)
+    monkeypatch.setattr(T, 'hand_down', lambda *a: None)
+    with pytest.raises(pytest.fail.Exception, match='the field folder was read'): P.make_pos_corr(spec).bias(cat, h)
+
+
+def test_without_a_table_the_three_are_as_before(tmp_path):
+    from astropy.io import fits
+    spec, flc = _three(tmp_path, table=False); m = P.make_pos_corr(spec); m.bias(fits.getdata(flc.replace('_flc.fits', '_flc_catalog.fits')), dict(_hdr('jtest01ab'), _flc_path=flc))
+    assert m.last_orbit['source'] == 'field' and m.ref._base.base.orbit_table is None
+
+
+def _fit(tmp_path):
+    m = P.PosCorrBasis(_model(tmp_path)); meta = {}; P.record_status(meta, m, m.bias(_tbl(), _hdr('jaaa01abq'))); spec = f'{tmp_path}:t'
+    return dict(pos_corr_model=spec, pos_corr_orbit=P.orbit_summary({'jaaa01abq': meta}), pos_corr_orbit_table=T.record(spec), model_file_sha256={}), spec
+
+
+@pytest.mark.parametrize('new,why', [('jaaa01zzq', 'orbit values of 1 image'), ('jccc01aaq', '')])
+def test_a_stored_alignment_is_judged_by_the_values_of_its_images_not_by_the_hash_of_the_table(tmp_path, new, why):
+    from bp3m import run_provenance as V
+    cfg, spec = _fit(tmp_path); cfg = json.loads(json.dumps(cfg)); assert T.recorded_reason(cfg, spec) == '' and not any('orbit_table' in f for f in V.gdc_model_files(spec))
+    V.check_files(cfg, 'v2', 'v1')
+    rows = [r for v in ('jaaa01', 'jccc01') for r in T.place_in_visit([dict(x) for x in VISIT + [_row(new, 54999.0)] if x['image'][:6] == v])]; T.write(tmp_path / T.NAME, rows)
+    assert T.record(spec)['sha256'] != cfg['pos_corr_orbit_table']['sha256'] and T.recorded_reason(cfg, spec).startswith(why) and bool(T.recorded_reason(cfg, spec)) == bool(why)
+    if why:
+        with pytest.raises(SystemExit, match='orbit values of 1 image'): V.check_files(cfg, 'v2', 'v1')
+    else: V.check_files(cfg, 'v2', 'v1')
+    assert 'recorded no orbit values' in T.recorded_reason(dict(cfg, pos_corr_orbit=None), spec)
+
+
+def test_the_stored_single_fits_ask_the_same_question(tmp_path):
+    from bp3m import indv_cache as IC
+    from tests.test_indv_cache_1229 import _pair
+    (tmp_path / 'm').mkdir(); rec, spec = _fit(tmp_path / 'm'); cfg, d, run = _pair(tmp_path, tmp_path / 'modes_x.npz', [128, 256], image='jaaa01abq'); cfg.update(rec); assert IC.stale(cfg, d, run) == ''
+    T.write(tmp_path / 'm' / T.NAME, T.place_in_visit([dict(r) for r in VISIT + [_row('jaaa01zzq', 54999.0)]])); assert IC.stale(cfg, d, run) == 'orbit values of the distortion model'
+
+
+def test_two_folders_with_parts_of_the_visit_and_the_count_that_is_printed(tmp_path):
+    p = tmp_path / T.NAME; T.write(p, T.place_in_visit([dict(r) for r in VISIT])); a, b, out = tmp_path / 'A', tmp_path / 'B', []
+    _disk(a, [('jbbb01aaq', 55000.0, 'F814W')], []); _disk(b, [('jbbb01abq', 55000.125, 'F814W')], ['jbbb01abq'])
+    assert T.add_visit(p, 'jbbb01', [a, b], log=out.append) == (['jbbb01aaq', 'jbbb01abq'], []); r = T.OrbitTable(p).rows
+    assert r['jbbb01abq']['t_in_visit_h'] == pytest.approx(3) and '2 exposure(s) found, 0 in the table before, 2 now' in out[-1] and 'not seen' in out[-1]
+
+
+def _add(a): return T.add_visit(*a)
+
+
+def test_visits_added_at_the_same_time_are_all_kept(tmp_path):
+    from multiprocessing import get_context
+    p = tmp_path / T.NAME; T.write(p, T.place_in_visit([dict(r) for r in VISIT])); V = [f'jbb{c}01' for c in 'abcdef']
+    for v in V: _disk(tmp_path / v, [(v + 'aaq', 55000.0, 'F814W')], [])
+    with get_context('spawn').Pool(6) as q: q.map(_add, [(str(p), v, str(tmp_path / v)) for v in V])
+    assert {v + 'aaq' for v in V} <= set(T.OrbitTable(p).rows)
+
+
+@pytest.mark.parametrize('known', [True, False])
+def test_the_match_of_an_image_whose_correction_fails_is_an_error_and_not_a_match_without_it(tmp_path, monkeypatch, known):
+    """The real matcher on a small made image: with the exposure in the table the correction is applied; without, status 'error', no match stored."""
+    import pandas as pd
+    from astropy.io import fits
+    from bp3m import match_files as MF
+    from bp3m.pipeline import cross_match as CM
+    from tests import test_fixes3_1129 as T3
+    from gaia_cross_match import cross_match as C
+    monkeypatch.setenv('BP3M_GAIA_RELEASE', 'dr3'); MF.clear(); C._PCM_CACHE.clear(); (tmp_path / 'm').mkdir(); spec = _model(tmp_path / 'm'); name = 'jaaa01abq' if known else 'jaaa02aaq'
+    d = tmp_path / name; d.mkdir(); rng = np.random.default_rng(3); n = 60; x, y = rng.uniform(100, 3900, n), rng.uniform(100, 1900, n)
+    h = fits.PrimaryHDU(); s = fits.ImageHDU(np.zeros((4, 4), 'f4'), name='SCI')
+    for k, v in dict(ROOTNAME=name, INSTRUME='ACS', DETECTOR='WFC', FILTER1='F814W', FILTER2='CLEAR2L', EXPSTART=55000.25, EXPEND=55000.26, EXPTIME=500.0).items(): h.header[k] = v
+    for k, v in dict(CRVAL1=10.0, CRVAL2=-30.0, CRPIX1=2048.0, CRPIX2=1024.0, ORIENTAT=0.0, EXTVER=1, CCDCHIP=2).items(): s.header[k] = v
+    fits.HDUList([h, s]).writeto(d / f'{name}_flc.fits')
+    c = dict(x=x, y=y, x_gdc=x, y_gdc=y, mag=rng.uniform(-13, -9, n), mag_gdc=rng.uniform(-13, -9, n), mag_st_gdc=rng.uniform(18, 21, n), mag_err_gdc=np.full(n, .01), sky=np.full(n, 10.),
+             cov_xx_gdc=np.full(n, 1e-4), cov_yy_gdc=np.full(n, 1e-4), cov_xy_gdc=np.zeros(n), **{k: np.full(n, .05) for k in ('qfit', 'chi2', 'concentration', 'psf_frac', 'n_sat', 'n_neighbors', 'dist_nearest', 'dist_nearest_brighter', 'flux')})
+    fits.BinTableHDU.from_columns([fits.Column(k, 'D', array=v) for k, v in c.items()] + [fits.Column('chip_ext', 'J', array=np.ones(n, int)), fits.Column('is_star_candidate', 'L', array=np.ones(n, bool))]).writeto(d / f'{name}_flc_catalog.fits')
+    g = dict(source_id=np.arange(1, n + 1) * 128, ra=10 + (2048 - x) * 0.05 / 3600 / np.cos(np.radians(30)), dec=-30 + (y - 1024) * 0.05 / 3600, gmag=c['mag_st_gdc'], ruwe=np.ones(n), pmra=np.zeros(n), pmdec=np.zeros(n), parallax=np.zeros(n))
+    g.update({k: np.full(n, .1) for k in ('ra_error', 'dec_error', 'pmra_error', 'pmdec_error', 'parallax_error')}); g.update({k: np.ones(n) for k in ('bp_rp', 'nu_eff_used_in_astrometry')}, pseudocolour=np.full(n, np.nan), ecl_lat=np.full(n, -20.0), astrometric_params_solved=np.full(n, 31), clean_label=np.ones(n, bool))
+    g.update({f'{a}_{b}_corr': np.zeros(n) for a, b in (('ra', 'dec'), ('ra', 'parallax'), ('ra', 'pmra'), ('ra', 'pmdec'), ('dec', 'parallax'), ('dec', 'pmra'), ('dec', 'pmdec'), ('parallax', 'pmra'), ('parallax', 'pmdec'), ('pmra', 'pmdec'))})
+    hst = dict(root=str(d), flc=str(d / f'{name}_flc.fits'), catalog=str(d / f'{name}_flc_catalog.fits')); pm = dict(T3._params(spec), gdc_id=CM.catalog_gdc_id(hst['catalog']))
+    nm, k, err = CM._match_one((hst, pd.DataFrame(g), {'params_meta': pm, 'pos_corr_model': spec})); st = json.loads((d / f'xmatch_status_{MF.key_for(pm)}.json').read_text()); MF.clear(); C._PCM_CACHE.clear()
+    log = ''.join(p.read_text() for p in d.glob('processing_log*'))
+    if known: assert err is None and st['status'] != 'error' and 'Learned GDC correction applied' in log
+    else: assert st['status'] == 'error' and k == 0 and 'jaaa02aaq is not in the orbit table' in err and not list(d.glob('matched_gaia*'))
