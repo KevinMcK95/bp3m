@@ -343,3 +343,9 @@ def test_a_short_exposure_has_the_velocity_of_the_long_one_around_it(tmp_path, f
 def test_a_track_without_motion_has_the_velocity_of_the_earth_alone_and_no_drift(tmp_path):
     v, d = T.hst_velocity(56000.0, [6900., 0., 0.], [6900., 0., 0.], [6900., 0., 0.], 0.5); assert not v.any() and not d.any()
     v, d = T.hst_velocity(56000.0, [6900., 0., 0.], [6900., 7., 0.], [6900., 14., 0.], 2.0); assert 7.5 < v[1] < 7.7 and abs(v[0]) < 0.01 and d[0] == pytest.approx(-0.0042, abs=2e-4)
+
+
+def test_the_spread_of_an_ordinary_early_track_is_no_glitch_and_a_track_that_stands_still_is_none():
+    s, la, lo = _track(); rng = np.random.default_rng(1)
+    assert T.good_samples(s, la + rng.normal(0, 0.7, 61), lo) == (0, 30, 60)
+    assert T.good_samples(s, np.full(61, la[0]), lo[0] + 0.004 * s) is None

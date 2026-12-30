@@ -137,7 +137,8 @@ def place_in_visit(rows):
     return rows
 
 
-OFF_ORBIT_DEG = 1.0      # tracks of 2002 and 2003 scatter by 0.3 to 0.9 deg about the orbit (12-30: 767 of 913 above 0.3); real glitches are 1 to 180 deg
+OFF_ORBIT_DEG = 3.0      # set by the spread of all 78,712 tracks (12-30, audit review 525), not by a fit: ordinary ones, most of 2002 and 2003, scatter by up to 1 to 2 deg, broken samples are off by 5 to 180
+RATE_RANGE = (0.055, 0.075)      # deg/s; a track of more than 30 s with another rate stands still or jumps: no track (shorter ones lag by up to 0.6 deg and are kept)
 # HST's orbital rate in deg/s, the median of all jitter tracks longer than 300 s of that year (12-30, 78,712 tracks)
 ORBIT_RATE = ((2002.5, .06244), (2005.5, .06256), (2010.5, .06261), (2013.5, .06273), (2015.5, .06288), (2020.5, .06298), (2023.5, .06313), (2024.5, .06334), (2025.5, .06360), (2026.5, .06384))
 
@@ -163,7 +164,7 @@ def good_samples(sec, lat, lon):
     v = np.c_[np.cos(B) * np.cos(L), np.cos(B) * np.sin(L), np.sin(B)]; m = np.unique(np.linspace(0, n - 1, min(n, 61)).astype(int))
     ang = lambda i: np.degrees(np.arccos(np.clip(v[m] @ v[i], -1, 1))); dt = lambda i: np.abs(sec[m] - sec[i])
     R = np.concatenate([(ang(i)[u] / dt(i)[u]) for i in m for u in [(dt(i) > 0) & (dt(i) < 2400)]]); R = R[np.isfinite(R)]
-    if not len(R): return None
+    if not len(R) or (sec[-1] - sec[0] > 30 and not RATE_RANGE[0] <= np.median(R) <= RATE_RANGE[1]): return None
     rate = float(np.clip(np.median(R), 0.0615, 0.0640))      # deg/s, HST at 510 to 630 km; a short track with a bad sample gives none of its own
     def good(i):
         o = m != i; x = (rate * dt(i)[o]) % 360
