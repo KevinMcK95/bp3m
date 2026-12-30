@@ -48,3 +48,10 @@ def test_every_key_the_code_reads_is_listed_as_applied():
     read = set(re.findall(r"\bspec(?:\.get\(|\[)'(\w+)'", src))
     assert {'cte_amp', 'dm_clamp_hi', 'h'} <= read
     assert read <= P.SPEC_APPLIED and not P.SPEC_APPLIED & P.SPEC_RECORD
+
+
+def test_an_unknown_key_inside_era_delta_is_refused(tmp_path):
+    era = dict(bounds=[2009.0], h=1024.0, w=0.01)
+    assert P.PosCorrBasis(_write(tmp_path, dict(SPEC, era_delta=era))).models
+    with pytest.raises(ValueError, match=r'unknown key\(s\) in era_delta: slope'):
+        P.PosCorrBasis(_write(tmp_path, dict(SPEC, era_delta=dict(era, slope=1.0))))

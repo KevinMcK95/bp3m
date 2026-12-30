@@ -314,6 +314,9 @@ def _checked_model(spec, bx, by, where):
     if unknown:
         raise ValueError(f'pos_corr_basis: {where}: unknown key(s) {", ".join(unknown)}: this bp3m does not know what they do to the '
                          f'correction (add them to SPEC_APPLIED or SPEC_RECORD)')
+    unknown = sorted(set(spec.get('era_delta') or {}) - {'bounds', 'h', 'w'})     # w = the weight of its prior in the fit, not applied
+    if unknown:
+        raise ValueError(f'pos_corr_basis: {where}: unknown key(s) in era_delta: {", ".join(unknown)}')
     m = _Model(spec)
     if len(bx) != m.ncol or len(by) != m.ncol:
         raise ValueError(f'pos_corr_basis: {where}: {len(bx)} and {len(by)} coefficients, the layout has {m.ncol} columns')
