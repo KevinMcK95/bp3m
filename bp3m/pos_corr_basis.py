@@ -362,6 +362,11 @@ class PosCorrBasis:
         self.mag0 = {k: v['inst_mag0'] for k, v in json.load(open(normf))['keys'].items()}
         self.dir = d
         self.last_status = None
+        # 12-30 (audit reviews 485, 499): a model directory with orbit_table.csv carries the orbit values of every exposure, the ones it was
+        # trained with; then they come from there and nowhere else (an exposure that is not in it is an error)
+        from bp3m.orbit_table import NAME, OrbitTable
+        self.last_orbit = None
+        self.orbit_table = OrbitTable(os.path.join(d, NAME)) if os.path.exists(os.path.join(d, NAME)) else None
 
     @property
     def summary(self):
@@ -389,8 +394,16 @@ class PosCorrBasis:
 
     def orbit_row(self, hdr, orbit=None):
         """(9 scaled orbit features, ok) for one exposure: JIT track found through the field index (fallback: the
-        header's ASN), visit context from the field unless `orbit` (dict first_vf, t_in_visit_h) overrides it."""
+        header's ASN), visit context from the field unless `orbit` (dict first_vf, t_in_visit_h) overrides it.  With an orbit table in the
+        model directory: the exposure's row of it.  What was used is kept in `last_orbit` (recorded per image in run_config.json)."""
+        z, ok, src = self._orbit_row(hdr, orbit)
+        self.last_orbit = dict(source=src, track=bool(ok), z=[float(v) for v in z]); return z, ok
+
+    def _orbit_row(self, hdr, orbit=None):
         flc = str(hdr.get('_flc_path', '')); root = str(hdr.get('ROOTNAME', '') or os.path.basename(flc)[:9]).lower()
+        if self.orbit_table is not None:
+            row = dict(self.orbit_table.get(root)); row.update(orbit or {})
+            return np.array([row[f] * ORBIT_SCALE.get(f, 1.0) for f in ORBIT_FEATURES]), bool(row['has_jitter']), f'table {self.orbit_table.sha256[:16]}'
         p = Path(flc).resolve(); mast = None
         for parent in p.parents:
             if (parent / 'mastDownload' / 'HST').is_dir(): mast = parent / 'mastDownload' / 'HST'; break
@@ -400,8 +413,8 @@ class PosCorrBasis:
             hit = jit_idx.get(root[:8]); jit = hit[0] if hit else None; vctx = ctx.get(root, {})
         if jit is None: jit = find_jit(flc, hdr)
         kw = dict(vctx); kw.update(orbit or {})
-        if jit is None: return np.zeros(len(ORBIT_FEATURES)), False
-        return orbit_features(hdr, jit, **{k: kw[k] for k in ('first_vf', 't_in_visit_h') if k in kw})
+        if jit is None: return np.zeros(len(ORBIT_FEATURES)), False, 'field'
+        return (*orbit_features(hdr, jit, **{k: kw[k] for k in ('first_vf', 't_in_visit_h') if k in kw}), 'field')
 
     def bias(self, tbl, hdr, orbit=None):
         """(bias_x, bias_y) in GDC px per catalog row; corrected = x_gdc - bias.  orbit: optional dict(first_vf, t_in_visit_h)."""
@@ -429,7 +442,7 @@ class PosCorrBasis:
         t = np.full(n, (year - 2016.0) / 10.0)
         lsky = np.log10(np.clip(np.nan_to_num(np.asarray(tbl['sky'], float), nan=1.0), 0.1, None)) if 'sky' in tbl.dtype.names else None
         phx, phy = np.mod(x, 1.0), np.mod(y, 1.0)                                                   # as extract_header_frame
-        z = None
+        z = None; self.last_orbit = None
         if spec.get('orbit_features') and self.use_orbit:
             zrow, ok = self.orbit_row(hdr, orbit)
             feats = spec.get('orbit_feature_list') or ORBIT_FEATURES; zrow = np.array([zrow[ORBIT_FEATURES.index(f)] for f in feats])
@@ -518,6 +531,22 @@ def record_status(meta, applier, bias_result):
     if meta is None or applier is None:
         return
     meta['pos_corr_status'] = getattr(applier, 'last_status', None) or ('applied' if bias_result is not None else 'unmapped')
+    if getattr(applier, 'last_orbit', None): meta['pos_corr_orbit'] = dict(applier.last_orbit)      # 12-30: the orbit values used
+
+
+def orbit_summary(images) -> dict:
+    """{image: orbit values used (source, track, z)} from the images' meta, for run_config.json ('pos_corr_orbit')."""
+    return {str(n): m['pos_corr_orbit'] for n, m in (images or {}).items() if m is not None and m.get('pos_corr_orbit')}
+
+
+def check_recorded_orbit(recorded, applier, image):
+    """12-30 (audit review 485): the export evaluates the correction again; with an orbit table the values must be those of the fit
+    (`recorded` = run_config.json 'pos_corr_orbit' of the image).  Nothing recorded with a table in use is an error too."""
+    now = getattr(applier, 'last_orbit', None)
+    if not now or getattr(applier, 'orbit_table', None) is None: return
+    if not recorded: raise ValueError(f'{image}: the fit did not record its orbit values, the distortion model has an orbit table: fit the image again')
+    if recorded['track'] != now['track'] or not np.allclose(recorded['z'], now['z'], rtol=0, atol=1e-9):
+        raise ValueError(f'{image}: orbit values of the fit ({recorded["source"]}) are not those of the model now ({now["source"]}): fit the image again')
 
 
 def status_summary(images) -> dict:

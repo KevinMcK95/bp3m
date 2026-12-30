@@ -417,6 +417,10 @@ def _export_stage1(out_dir, field_name, image_name, img_root, flc, cat_p, pos_co
     cat_xy_fit = cat_xy
     if pcm is not None:
         b_all = pcm.bias(cat, pc_hdr)
+        # 12-30 (audit review 485): with an orbit table the correction evaluated here must use the orbit values the fit used
+        from bp3m.pos_corr_basis import check_recorded_orbit
+        _rc = out_dir / 'run_config.json'; _rec = (json.loads(_rc.read_text()).get('pos_corr_orbit') or {}) if _rc.exists() else {}
+        check_recorded_orbit(next((v for k, v in _rec.items() if str(k)[:9] == str(image_name)[:9]), None), pcm, image_name)
         if b_all is not None:
             cat_xy_fit = cat_xy - np.column_stack([np.asarray(b_all[0], float), np.asarray(b_all[1], float)])
     tree = cKDTree(cat_xy_fit)

@@ -129,6 +129,8 @@ class PriorCentreRef:
             try:
                 zr, ok = base.orbit_row(hdr)
                 z = np.asarray(zr, float) if ok else None
+            except __import__('bp3m.orbit_table', fromlist=['OrbitTableError']).OrbitTableError:      # 12-30: never passed over
+                raise
             except Exception:
                 z = None
         p = self.predict(hdr, z)
